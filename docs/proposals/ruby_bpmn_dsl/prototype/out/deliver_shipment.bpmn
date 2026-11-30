@@ -1,0 +1,439 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_deliver_shipment" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:message id="Message_driver_available" name="driver_available">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="= driver_request.id" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:process id="deliver_shipment" name="Deliver Shipment" isExecutable="true">
+    <bpmn:startEvent id="start" name="Start:&#10;Shipment Packed">
+      <bpmn:outgoing>Flow_start_prepare_delivery</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:parallelGateway id="prepare_delivery">
+      <bpmn:incoming>Flow_start_prepare_delivery</bpmn:incoming>
+      <bpmn:outgoing>Flow_prepare_delivery_assign_driver</bpmn:outgoing>
+      <bpmn:outgoing>Flow_prepare_delivery_load_order_address</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="assign_driver" name="Assign Driver">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="assign_driver" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.id" target="shipment_id" />
+          <zeebe:output source="= driver_id" target="driver.id" />
+          <zeebe:output source="= driver_name" target="driver.name" />
+          <zeebe:output source="= request_id" target="driver_request.id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_prepare_delivery_assign_driver</bpmn:incoming>
+      <bpmn:outgoing>Flow_assign_driver_driver_assigned</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="driver_assigned" name="Driver Assigned?" default="Flow_driver_assigned_wait_for_driver">
+      <bpmn:incoming>Flow_assign_driver_driver_assigned</bpmn:incoming>
+      <bpmn:outgoing>Flow_driver_assigned_wait_for_driver</bpmn:outgoing>
+      <bpmn:outgoing>Flow_driver_assigned_driver_merge</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:intermediateCatchEvent id="wait_for_driver" name="Wait for&#10;Driver">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="= driver_id" target="driver.id" />
+          <zeebe:output source="= driver_name" target="driver.name" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_driver_assigned_wait_for_driver</bpmn:incoming>
+      <bpmn:outgoing>Flow_wait_for_driver_driver_merge</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="wait_for_driver_def" messageRef="Message_driver_available" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="driver_merge">
+      <bpmn:incoming>Flow_driver_assigned_driver_merge</bpmn:incoming>
+      <bpmn:incoming>Flow_wait_for_driver_driver_merge</bpmn:incoming>
+      <bpmn:outgoing>Flow_driver_merge_ready_to_deliver</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="load_order_address" name="Load Order Address">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="load_order_address" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.order_id" target="order_id" />
+          <zeebe:output source="= lat" target="destination.lat" />
+          <zeebe:output source="= lon" target="destination.lon" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_prepare_delivery_load_order_address</bpmn:incoming>
+      <bpmn:outgoing>Flow_load_order_address_calculate_distance</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="calculate_distance" name="Calculate Delivery Distance">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="calculate_distance" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="algorithm" value="pythagorean" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.warehouse.address.lat" target="from_lat" />
+          <zeebe:input source="= shipment.warehouse.address.lon" target="from_lon" />
+          <zeebe:input source="= destination.lat" target="to_lat" />
+          <zeebe:input source="= destination.lon" target="to_lon" />
+          <zeebe:output source="= distance" target="shipment.distance" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_load_order_address_calculate_distance</bpmn:incoming>
+      <bpmn:outgoing>Flow_calculate_distance_ready_to_deliver</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="ready_to_deliver">
+      <bpmn:incoming>Flow_driver_merge_ready_to_deliver</bpmn:incoming>
+      <bpmn:incoming>Flow_calculate_distance_ready_to_deliver</bpmn:incoming>
+      <bpmn:outgoing>Flow_ready_to_deliver_mark_shipment_in_transit</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="mark_shipment_in_transit" name="Mark In Transit">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_shipment_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="in_transit" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.id" target="shipment_id" />
+          <zeebe:input source="= shipment.order_id" target="order_id" />
+          <zeebe:output source="= first_in_transit" target="shipment.was_first_in_transit" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ready_to_deliver_mark_shipment_in_transit</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_shipment_in_transit_first_shipment_in_transit</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="first_shipment_in_transit" name="First In Transit?" default="Flow_first_shipment_in_transit_simulate_delivery_run">
+      <bpmn:incoming>Flow_mark_shipment_in_transit_first_shipment_in_transit</bpmn:incoming>
+      <bpmn:outgoing>Flow_first_shipment_in_transit_mark_order_shipping</bpmn:outgoing>
+      <bpmn:outgoing>Flow_first_shipment_in_transit_simulate_delivery_run</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="mark_order_shipping" name="Mark Order Shipping">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_order_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="shipping" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.order_id" target="order_id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_first_shipment_in_transit_mark_order_shipping</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_order_shipping_simulate_delivery_run</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="simulate_delivery_run" name="Deliver Shipment">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="simulate_delivery_run" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.id" target="shipment_id" />
+          <zeebe:input source="= shipment.distance" target="distance" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_mark_order_shipping_simulate_delivery_run</bpmn:incoming>
+      <bpmn:incoming>Flow_first_shipment_in_transit_simulate_delivery_run</bpmn:incoming>
+      <bpmn:outgoing>Flow_simulate_delivery_run_after_delivery</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="after_delivery">
+      <bpmn:incoming>Flow_simulate_delivery_run_after_delivery</bpmn:incoming>
+      <bpmn:outgoing>Flow_after_delivery_complete_driver_delivery</bpmn:outgoing>
+      <bpmn:outgoing>Flow_after_delivery_mark_shipment_delivered</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="complete_driver_delivery" name="Complete Driver Delivery">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="complete_driver_delivery" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= driver.id" target="driver_id" />
+          <zeebe:input source="= shipment.id" target="shipment_id" />
+          <zeebe:input source="= shipment.distance" target="distance" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_after_delivery_complete_driver_delivery</bpmn:incoming>
+      <bpmn:outgoing>Flow_complete_driver_delivery_para_merge</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mark_shipment_delivered" name="Mark Shipment Delivered">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_shipment_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="delivered" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.id" target="shipment_id" />
+          <zeebe:input source="= shipment.order_id" target="order_id" />
+          <zeebe:output source="= all_delivered" target="shipment.was_final_delivery" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_after_delivery_mark_shipment_delivered</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_shipment_delivered_all_shipments_delivered</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="all_shipments_delivered" name="All Shipments Delivered?" default="Flow_all_shipments_delivered_order_merge">
+      <bpmn:incoming>Flow_mark_shipment_delivered_all_shipments_delivered</bpmn:incoming>
+      <bpmn:outgoing>Flow_all_shipments_delivered_mark_order_fulfilled</bpmn:outgoing>
+      <bpmn:outgoing>Flow_all_shipments_delivered_order_merge</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="mark_order_fulfilled" name="Mark Order Fulfilled">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_order_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="fulfilled" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= shipment.order_id" target="order_id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_all_shipments_delivered_mark_order_fulfilled</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_order_fulfilled_order_merge</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="order_merge">
+      <bpmn:incoming>Flow_mark_order_fulfilled_order_merge</bpmn:incoming>
+      <bpmn:incoming>Flow_all_shipments_delivered_order_merge</bpmn:incoming>
+      <bpmn:outgoing>Flow_order_merge_para_merge</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:parallelGateway id="para_merge">
+      <bpmn:incoming>Flow_complete_driver_delivery_para_merge</bpmn:incoming>
+      <bpmn:incoming>Flow_order_merge_para_merge</bpmn:incoming>
+      <bpmn:outgoing>Flow_para_merge_end</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:endEvent id="end" name="End:&#10;Shipment Delivered">
+      <bpmn:incoming>Flow_para_merge_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_start_prepare_delivery" sourceRef="start" targetRef="prepare_delivery" />
+    <bpmn:sequenceFlow id="Flow_prepare_delivery_assign_driver" sourceRef="prepare_delivery" targetRef="assign_driver" />
+    <bpmn:sequenceFlow id="Flow_assign_driver_driver_assigned" sourceRef="assign_driver" targetRef="driver_assigned" />
+    <bpmn:sequenceFlow id="Flow_driver_assigned_wait_for_driver" name="No" sourceRef="driver_assigned" targetRef="wait_for_driver" />
+    <bpmn:sequenceFlow id="Flow_driver_assigned_driver_merge" name="Yes" sourceRef="driver_assigned" targetRef="driver_merge">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= driver.id != null</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_wait_for_driver_driver_merge" sourceRef="wait_for_driver" targetRef="driver_merge" />
+    <bpmn:sequenceFlow id="Flow_prepare_delivery_load_order_address" sourceRef="prepare_delivery" targetRef="load_order_address" />
+    <bpmn:sequenceFlow id="Flow_load_order_address_calculate_distance" sourceRef="load_order_address" targetRef="calculate_distance" />
+    <bpmn:sequenceFlow id="Flow_driver_merge_ready_to_deliver" sourceRef="driver_merge" targetRef="ready_to_deliver" />
+    <bpmn:sequenceFlow id="Flow_calculate_distance_ready_to_deliver" sourceRef="calculate_distance" targetRef="ready_to_deliver" />
+    <bpmn:sequenceFlow id="Flow_ready_to_deliver_mark_shipment_in_transit" sourceRef="ready_to_deliver" targetRef="mark_shipment_in_transit" />
+    <bpmn:sequenceFlow id="Flow_mark_shipment_in_transit_first_shipment_in_transit" sourceRef="mark_shipment_in_transit" targetRef="first_shipment_in_transit" />
+    <bpmn:sequenceFlow id="Flow_first_shipment_in_transit_mark_order_shipping" name="Yes" sourceRef="first_shipment_in_transit" targetRef="mark_order_shipping">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= shipment.was_first_in_transit = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_mark_order_shipping_simulate_delivery_run" sourceRef="mark_order_shipping" targetRef="simulate_delivery_run" />
+    <bpmn:sequenceFlow id="Flow_first_shipment_in_transit_simulate_delivery_run" name="No" sourceRef="first_shipment_in_transit" targetRef="simulate_delivery_run" />
+    <bpmn:sequenceFlow id="Flow_simulate_delivery_run_after_delivery" sourceRef="simulate_delivery_run" targetRef="after_delivery" />
+    <bpmn:sequenceFlow id="Flow_after_delivery_complete_driver_delivery" sourceRef="after_delivery" targetRef="complete_driver_delivery" />
+    <bpmn:sequenceFlow id="Flow_after_delivery_mark_shipment_delivered" sourceRef="after_delivery" targetRef="mark_shipment_delivered" />
+    <bpmn:sequenceFlow id="Flow_mark_shipment_delivered_all_shipments_delivered" sourceRef="mark_shipment_delivered" targetRef="all_shipments_delivered" />
+    <bpmn:sequenceFlow id="Flow_all_shipments_delivered_mark_order_fulfilled" name="Yes" sourceRef="all_shipments_delivered" targetRef="mark_order_fulfilled">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= shipment.was_final_delivery = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_mark_order_fulfilled_order_merge" sourceRef="mark_order_fulfilled" targetRef="order_merge" />
+    <bpmn:sequenceFlow id="Flow_all_shipments_delivered_order_merge" name="No" sourceRef="all_shipments_delivered" targetRef="order_merge" />
+    <bpmn:sequenceFlow id="Flow_complete_driver_delivery_para_merge" sourceRef="complete_driver_delivery" targetRef="para_merge" />
+    <bpmn:sequenceFlow id="Flow_order_merge_para_merge" sourceRef="order_merge" targetRef="para_merge" />
+    <bpmn:sequenceFlow id="Flow_para_merge_end" sourceRef="para_merge" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="deliver_shipment">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="107" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="128" y="147" width="101" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="prepare_delivery_di" bpmnElement="prepare_delivery">
+        <dc:Bounds x="246" y="100" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="assign_driver_di" bpmnElement="assign_driver">
+        <dc:Bounds x="346" y="85" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="driver_assigned_di" bpmnElement="driver_assigned" isMarkerVisible="true">
+        <dc:Bounds x="496" y="100" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="467" y="80" width="107" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="wait_for_driver_di" bpmnElement="wait_for_driver">
+        <dc:Bounds x="596" y="180" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="585" y="220" width="58" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="driver_merge_di" bpmnElement="driver_merge" isMarkerVisible="true">
+        <dc:Bounds x="682" y="100" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_order_address_di" bpmnElement="load_order_address">
+        <dc:Bounds x="346" y="278" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="calculate_distance_di" bpmnElement="calculate_distance">
+        <dc:Bounds x="496" y="278" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ready_to_deliver_di" bpmnElement="ready_to_deliver">
+        <dc:Bounds x="782" y="100" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_shipment_in_transit_di" bpmnElement="mark_shipment_in_transit">
+        <dc:Bounds x="882" y="85" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="first_shipment_in_transit_di" bpmnElement="first_shipment_in_transit" isMarkerVisible="true">
+        <dc:Bounds x="1032" y="100" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1000" y="80" width="113" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_order_shipping_di" bpmnElement="mark_order_shipping">
+        <dc:Bounds x="1132" y="85" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="simulate_delivery_run_di" bpmnElement="simulate_delivery_run">
+        <dc:Bounds x="1282" y="85" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="after_delivery_di" bpmnElement="after_delivery">
+        <dc:Bounds x="1432" y="100" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="complete_driver_delivery_di" bpmnElement="complete_driver_delivery">
+        <dc:Bounds x="1532" y="85" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_shipment_delivered_di" bpmnElement="mark_shipment_delivered">
+        <dc:Bounds x="1532" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="all_shipments_delivered_di" bpmnElement="all_shipments_delivered" isMarkerVisible="true">
+        <dc:Bounds x="1682" y="215" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1629" y="195" width="157" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_order_fulfilled_di" bpmnElement="mark_order_fulfilled">
+        <dc:Bounds x="1782" y="200" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="order_merge_di" bpmnElement="order_merge" isMarkerVisible="true">
+        <dc:Bounds x="1932" y="215" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="para_merge_di" bpmnElement="para_merge">
+        <dc:Bounds x="2032" y="100" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="2132" y="107" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2090" y="147" width="120" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_prepare_delivery_di" bpmnElement="Flow_start_prepare_delivery">
+        <di:waypoint x="196" y="125" />
+        <di:waypoint x="246" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_prepare_delivery_assign_driver_di" bpmnElement="Flow_prepare_delivery_assign_driver">
+        <di:waypoint x="296" y="125" />
+        <di:waypoint x="346" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_assign_driver_driver_assigned_di" bpmnElement="Flow_assign_driver_driver_assigned">
+        <di:waypoint x="446" y="125" />
+        <di:waypoint x="496" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_driver_assigned_wait_for_driver_di" bpmnElement="Flow_driver_assigned_wait_for_driver">
+        <di:waypoint x="521" y="150" />
+        <di:waypoint x="521" y="198" />
+        <di:waypoint x="596" y="198" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="527" y="154" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_driver_assigned_driver_merge_di" bpmnElement="Flow_driver_assigned_driver_merge">
+        <di:waypoint x="546" y="125" />
+        <di:waypoint x="682" y="125" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="552" y="107" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_wait_for_driver_driver_merge_di" bpmnElement="Flow_wait_for_driver_driver_merge">
+        <di:waypoint x="632" y="198" />
+        <di:waypoint x="707" y="198" />
+        <di:waypoint x="707" y="150" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_prepare_delivery_load_order_address_di" bpmnElement="Flow_prepare_delivery_load_order_address">
+        <di:waypoint x="271" y="150" />
+        <di:waypoint x="271" y="318" />
+        <di:waypoint x="346" y="318" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_order_address_calculate_distance_di" bpmnElement="Flow_load_order_address_calculate_distance">
+        <di:waypoint x="446" y="318" />
+        <di:waypoint x="496" y="318" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_driver_merge_ready_to_deliver_di" bpmnElement="Flow_driver_merge_ready_to_deliver">
+        <di:waypoint x="732" y="125" />
+        <di:waypoint x="782" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_calculate_distance_ready_to_deliver_di" bpmnElement="Flow_calculate_distance_ready_to_deliver">
+        <di:waypoint x="596" y="318" />
+        <di:waypoint x="807" y="318" />
+        <di:waypoint x="807" y="150" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ready_to_deliver_mark_shipment_in_transit_di" bpmnElement="Flow_ready_to_deliver_mark_shipment_in_transit">
+        <di:waypoint x="832" y="125" />
+        <di:waypoint x="882" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_shipment_in_transit_first_shipment_in_transit_di" bpmnElement="Flow_mark_shipment_in_transit_first_shipment_in_transit">
+        <di:waypoint x="982" y="125" />
+        <di:waypoint x="1032" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_first_shipment_in_transit_mark_order_shipping_di" bpmnElement="Flow_first_shipment_in_transit_mark_order_shipping">
+        <di:waypoint x="1082" y="125" />
+        <di:waypoint x="1132" y="125" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1088" y="107" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_order_shipping_simulate_delivery_run_di" bpmnElement="Flow_mark_order_shipping_simulate_delivery_run">
+        <di:waypoint x="1232" y="125" />
+        <di:waypoint x="1282" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_first_shipment_in_transit_simulate_delivery_run_di" bpmnElement="Flow_first_shipment_in_transit_simulate_delivery_run">
+        <di:waypoint x="1057" y="150" />
+        <di:waypoint x="1057" y="195" />
+        <di:waypoint x="1257" y="195" />
+        <di:waypoint x="1257" y="125" />
+        <di:waypoint x="1282" y="125" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1063" y="154" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_simulate_delivery_run_after_delivery_di" bpmnElement="Flow_simulate_delivery_run_after_delivery">
+        <di:waypoint x="1382" y="125" />
+        <di:waypoint x="1432" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_after_delivery_complete_driver_delivery_di" bpmnElement="Flow_after_delivery_complete_driver_delivery">
+        <di:waypoint x="1482" y="125" />
+        <di:waypoint x="1532" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_after_delivery_mark_shipment_delivered_di" bpmnElement="Flow_after_delivery_mark_shipment_delivered">
+        <di:waypoint x="1457" y="150" />
+        <di:waypoint x="1457" y="240" />
+        <di:waypoint x="1532" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_shipment_delivered_all_shipments_delivered_di" bpmnElement="Flow_mark_shipment_delivered_all_shipments_delivered">
+        <di:waypoint x="1632" y="240" />
+        <di:waypoint x="1682" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_all_shipments_delivered_mark_order_fulfilled_di" bpmnElement="Flow_all_shipments_delivered_mark_order_fulfilled">
+        <di:waypoint x="1732" y="240" />
+        <di:waypoint x="1782" y="240" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1738" y="222" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_order_fulfilled_order_merge_di" bpmnElement="Flow_mark_order_fulfilled_order_merge">
+        <di:waypoint x="1882" y="240" />
+        <di:waypoint x="1932" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_all_shipments_delivered_order_merge_di" bpmnElement="Flow_all_shipments_delivered_order_merge">
+        <di:waypoint x="1707" y="265" />
+        <di:waypoint x="1707" y="310" />
+        <di:waypoint x="1957" y="310" />
+        <di:waypoint x="1957" y="265" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1713" y="269" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_complete_driver_delivery_para_merge_di" bpmnElement="Flow_complete_driver_delivery_para_merge">
+        <di:waypoint x="1632" y="125" />
+        <di:waypoint x="2032" y="125" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_order_merge_para_merge_di" bpmnElement="Flow_order_merge_para_merge">
+        <di:waypoint x="1982" y="240" />
+        <di:waypoint x="2057" y="240" />
+        <di:waypoint x="2057" y="150" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_para_merge_end_di" bpmnElement="Flow_para_merge_end">
+        <di:waypoint x="2082" y="125" />
+        <di:waypoint x="2132" y="125" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

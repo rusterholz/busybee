@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_ship_order" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:process id="ship_order" name="Ship Order" isExecutable="true">
+    <bpmn:startEvent id="start" name="Start:&#10;Order Ready">
+      <bpmn:outgoing>Flow_start_load_order_shipments</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="load_order_shipments" name="Load Order Shipments">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="load_order_shipments" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= order.id" target="order_id" />
+          <zeebe:output source="= shipments" target="order.shipments" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_start_load_order_shipments</bpmn:incoming>
+      <bpmn:outgoing>Flow_load_order_shipments_pack_shipments</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="pack_shipments" name="Pick and Pack Shipments">
+      <bpmn:incoming>Flow_load_order_shipments_pack_shipments</bpmn:incoming>
+      <bpmn:outgoing>Flow_pack_shipments_mark_order_packed</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= order.shipments" inputElement="shipment" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="pack_shipments_start">
+        <bpmn:outgoing>Flow_pack_shipments_start_simulate_pick_and_pack</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="simulate_pick_and_pack" name="Pick and Pack">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="simulate_pick_and_pack" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="= shipment.id" target="shipment_id" />
+            <zeebe:input source="= shipment.item_count" target="item_count" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_pack_shipments_start_simulate_pick_and_pack</bpmn:incoming>
+        <bpmn:outgoing>Flow_simulate_pick_and_pack_mark_shipment_packed</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:serviceTask id="mark_shipment_packed" name="Mark Shipment Packed">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="update_shipment_status" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="status" value="packed" />
+          </zeebe:taskHeaders>
+          <zeebe:ioMapping>
+            <zeebe:input source="= shipment.id" target="shipment_id" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_simulate_pick_and_pack_mark_shipment_packed</bpmn:incoming>
+        <bpmn:outgoing>Flow_mark_shipment_packed_pack_shipments_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="pack_shipments_end">
+        <bpmn:incoming>Flow_mark_shipment_packed_pack_shipments_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_pack_shipments_start_simulate_pick_and_pack" sourceRef="pack_shipments_start" targetRef="simulate_pick_and_pack" />
+      <bpmn:sequenceFlow id="Flow_simulate_pick_and_pack_mark_shipment_packed" sourceRef="simulate_pick_and_pack" targetRef="mark_shipment_packed" />
+      <bpmn:sequenceFlow id="Flow_mark_shipment_packed_pack_shipments_end" sourceRef="mark_shipment_packed" targetRef="pack_shipments_end" />
+    </bpmn:subProcess>
+    <bpmn:serviceTask id="mark_order_packed" name="Mark Order Packed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_order_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="packed" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= order.id" target="order_id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_pack_shipments_mark_order_packed</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_order_packed_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end" name="End:&#10;Order Packed">
+      <bpmn:incoming>Flow_mark_order_packed_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_start_load_order_shipments" sourceRef="start" targetRef="load_order_shipments" />
+    <bpmn:sequenceFlow id="Flow_load_order_shipments_pack_shipments" sourceRef="load_order_shipments" targetRef="pack_shipments" />
+    <bpmn:sequenceFlow id="Flow_pack_shipments_mark_order_packed" sourceRef="pack_shipments" targetRef="mark_order_packed" />
+    <bpmn:sequenceFlow id="Flow_mark_order_packed_end" sourceRef="mark_order_packed" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="ship_order">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="140" y="182" width="76" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_order_shipments_di" bpmnElement="load_order_shipments">
+        <dc:Bounds x="246" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pack_shipments_di" bpmnElement="pack_shipments" isExpanded="true">
+        <dc:Bounds x="396" y="80" width="482" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_order_packed_di" bpmnElement="mark_order_packed">
+        <dc:Bounds x="928" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="1078" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1055" y="182" width="82" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_load_order_shipments_di" bpmnElement="Flow_start_load_order_shipments">
+        <di:waypoint x="196" y="160" />
+        <di:waypoint x="246" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_order_shipments_pack_shipments_di" bpmnElement="Flow_load_order_shipments_pack_shipments">
+        <di:waypoint x="346" y="160" />
+        <di:waypoint x="396" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_pack_shipments_mark_order_packed_di" bpmnElement="Flow_pack_shipments_mark_order_packed">
+        <di:waypoint x="878" y="160" />
+        <di:waypoint x="928" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_order_packed_end_di" bpmnElement="Flow_mark_order_packed_end">
+        <di:waypoint x="1028" y="160" />
+        <di:waypoint x="1078" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="pack_shipments_start_di" bpmnElement="pack_shipments_start">
+        <dc:Bounds x="426" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="simulate_pick_and_pack_di" bpmnElement="simulate_pick_and_pack">
+        <dc:Bounds x="512" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_shipment_packed_di" bpmnElement="mark_shipment_packed">
+        <dc:Bounds x="662" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pack_shipments_end_di" bpmnElement="pack_shipments_end">
+        <dc:Bounds x="812" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_pack_shipments_start_simulate_pick_and_pack_di" bpmnElement="Flow_pack_shipments_start_simulate_pick_and_pack">
+        <di:waypoint x="462" y="160" />
+        <di:waypoint x="512" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_simulate_pick_and_pack_mark_shipment_packed_di" bpmnElement="Flow_simulate_pick_and_pack_mark_shipment_packed">
+        <di:waypoint x="612" y="160" />
+        <di:waypoint x="662" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_shipment_packed_pack_shipments_end_di" bpmnElement="Flow_mark_shipment_packed_pack_shipments_end">
+        <di:waypoint x="762" y="160" />
+        <di:waypoint x="812" y="160" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

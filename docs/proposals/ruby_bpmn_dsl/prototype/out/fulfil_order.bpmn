@@ -1,0 +1,436 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_fulfil_order" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:message id="Message_courier_collected" name="courier_collected">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="= order.id" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_order_cancelled" name="order_cancelled">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="= order.id" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="Error_CARD_DECLINED" name="CARD_DECLINED" errorCode="CARD_DECLINED" />
+  <bpmn:process id="fulfil_order" name="Fulfil Order" isExecutable="true">
+    <bpmn:startEvent id="start" name="Order placed">
+      <bpmn:outgoing>Flow_start_check_stock</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="check_stock" name="Check Stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="check_stock" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= order.items" target="items" />
+          <zeebe:output source="= in_stock" target="in_stock" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_start_check_stock</bpmn:incoming>
+      <bpmn:outgoing>Flow_check_stock_in_stock</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="in_stock" name="In Stock?" default="Flow_in_stock_take_payment">
+      <bpmn:incoming>Flow_check_stock_in_stock</bpmn:incoming>
+      <bpmn:outgoing>Flow_in_stock_notify_out_of_stock</bpmn:outgoing>
+      <bpmn:outgoing>Flow_in_stock_take_payment</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="notify_out_of_stock" name="Notify Out Of Stock">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify_out_of_stock" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_in_stock_notify_out_of_stock</bpmn:incoming>
+      <bpmn:outgoing>Flow_notify_out_of_stock_order_rejected</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="order_rejected">
+      <bpmn:incoming>Flow_notify_out_of_stock_order_rejected</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="take_payment" name="Take Payment">
+      <bpmn:incoming>Flow_in_stock_take_payment</bpmn:incoming>
+      <bpmn:outgoing>Flow_take_payment_pack_order</bpmn:outgoing>
+      <bpmn:startEvent id="take_payment_start">
+        <bpmn:outgoing>Flow_take_payment_start_charge_card</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="charge_card" name="Charge Card">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="charge_card" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="= order.total" target="amount" />
+            <zeebe:output source="= payment" target="payment" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_take_payment_start_charge_card</bpmn:incoming>
+        <bpmn:incoming>Flow_payment_settled_charge_card</bpmn:incoming>
+        <bpmn:outgoing>Flow_charge_card_payment_settled</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:boundaryEvent id="charge_card_on_error_card_declined" attachedToRef="charge_card">
+        <bpmn:outgoing>Flow_charge_card_on_error_card_declined_request_new_card</bpmn:outgoing>
+        <bpmn:errorEventDefinition id="charge_card_on_error_card_declined_def" errorRef="Error_CARD_DECLINED" />
+      </bpmn:boundaryEvent>
+      <bpmn:serviceTask id="request_new_card" name="Request New Card">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="request_new_card" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="= order.customer_id" target="customer_id" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_charge_card_on_error_card_declined_request_new_card</bpmn:incoming>
+        <bpmn:outgoing>Flow_request_new_card_payment_settled</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:exclusiveGateway id="payment_settled" name="Payment Settled?" default="Flow_payment_settled_charge_card">
+        <bpmn:incoming>Flow_charge_card_payment_settled</bpmn:incoming>
+        <bpmn:incoming>Flow_request_new_card_payment_settled</bpmn:incoming>
+        <bpmn:outgoing>Flow_payment_settled_charge_card</bpmn:outgoing>
+        <bpmn:outgoing>Flow_payment_settled_take_payment_end</bpmn:outgoing>
+      </bpmn:exclusiveGateway>
+      <bpmn:endEvent id="take_payment_end">
+        <bpmn:incoming>Flow_payment_settled_take_payment_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_take_payment_start_charge_card" sourceRef="take_payment_start" targetRef="charge_card" />
+      <bpmn:sequenceFlow id="Flow_charge_card_on_error_card_declined_request_new_card" sourceRef="charge_card_on_error_card_declined" targetRef="request_new_card" />
+      <bpmn:sequenceFlow id="Flow_charge_card_payment_settled" sourceRef="charge_card" targetRef="payment_settled" />
+      <bpmn:sequenceFlow id="Flow_request_new_card_payment_settled" sourceRef="request_new_card" targetRef="payment_settled" />
+      <bpmn:sequenceFlow id="Flow_payment_settled_charge_card" name="No" sourceRef="payment_settled" targetRef="charge_card" />
+      <bpmn:sequenceFlow id="Flow_payment_settled_take_payment_end" name="Yes" sourceRef="payment_settled" targetRef="take_payment_end">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= payment.status = "settled"</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="take_payment_on_timer_p2d" attachedToRef="take_payment">
+      <bpmn:outgoing>Flow_take_payment_on_timer_p2d_cancel_order</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="take_payment_on_timer_p2d_def">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P2D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="cancel_order" name="Cancel Order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="cancel_order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_take_payment_on_timer_p2d_cancel_order</bpmn:incoming>
+      <bpmn:outgoing>Flow_cancel_order_payment_timed_out</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="payment_timed_out">
+      <bpmn:incoming>Flow_cancel_order_payment_timed_out</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="pack_order" name="Pack Order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="pack_order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_take_payment_pack_order</bpmn:incoming>
+      <bpmn:outgoing>Flow_pack_order_await_courier</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="pack_order_on_timer_r_pt1h" attachedToRef="pack_order" cancelActivity="false">
+      <bpmn:outgoing>Flow_pack_order_on_timer_r_pt1h_nudge_warehouse</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="pack_order_on_timer_r_pt1h_def">
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT1H</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="nudge_warehouse" name="Nudge Warehouse">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="nudge_warehouse" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_pack_order_on_timer_r_pt1h_nudge_warehouse</bpmn:incoming>
+      <bpmn:outgoing>Flow_nudge_warehouse_pack_order_on_timer_r_pt1h_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="pack_order_on_timer_r_pt1h_end">
+      <bpmn:incoming>Flow_nudge_warehouse_pack_order_on_timer_r_pt1h_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:eventBasedGateway id="await_courier">
+      <bpmn:incoming>Flow_pack_order_await_courier</bpmn:incoming>
+      <bpmn:incoming>Flow_rebook_courier_await_courier</bpmn:incoming>
+      <bpmn:outgoing>Flow_await_courier_await_courier_message_courier_collected</bpmn:outgoing>
+      <bpmn:outgoing>Flow_await_courier_await_courier_timer_pt48h</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="await_courier_message_courier_collected">
+      <bpmn:incoming>Flow_await_courier_await_courier_message_courier_collected</bpmn:incoming>
+      <bpmn:outgoing>Flow_await_courier_message_courier_collected_deliver</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="await_courier_message_courier_collected_def" messageRef="Message_courier_collected" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="await_courier_timer_pt48h">
+      <bpmn:incoming>Flow_await_courier_await_courier_timer_pt48h</bpmn:incoming>
+      <bpmn:outgoing>Flow_await_courier_timer_pt48h_rebook_courier</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="await_courier_timer_pt48h_def">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT48H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="rebook_courier" name="Rebook Courier">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="rebook_courier" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_await_courier_timer_pt48h_rebook_courier</bpmn:incoming>
+      <bpmn:outgoing>Flow_rebook_courier_await_courier</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:callActivity id="deliver" name="Deliver Shipment">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="deliver_shipment" propagateAllChildVariables="false" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= order.shipment" target="shipment" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_await_courier_message_courier_collected_deliver</bpmn:incoming>
+      <bpmn:outgoing>Flow_deliver_end</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:endEvent id="end" name="Order fulfilled">
+      <bpmn:incoming>Flow_deliver_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="cancellation" name="Cancellation" triggeredByEvent="true">
+      <bpmn:startEvent id="cancellation_start">
+        <bpmn:outgoing>Flow_cancellation_start_refund_payment</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="cancellation_start_def" messageRef="Message_order_cancelled" />
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="refund_payment" name="Refund Payment">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="refund_payment" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_cancellation_start_refund_payment</bpmn:incoming>
+        <bpmn:outgoing>Flow_refund_payment_order_cancelled</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="order_cancelled">
+        <bpmn:incoming>Flow_refund_payment_order_cancelled</bpmn:incoming>
+        <bpmn:terminateEventDefinition id="order_cancelled_def" />
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_cancellation_start_refund_payment" sourceRef="cancellation_start" targetRef="refund_payment" />
+      <bpmn:sequenceFlow id="Flow_refund_payment_order_cancelled" sourceRef="refund_payment" targetRef="order_cancelled" />
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="Flow_start_check_stock" sourceRef="start" targetRef="check_stock" />
+    <bpmn:sequenceFlow id="Flow_check_stock_in_stock" sourceRef="check_stock" targetRef="in_stock" />
+    <bpmn:sequenceFlow id="Flow_in_stock_notify_out_of_stock" name="No" sourceRef="in_stock" targetRef="notify_out_of_stock">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= in_stock = false</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_notify_out_of_stock_order_rejected" sourceRef="notify_out_of_stock" targetRef="order_rejected" />
+    <bpmn:sequenceFlow id="Flow_in_stock_take_payment" name="Yes" sourceRef="in_stock" targetRef="take_payment" />
+    <bpmn:sequenceFlow id="Flow_take_payment_on_timer_p2d_cancel_order" sourceRef="take_payment_on_timer_p2d" targetRef="cancel_order" />
+    <bpmn:sequenceFlow id="Flow_cancel_order_payment_timed_out" sourceRef="cancel_order" targetRef="payment_timed_out" />
+    <bpmn:sequenceFlow id="Flow_take_payment_pack_order" sourceRef="take_payment" targetRef="pack_order" />
+    <bpmn:sequenceFlow id="Flow_pack_order_on_timer_r_pt1h_nudge_warehouse" sourceRef="pack_order_on_timer_r_pt1h" targetRef="nudge_warehouse" />
+    <bpmn:sequenceFlow id="Flow_nudge_warehouse_pack_order_on_timer_r_pt1h_end" sourceRef="nudge_warehouse" targetRef="pack_order_on_timer_r_pt1h_end" />
+    <bpmn:sequenceFlow id="Flow_pack_order_await_courier" sourceRef="pack_order" targetRef="await_courier" />
+    <bpmn:sequenceFlow id="Flow_await_courier_await_courier_message_courier_collected" sourceRef="await_courier" targetRef="await_courier_message_courier_collected" />
+    <bpmn:sequenceFlow id="Flow_await_courier_await_courier_timer_pt48h" sourceRef="await_courier" targetRef="await_courier_timer_pt48h" />
+    <bpmn:sequenceFlow id="Flow_await_courier_timer_pt48h_rebook_courier" sourceRef="await_courier_timer_pt48h" targetRef="rebook_courier" />
+    <bpmn:sequenceFlow id="Flow_rebook_courier_await_courier" sourceRef="rebook_courier" targetRef="await_courier" />
+    <bpmn:sequenceFlow id="Flow_await_courier_message_courier_collected_deliver" sourceRef="await_courier_message_courier_collected" targetRef="deliver" />
+    <bpmn:sequenceFlow id="Flow_deliver_end" sourceRef="deliver" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="fulfil_order">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="170" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="137" y="210" width="82" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check_stock_di" bpmnElement="check_stock">
+        <dc:Bounds x="246" y="148" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="in_stock_di" bpmnElement="in_stock" isMarkerVisible="true">
+        <dc:Bounds x="396" y="163" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="389" y="143" width="64" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_out_of_stock_di" bpmnElement="notify_out_of_stock">
+        <dc:Bounds x="496" y="258" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="order_rejected_di" bpmnElement="order_rejected">
+        <dc:Bounds x="646" y="280" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="take_payment_di" bpmnElement="take_payment" isExpanded="true">
+        <dc:Bounds x="732" y="80" width="550" height="288" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="take_payment_on_timer_p2d_di" bpmnElement="take_payment_on_timer_p2d">
+        <dc:Bounds x="1234" y="350" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cancel_order_di" bpmnElement="cancel_order">
+        <dc:Bounds x="1300" y="428" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_timed_out_di" bpmnElement="payment_timed_out">
+        <dc:Bounds x="1450" y="450" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pack_order_di" bpmnElement="pack_order">
+        <dc:Bounds x="1332" y="148" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pack_order_on_timer_r_pt1h_di" bpmnElement="pack_order_on_timer_r_pt1h">
+        <dc:Bounds x="1384" y="210" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="nudge_warehouse_di" bpmnElement="nudge_warehouse">
+        <dc:Bounds x="1450" y="288" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pack_order_on_timer_r_pt1h_end_di" bpmnElement="pack_order_on_timer_r_pt1h_end">
+        <dc:Bounds x="1600" y="310" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await_courier_di" bpmnElement="await_courier">
+        <dc:Bounds x="1686" y="163" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await_courier_message_courier_collected_di" bpmnElement="await_courier_message_courier_collected">
+        <dc:Bounds x="1786" y="170" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await_courier_timer_pt48h_di" bpmnElement="await_courier_timer_pt48h">
+        <dc:Bounds x="1786" y="280" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="rebook_courier_di" bpmnElement="rebook_courier">
+        <dc:Bounds x="1872" y="258" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="deliver_di" bpmnElement="deliver">
+        <dc:Bounds x="1872" y="148" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="2022" y="170" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1990" y="210" width="101" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cancellation_di" bpmnElement="cancellation" isExpanded="true">
+        <dc:Bounds x="160" y="538" width="332" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_check_stock_di" bpmnElement="Flow_start_check_stock">
+        <di:waypoint x="196" y="188" />
+        <di:waypoint x="246" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_check_stock_in_stock_di" bpmnElement="Flow_check_stock_in_stock">
+        <di:waypoint x="346" y="188" />
+        <di:waypoint x="396" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_in_stock_notify_out_of_stock_di" bpmnElement="Flow_in_stock_notify_out_of_stock">
+        <di:waypoint x="421" y="213" />
+        <di:waypoint x="421" y="298" />
+        <di:waypoint x="496" y="298" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="427" y="217" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_notify_out_of_stock_order_rejected_di" bpmnElement="Flow_notify_out_of_stock_order_rejected">
+        <di:waypoint x="596" y="298" />
+        <di:waypoint x="646" y="298" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_in_stock_take_payment_di" bpmnElement="Flow_in_stock_take_payment">
+        <di:waypoint x="446" y="188" />
+        <di:waypoint x="732" y="188" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="452" y="170" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_take_payment_on_timer_p2d_cancel_order_di" bpmnElement="Flow_take_payment_on_timer_p2d_cancel_order">
+        <di:waypoint x="1252" y="386" />
+        <di:waypoint x="1252" y="468" />
+        <di:waypoint x="1300" y="468" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_cancel_order_payment_timed_out_di" bpmnElement="Flow_cancel_order_payment_timed_out">
+        <di:waypoint x="1400" y="468" />
+        <di:waypoint x="1450" y="468" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_take_payment_pack_order_di" bpmnElement="Flow_take_payment_pack_order">
+        <di:waypoint x="1282" y="188" />
+        <di:waypoint x="1332" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_pack_order_on_timer_r_pt1h_nudge_warehouse_di" bpmnElement="Flow_pack_order_on_timer_r_pt1h_nudge_warehouse">
+        <di:waypoint x="1402" y="246" />
+        <di:waypoint x="1402" y="328" />
+        <di:waypoint x="1450" y="328" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_nudge_warehouse_pack_order_on_timer_r_pt1h_end_di" bpmnElement="Flow_nudge_warehouse_pack_order_on_timer_r_pt1h_end">
+        <di:waypoint x="1550" y="328" />
+        <di:waypoint x="1600" y="328" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_pack_order_await_courier_di" bpmnElement="Flow_pack_order_await_courier">
+        <di:waypoint x="1432" y="188" />
+        <di:waypoint x="1686" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_await_courier_await_courier_message_courier_collected_di" bpmnElement="Flow_await_courier_await_courier_message_courier_collected">
+        <di:waypoint x="1736" y="188" />
+        <di:waypoint x="1786" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_await_courier_await_courier_timer_pt48h_di" bpmnElement="Flow_await_courier_await_courier_timer_pt48h">
+        <di:waypoint x="1711" y="213" />
+        <di:waypoint x="1711" y="298" />
+        <di:waypoint x="1786" y="298" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_await_courier_timer_pt48h_rebook_courier_di" bpmnElement="Flow_await_courier_timer_pt48h_rebook_courier">
+        <di:waypoint x="1822" y="298" />
+        <di:waypoint x="1872" y="298" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_rebook_courier_await_courier_di" bpmnElement="Flow_rebook_courier_await_courier">
+        <di:waypoint x="1972" y="298" />
+        <di:waypoint x="1986" y="298" />
+        <di:waypoint x="1986" y="132" />
+        <di:waypoint x="1711" y="132" />
+        <di:waypoint x="1711" y="163" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_await_courier_message_courier_collected_deliver_di" bpmnElement="Flow_await_courier_message_courier_collected_deliver">
+        <di:waypoint x="1822" y="188" />
+        <di:waypoint x="1872" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_deliver_end_di" bpmnElement="Flow_deliver_end">
+        <di:waypoint x="1972" y="188" />
+        <di:waypoint x="2022" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="take_payment_start_di" bpmnElement="take_payment_start">
+        <dc:Bounds x="762" y="170" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="charge_card_di" bpmnElement="charge_card">
+        <dc:Bounds x="848" y="148" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="charge_card_on_error_card_declined_di" bpmnElement="charge_card_on_error_card_declined">
+        <dc:Bounds x="900" y="210" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="request_new_card_di" bpmnElement="request_new_card">
+        <dc:Bounds x="966" y="258" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_settled_di" bpmnElement="payment_settled" isMarkerVisible="true">
+        <dc:Bounds x="1116" y="163" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1015" y="155" width="107" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="take_payment_end_di" bpmnElement="take_payment_end">
+        <dc:Bounds x="1216" y="170" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_take_payment_start_charge_card_di" bpmnElement="Flow_take_payment_start_charge_card">
+        <di:waypoint x="798" y="188" />
+        <di:waypoint x="848" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_charge_card_on_error_card_declined_request_new_card_di" bpmnElement="Flow_charge_card_on_error_card_declined_request_new_card">
+        <di:waypoint x="918" y="246" />
+        <di:waypoint x="918" y="298" />
+        <di:waypoint x="966" y="298" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_charge_card_payment_settled_di" bpmnElement="Flow_charge_card_payment_settled">
+        <di:waypoint x="948" y="188" />
+        <di:waypoint x="1116" y="188" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_request_new_card_payment_settled_di" bpmnElement="Flow_request_new_card_payment_settled">
+        <di:waypoint x="1066" y="298" />
+        <di:waypoint x="1141" y="298" />
+        <di:waypoint x="1141" y="213" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_settled_charge_card_di" bpmnElement="Flow_payment_settled_charge_card">
+        <di:waypoint x="1141" y="163" />
+        <di:waypoint x="1141" y="130" />
+        <di:waypoint x="898" y="130" />
+        <di:waypoint x="898" y="148" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1119" y="143" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_settled_take_payment_end_di" bpmnElement="Flow_payment_settled_take_payment_end">
+        <di:waypoint x="1166" y="188" />
+        <di:waypoint x="1216" y="188" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1172" y="170" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="cancellation_start_di" bpmnElement="cancellation_start">
+        <dc:Bounds x="190" y="600" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="refund_payment_di" bpmnElement="refund_payment">
+        <dc:Bounds x="276" y="578" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="order_cancelled_di" bpmnElement="order_cancelled">
+        <dc:Bounds x="426" y="600" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_cancellation_start_refund_payment_di" bpmnElement="Flow_cancellation_start_refund_payment">
+        <di:waypoint x="226" y="618" />
+        <di:waypoint x="276" y="618" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_refund_payment_order_cancelled_di" bpmnElement="Flow_refund_payment_order_cancelled">
+        <di:waypoint x="376" y="618" />
+        <di:waypoint x="426" y="618" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

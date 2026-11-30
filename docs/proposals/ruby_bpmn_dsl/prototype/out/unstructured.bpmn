@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_unstructured" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:process id="unstructured" name="Unstructured" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>Flow_start_begin</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:parallelGateway id="begin">
+      <bpmn:incoming>Flow_start_begin</bpmn:incoming>
+      <bpmn:outgoing>Flow_begin_a</bpmn:outgoing>
+      <bpmn:outgoing>Flow_begin_b</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="a" name="A">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="a" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_begin_a</bpmn:incoming>
+      <bpmn:outgoing>Flow_a_a_and_b</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="b" name="B">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="b" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_begin_b</bpmn:incoming>
+      <bpmn:outgoing>Flow_b_after_b</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="after_b">
+      <bpmn:incoming>Flow_b_after_b</bpmn:incoming>
+      <bpmn:outgoing>Flow_after_b_a_and_b</bpmn:outgoing>
+      <bpmn:outgoing>Flow_after_b_d</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="d" name="D">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="d" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_after_b_d</bpmn:incoming>
+      <bpmn:outgoing>Flow_d_finally</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="a_and_b">
+      <bpmn:incoming>Flow_a_a_and_b</bpmn:incoming>
+      <bpmn:incoming>Flow_after_b_a_and_b</bpmn:incoming>
+      <bpmn:outgoing>Flow_a_and_b_c</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="c" name="C">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="c" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_a_and_b_c</bpmn:incoming>
+      <bpmn:outgoing>Flow_c_finally</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="finally">
+      <bpmn:incoming>Flow_d_finally</bpmn:incoming>
+      <bpmn:incoming>Flow_c_finally</bpmn:incoming>
+      <bpmn:outgoing>Flow_finally_end</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:endEvent id="end">
+      <bpmn:incoming>Flow_finally_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_start_begin" sourceRef="start" targetRef="begin" />
+    <bpmn:sequenceFlow id="Flow_begin_a" sourceRef="begin" targetRef="a" />
+    <bpmn:sequenceFlow id="Flow_a_a_and_b" sourceRef="a" targetRef="a_and_b" />
+    <bpmn:sequenceFlow id="Flow_begin_b" sourceRef="begin" targetRef="b" />
+    <bpmn:sequenceFlow id="Flow_b_after_b" sourceRef="b" targetRef="after_b" />
+    <bpmn:sequenceFlow id="Flow_after_b_a_and_b" sourceRef="after_b" targetRef="a_and_b" />
+    <bpmn:sequenceFlow id="Flow_after_b_d" sourceRef="after_b" targetRef="d" />
+    <bpmn:sequenceFlow id="Flow_d_finally" sourceRef="d" targetRef="finally" />
+    <bpmn:sequenceFlow id="Flow_a_and_b_c" sourceRef="a_and_b" targetRef="c" />
+    <bpmn:sequenceFlow id="Flow_c_finally" sourceRef="c" targetRef="finally" />
+    <bpmn:sequenceFlow id="Flow_finally_end" sourceRef="finally" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="unstructured">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="begin_di" bpmnElement="begin">
+        <dc:Bounds x="246" y="95" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="a_di" bpmnElement="a">
+        <dc:Bounds x="346" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="b_di" bpmnElement="b">
+        <dc:Bounds x="346" y="190" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="after_b_di" bpmnElement="after_b">
+        <dc:Bounds x="496" y="205" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="d_di" bpmnElement="d">
+        <dc:Bounds x="596" y="285" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="a_and_b_di" bpmnElement="a_and_b">
+        <dc:Bounds x="746" y="95" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="c_di" bpmnElement="c">
+        <dc:Bounds x="846" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="finally_di" bpmnElement="finally">
+        <dc:Bounds x="996" y="95" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="1096" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_begin_di" bpmnElement="Flow_start_begin">
+        <di:waypoint x="196" y="120" />
+        <di:waypoint x="246" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_begin_a_di" bpmnElement="Flow_begin_a">
+        <di:waypoint x="296" y="120" />
+        <di:waypoint x="346" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_a_a_and_b_di" bpmnElement="Flow_a_a_and_b">
+        <di:waypoint x="446" y="120" />
+        <di:waypoint x="746" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_begin_b_di" bpmnElement="Flow_begin_b">
+        <di:waypoint x="271" y="145" />
+        <di:waypoint x="271" y="230" />
+        <di:waypoint x="346" y="230" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_b_after_b_di" bpmnElement="Flow_b_after_b">
+        <di:waypoint x="446" y="230" />
+        <di:waypoint x="496" y="230" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_after_b_a_and_b_di" bpmnElement="Flow_after_b_a_and_b">
+        <di:waypoint x="521" y="255" />
+        <di:waypoint x="521" y="381" />
+        <di:waypoint x="771" y="381" />
+        <di:waypoint x="771" y="145" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_after_b_d_di" bpmnElement="Flow_after_b_d">
+        <di:waypoint x="521" y="255" />
+        <di:waypoint x="521" y="325" />
+        <di:waypoint x="596" y="325" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_d_finally_di" bpmnElement="Flow_d_finally">
+        <di:waypoint x="646" y="365" />
+        <di:waypoint x="646" y="397" />
+        <di:waypoint x="1021" y="397" />
+        <di:waypoint x="1021" y="145" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_a_and_b_c_di" bpmnElement="Flow_a_and_b_c">
+        <di:waypoint x="796" y="120" />
+        <di:waypoint x="846" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_c_finally_di" bpmnElement="Flow_c_finally">
+        <di:waypoint x="946" y="120" />
+        <di:waypoint x="996" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_finally_end_di" bpmnElement="Flow_finally_end">
+        <di:waypoint x="1046" y="120" />
+        <di:waypoint x="1096" y="120" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

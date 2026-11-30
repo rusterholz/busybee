@@ -1,0 +1,5 @@
+# An exploratory prototype, not gem code: it is not held to the gem's lint
+# rules, and is not lint-clean under them (mostly method-size metrics).
+AllCops:
+  DisabledByDefault: true
+  SuggestExtensions: false

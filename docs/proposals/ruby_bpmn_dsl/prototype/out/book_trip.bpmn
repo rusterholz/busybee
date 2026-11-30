@@ -1,0 +1,488 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_book_trip" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:error id="Error_CARD_BUSY" name="CARD_BUSY" errorCode="CARD_BUSY" />
+  <bpmn:error id="Error_PAYMENT_FAILED" name="PAYMENT_FAILED" errorCode="PAYMENT_FAILED" />
+  <bpmn:process id="book_trip" name="Book Trip" isExecutable="true">
+    <bpmn:startEvent id="start" name="Trip requested">
+      <bpmn:outgoing>Flow_start_within_budget</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:exclusiveGateway id="within_budget" name="Within Budget?" default="Flow_within_budget_notify_requester">
+      <bpmn:incoming>Flow_start_within_budget</bpmn:incoming>
+      <bpmn:outgoing>Flow_within_budget_notify_requester</bpmn:outgoing>
+      <bpmn:outgoing>Flow_within_budget_manager_sign_off</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="notify_requester" name="Notify Requester">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify_requester" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_within_budget_notify_requester</bpmn:incoming>
+      <bpmn:outgoing>Flow_notify_requester_over_budget</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="over_budget">
+      <bpmn:incoming>Flow_notify_requester_over_budget</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:userTask id="manager_sign_off" name="Manager Sign Off">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="managers" />
+        <zeebe:formDefinition formId="trip-sign-off" />
+        <zeebe:ioMapping>
+          <zeebe:output source="= approved" target="manager_sign_off_approved" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_within_budget_manager_sign_off</bpmn:incoming>
+      <bpmn:outgoing>Flow_manager_sign_off_manager_sign_off_approved</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="manager_sign_off_approved" name="Approved?" default="Flow_manager_sign_off_approved_trip_declined">
+      <bpmn:incoming>Flow_manager_sign_off_manager_sign_off_approved</bpmn:incoming>
+      <bpmn:outgoing>Flow_manager_sign_off_approved_trip_declined</bpmn:outgoing>
+      <bpmn:outgoing>Flow_manager_sign_off_approved_bookings</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="trip_declined">
+      <bpmn:incoming>Flow_manager_sign_off_approved_trip_declined</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="bookings" name="Bookings">
+      <bpmn:incoming>Flow_manager_sign_off_approved_bookings</bpmn:incoming>
+      <bpmn:outgoing>Flow_bookings_bookings_rolled_back</bpmn:outgoing>
+      <bpmn:startEvent id="bookings_start">
+        <bpmn:outgoing>Flow_bookings_start_book_flight</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="book_flight" name="Book Flight">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="book_flight" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_bookings_start_book_flight</bpmn:incoming>
+        <bpmn:outgoing>Flow_book_flight_book_hotel</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:boundaryEvent id="book_flight_undo" attachedToRef="book_flight">
+        <bpmn:compensateEventDefinition id="book_flight_undo_def" />
+      </bpmn:boundaryEvent>
+      <bpmn:serviceTask id="cancel_flight" name="Cancel Flight" isForCompensation="true">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="cancel_flight" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+      <bpmn:serviceTask id="book_hotel" name="Book Hotel">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="book_hotel" retries="3" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_book_flight_book_hotel</bpmn:incoming>
+        <bpmn:outgoing>Flow_book_hotel_payment</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:boundaryEvent id="book_hotel_undo" attachedToRef="book_hotel">
+        <bpmn:compensateEventDefinition id="book_hotel_undo_def" />
+      </bpmn:boundaryEvent>
+      <bpmn:serviceTask id="cancel_hotel" name="Cancel Hotel" isForCompensation="true">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="cancel_hotel" retries="3" />
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+      <bpmn:subProcess id="payment" name="Payment">
+        <bpmn:incoming>Flow_book_hotel_payment</bpmn:incoming>
+        <bpmn:incoming>Flow_payment_backoff_payment</bpmn:incoming>
+        <bpmn:outgoing>Flow_payment_bookings_end</bpmn:outgoing>
+        <bpmn:startEvent id="payment_start">
+          <bpmn:outgoing>Flow_payment_start_charge_card</bpmn:outgoing>
+        </bpmn:startEvent>
+        <bpmn:serviceTask id="charge_card" name="Charge Card">
+          <bpmn:extensionElements>
+            <zeebe:taskDefinition type="charge_card" retries="3" />
+          </bpmn:extensionElements>
+          <bpmn:incoming>Flow_payment_start_charge_card</bpmn:incoming>
+          <bpmn:outgoing>Flow_charge_card_payment_end</bpmn:outgoing>
+        </bpmn:serviceTask>
+        <bpmn:endEvent id="payment_end">
+          <bpmn:incoming>Flow_charge_card_payment_end</bpmn:incoming>
+        </bpmn:endEvent>
+        <bpmn:sequenceFlow id="Flow_payment_start_charge_card" sourceRef="payment_start" targetRef="charge_card" />
+        <bpmn:sequenceFlow id="Flow_charge_card_payment_end" sourceRef="charge_card" targetRef="payment_end" />
+      </bpmn:subProcess>
+      <bpmn:boundaryEvent id="payment_on_error_card_busy" attachedToRef="payment">
+        <bpmn:outgoing>Flow_payment_on_error_card_busy_payment_count</bpmn:outgoing>
+        <bpmn:errorEventDefinition id="payment_on_error_card_busy_def" errorRef="Error_CARD_BUSY" />
+      </bpmn:boundaryEvent>
+      <bpmn:scriptTask id="payment_count" name="Count attempt">
+        <bpmn:extensionElements>
+          <zeebe:script expression="= if payment_attempts = null then 1 else payment_attempts + 1" resultVariable="payment_attempts" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_payment_on_error_card_busy_payment_count</bpmn:incoming>
+        <bpmn:outgoing>Flow_payment_count_payment_exhausted</bpmn:outgoing>
+      </bpmn:scriptTask>
+      <bpmn:exclusiveGateway id="payment_exhausted" name="Out of attempts?" default="Flow_payment_exhausted_payment_backoff">
+        <bpmn:incoming>Flow_payment_count_payment_exhausted</bpmn:incoming>
+        <bpmn:outgoing>Flow_payment_exhausted_payment_abandoned</bpmn:outgoing>
+        <bpmn:outgoing>Flow_payment_exhausted_payment_backoff</bpmn:outgoing>
+      </bpmn:exclusiveGateway>
+      <bpmn:endEvent id="payment_abandoned">
+        <bpmn:incoming>Flow_payment_exhausted_payment_abandoned</bpmn:incoming>
+        <bpmn:errorEventDefinition id="payment_abandoned_def" errorRef="Error_PAYMENT_FAILED" />
+      </bpmn:endEvent>
+      <bpmn:intermediateCatchEvent id="payment_backoff" name="Payment Backoff">
+        <bpmn:incoming>Flow_payment_exhausted_payment_backoff</bpmn:incoming>
+        <bpmn:outgoing>Flow_payment_backoff_payment</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="payment_backoff_def">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1M</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:subProcess id="bookings_rollback" name="Roll back" triggeredByEvent="true">
+        <bpmn:startEvent id="bookings_rollback_start">
+          <bpmn:outgoing>Flow_bookings_rollback_start_bookings_undo_all</bpmn:outgoing>
+          <bpmn:errorEventDefinition id="bookings_rollback_start_def" />
+        </bpmn:startEvent>
+        <bpmn:intermediateThrowEvent id="bookings_undo_all">
+          <bpmn:incoming>Flow_bookings_rollback_start_bookings_undo_all</bpmn:incoming>
+          <bpmn:outgoing>Flow_bookings_undo_all_bookings_mark_rolled_back</bpmn:outgoing>
+          <bpmn:compensateEventDefinition id="bookings_undo_all_def" />
+        </bpmn:intermediateThrowEvent>
+        <bpmn:scriptTask id="bookings_mark_rolled_back" name="Record rollback">
+          <bpmn:extensionElements>
+            <zeebe:script expression="= true" resultVariable="bookings_rolled_back" />
+          </bpmn:extensionElements>
+          <bpmn:incoming>Flow_bookings_undo_all_bookings_mark_rolled_back</bpmn:incoming>
+          <bpmn:outgoing>Flow_bookings_mark_rolled_back_bookings_rollback_end</bpmn:outgoing>
+        </bpmn:scriptTask>
+        <bpmn:endEvent id="bookings_rollback_end">
+          <bpmn:incoming>Flow_bookings_mark_rolled_back_bookings_rollback_end</bpmn:incoming>
+        </bpmn:endEvent>
+        <bpmn:sequenceFlow id="Flow_bookings_rollback_start_bookings_undo_all" sourceRef="bookings_rollback_start" targetRef="bookings_undo_all" />
+        <bpmn:sequenceFlow id="Flow_bookings_undo_all_bookings_mark_rolled_back" sourceRef="bookings_undo_all" targetRef="bookings_mark_rolled_back" />
+        <bpmn:sequenceFlow id="Flow_bookings_mark_rolled_back_bookings_rollback_end" sourceRef="bookings_mark_rolled_back" targetRef="bookings_rollback_end" />
+      </bpmn:subProcess>
+      <bpmn:endEvent id="bookings_end">
+        <bpmn:incoming>Flow_payment_bookings_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_bookings_start_book_flight" sourceRef="bookings_start" targetRef="book_flight" />
+      <bpmn:sequenceFlow id="Flow_book_flight_book_hotel" sourceRef="book_flight" targetRef="book_hotel" />
+      <bpmn:sequenceFlow id="Flow_book_hotel_payment" sourceRef="book_hotel" targetRef="payment" />
+      <bpmn:sequenceFlow id="Flow_payment_on_error_card_busy_payment_count" sourceRef="payment_on_error_card_busy" targetRef="payment_count" />
+      <bpmn:sequenceFlow id="Flow_payment_count_payment_exhausted" sourceRef="payment_count" targetRef="payment_exhausted" />
+      <bpmn:sequenceFlow id="Flow_payment_exhausted_payment_abandoned" name="Yes" sourceRef="payment_exhausted" targetRef="payment_abandoned">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= payment_attempts &gt;= 3</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="Flow_payment_exhausted_payment_backoff" name="No" sourceRef="payment_exhausted" targetRef="payment_backoff" />
+      <bpmn:sequenceFlow id="Flow_payment_backoff_payment" sourceRef="payment_backoff" targetRef="payment" />
+      <bpmn:sequenceFlow id="Flow_payment_bookings_end" sourceRef="payment" targetRef="bookings_end" />
+      <bpmn:association id="Association_book_flight_undo" associationDirection="One" sourceRef="book_flight_undo" targetRef="cancel_flight" />
+      <bpmn:association id="Association_book_hotel_undo" associationDirection="One" sourceRef="book_hotel_undo" targetRef="cancel_hotel" />
+    </bpmn:subProcess>
+    <bpmn:exclusiveGateway id="bookings_rolled_back" name="Rolled back?" default="Flow_bookings_rolled_back_send_itinerary">
+      <bpmn:incoming>Flow_bookings_bookings_rolled_back</bpmn:incoming>
+      <bpmn:outgoing>Flow_bookings_rolled_back_apologise</bpmn:outgoing>
+      <bpmn:outgoing>Flow_bookings_rolled_back_send_itinerary</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="apologise" name="Apologise">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="apologise" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_bookings_rolled_back_apologise</bpmn:incoming>
+      <bpmn:outgoing>Flow_apologise_trip_not_booked</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="trip_not_booked">
+      <bpmn:incoming>Flow_apologise_trip_not_booked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="send_itinerary" name="Send Itinerary">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send_itinerary" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_bookings_rolled_back_send_itinerary</bpmn:incoming>
+      <bpmn:outgoing>Flow_send_itinerary_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end" name="Trip booked">
+      <bpmn:incoming>Flow_send_itinerary_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_start_within_budget" sourceRef="start" targetRef="within_budget" />
+    <bpmn:sequenceFlow id="Flow_within_budget_notify_requester" name="No" sourceRef="within_budget" targetRef="notify_requester" />
+    <bpmn:sequenceFlow id="Flow_notify_requester_over_budget" sourceRef="notify_requester" targetRef="over_budget" />
+    <bpmn:sequenceFlow id="Flow_within_budget_manager_sign_off" name="Yes" sourceRef="within_budget" targetRef="manager_sign_off">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= trip.cost &lt;= budget</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_manager_sign_off_manager_sign_off_approved" sourceRef="manager_sign_off" targetRef="manager_sign_off_approved" />
+    <bpmn:sequenceFlow id="Flow_manager_sign_off_approved_trip_declined" name="No" sourceRef="manager_sign_off_approved" targetRef="trip_declined" />
+    <bpmn:sequenceFlow id="Flow_manager_sign_off_approved_bookings" name="Yes" sourceRef="manager_sign_off_approved" targetRef="bookings">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= manager_sign_off_approved = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_bookings_bookings_rolled_back" sourceRef="bookings" targetRef="bookings_rolled_back" />
+    <bpmn:sequenceFlow id="Flow_bookings_rolled_back_apologise" name="Yes" sourceRef="bookings_rolled_back" targetRef="apologise">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= bookings_rolled_back = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_apologise_trip_not_booked" sourceRef="apologise" targetRef="trip_not_booked" />
+    <bpmn:sequenceFlow id="Flow_bookings_rolled_back_send_itinerary" name="No" sourceRef="bookings_rolled_back" targetRef="send_itinerary" />
+    <bpmn:sequenceFlow id="Flow_send_itinerary_end" sourceRef="send_itinerary" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="book_trip">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="198" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="131" y="238" width="95" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="within_budget_di" bpmnElement="within_budget" isMarkerVisible="true">
+        <dc:Bounds x="246" y="191" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="224" y="171" width="95" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_requester_di" bpmnElement="notify_requester">
+        <dc:Bounds x="346" y="286" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="over_budget_di" bpmnElement="over_budget">
+        <dc:Bounds x="496" y="308" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="manager_sign_off_di" bpmnElement="manager_sign_off">
+        <dc:Bounds x="346" y="176" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="manager_sign_off_approved_di" bpmnElement="manager_sign_off_approved" isMarkerVisible="true">
+        <dc:Bounds x="582" y="191" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="575" y="171" width="64" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="trip_declined_di" bpmnElement="trip_declined">
+        <dc:Bounds x="682" y="286" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_di" bpmnElement="bookings" isExpanded="true">
+        <dc:Bounds x="768" y="80" width="1318" height="646" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_rolled_back_di" bpmnElement="bookings_rolled_back" isMarkerVisible="true">
+        <dc:Bounds x="2136" y="191" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2120" y="171" width="82" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="apologise_di" bpmnElement="apologise">
+        <dc:Bounds x="2236" y="286" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="trip_not_booked_di" bpmnElement="trip_not_booked">
+        <dc:Bounds x="2386" y="308" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="send_itinerary_di" bpmnElement="send_itinerary">
+        <dc:Bounds x="2236" y="176" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="2386" y="198" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2366" y="238" width="76" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_within_budget_di" bpmnElement="Flow_start_within_budget">
+        <di:waypoint x="196" y="216" />
+        <di:waypoint x="246" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_within_budget_notify_requester_di" bpmnElement="Flow_within_budget_notify_requester">
+        <di:waypoint x="271" y="241" />
+        <di:waypoint x="271" y="326" />
+        <di:waypoint x="346" y="326" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="277" y="245" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_notify_requester_over_budget_di" bpmnElement="Flow_notify_requester_over_budget">
+        <di:waypoint x="446" y="326" />
+        <di:waypoint x="496" y="326" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_within_budget_manager_sign_off_di" bpmnElement="Flow_within_budget_manager_sign_off">
+        <di:waypoint x="296" y="216" />
+        <di:waypoint x="346" y="216" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="302" y="198" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_manager_sign_off_manager_sign_off_approved_di" bpmnElement="Flow_manager_sign_off_manager_sign_off_approved">
+        <di:waypoint x="446" y="216" />
+        <di:waypoint x="582" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_manager_sign_off_approved_trip_declined_di" bpmnElement="Flow_manager_sign_off_approved_trip_declined">
+        <di:waypoint x="607" y="241" />
+        <di:waypoint x="607" y="304" />
+        <di:waypoint x="682" y="304" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="245" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_manager_sign_off_approved_bookings_di" bpmnElement="Flow_manager_sign_off_approved_bookings">
+        <di:waypoint x="632" y="216" />
+        <di:waypoint x="768" y="216" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="638" y="198" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_bookings_bookings_rolled_back_di" bpmnElement="Flow_bookings_bookings_rolled_back">
+        <di:waypoint x="2086" y="216" />
+        <di:waypoint x="2136" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_bookings_rolled_back_apologise_di" bpmnElement="Flow_bookings_rolled_back_apologise">
+        <di:waypoint x="2161" y="241" />
+        <di:waypoint x="2161" y="326" />
+        <di:waypoint x="2236" y="326" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2167" y="245" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_apologise_trip_not_booked_di" bpmnElement="Flow_apologise_trip_not_booked">
+        <di:waypoint x="2336" y="326" />
+        <di:waypoint x="2386" y="326" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_bookings_rolled_back_send_itinerary_di" bpmnElement="Flow_bookings_rolled_back_send_itinerary">
+        <di:waypoint x="2186" y="216" />
+        <di:waypoint x="2236" y="216" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2192" y="198" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_send_itinerary_end_di" bpmnElement="Flow_send_itinerary_end">
+        <di:waypoint x="2336" y="216" />
+        <di:waypoint x="2386" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="bookings_start_di" bpmnElement="bookings_start">
+        <dc:Bounds x="798" y="198" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_flight_di" bpmnElement="book_flight">
+        <dc:Bounds x="884" y="176" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_flight_undo_di" bpmnElement="book_flight_undo">
+        <dc:Bounds x="936" y="238" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cancel_flight_di" bpmnElement="cancel_flight">
+        <dc:Bounds x="1002" y="316" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_hotel_di" bpmnElement="book_hotel">
+        <dc:Bounds x="1152" y="176" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_hotel_undo_di" bpmnElement="book_hotel_undo">
+        <dc:Bounds x="1204" y="238" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cancel_hotel_di" bpmnElement="cancel_hotel">
+        <dc:Bounds x="1270" y="316" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_di" bpmnElement="payment" isExpanded="true">
+        <dc:Bounds x="1420" y="136" width="332" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_on_error_card_busy_di" bpmnElement="payment_on_error_card_busy">
+        <dc:Bounds x="1704" y="268" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_count_di" bpmnElement="payment_count">
+        <dc:Bounds x="1770" y="351" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_exhausted_di" bpmnElement="payment_exhausted" isMarkerVisible="true">
+        <dc:Bounds x="1920" y="366" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1891" y="346" width="107" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_abandoned_di" bpmnElement="payment_abandoned">
+        <dc:Bounds x="2020" y="373" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_backoff_di" bpmnElement="payment_backoff">
+        <dc:Bounds x="2020" y="446" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1988" y="486" width="101" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_rollback_di" bpmnElement="bookings_rollback" isExpanded="true">
+        <dc:Bounds x="798" y="530" width="418" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_end_di" bpmnElement="bookings_end">
+        <dc:Bounds x="1802" y="198" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_bookings_start_book_flight_di" bpmnElement="Flow_bookings_start_book_flight">
+        <di:waypoint x="834" y="216" />
+        <di:waypoint x="884" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_book_flight_book_hotel_di" bpmnElement="Flow_book_flight_book_hotel">
+        <di:waypoint x="984" y="216" />
+        <di:waypoint x="1152" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_book_hotel_payment_di" bpmnElement="Flow_book_hotel_payment">
+        <di:waypoint x="1252" y="216" />
+        <di:waypoint x="1420" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_on_error_card_busy_payment_count_di" bpmnElement="Flow_payment_on_error_card_busy_payment_count">
+        <di:waypoint x="1722" y="304" />
+        <di:waypoint x="1722" y="391" />
+        <di:waypoint x="1770" y="391" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_count_payment_exhausted_di" bpmnElement="Flow_payment_count_payment_exhausted">
+        <di:waypoint x="1870" y="391" />
+        <di:waypoint x="1920" y="391" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_exhausted_payment_abandoned_di" bpmnElement="Flow_payment_exhausted_payment_abandoned">
+        <di:waypoint x="1970" y="391" />
+        <di:waypoint x="2020" y="391" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1976" y="373" width="25" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_exhausted_payment_backoff_di" bpmnElement="Flow_payment_exhausted_payment_backoff">
+        <di:waypoint x="1945" y="416" />
+        <di:waypoint x="1945" y="464" />
+        <di:waypoint x="2020" y="464" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1951" y="420" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_backoff_payment_di" bpmnElement="Flow_payment_backoff_payment">
+        <di:waypoint x="2056" y="464" />
+        <di:waypoint x="2070" y="464" />
+        <di:waypoint x="2070" y="120" />
+        <di:waypoint x="1586" y="120" />
+        <di:waypoint x="1586" y="136" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_payment_bookings_end_di" bpmnElement="Flow_payment_bookings_end">
+        <di:waypoint x="1752" y="216" />
+        <di:waypoint x="1802" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Association_book_flight_undo_di" bpmnElement="Association_book_flight_undo">
+        <di:waypoint x="954" y="274" />
+        <di:waypoint x="954" y="356" />
+        <di:waypoint x="1002" y="356" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Association_book_hotel_undo_di" bpmnElement="Association_book_hotel_undo">
+        <di:waypoint x="1222" y="274" />
+        <di:waypoint x="1222" y="356" />
+        <di:waypoint x="1270" y="356" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="payment_start_di" bpmnElement="payment_start">
+        <dc:Bounds x="1450" y="198" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="charge_card_di" bpmnElement="charge_card">
+        <dc:Bounds x="1536" y="176" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payment_end_di" bpmnElement="payment_end">
+        <dc:Bounds x="1686" y="198" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_payment_start_charge_card_di" bpmnElement="Flow_payment_start_charge_card">
+        <di:waypoint x="1486" y="216" />
+        <di:waypoint x="1536" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_charge_card_payment_end_di" bpmnElement="Flow_charge_card_payment_end">
+        <di:waypoint x="1636" y="216" />
+        <di:waypoint x="1686" y="216" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="bookings_rollback_start_di" bpmnElement="bookings_rollback_start">
+        <dc:Bounds x="828" y="592" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_undo_all_di" bpmnElement="bookings_undo_all">
+        <dc:Bounds x="914" y="592" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_mark_rolled_back_di" bpmnElement="bookings_mark_rolled_back">
+        <dc:Bounds x="1000" y="570" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="bookings_rollback_end_di" bpmnElement="bookings_rollback_end">
+        <dc:Bounds x="1150" y="592" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_bookings_rollback_start_bookings_undo_all_di" bpmnElement="Flow_bookings_rollback_start_bookings_undo_all">
+        <di:waypoint x="864" y="610" />
+        <di:waypoint x="914" y="610" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_bookings_undo_all_bookings_mark_rolled_back_di" bpmnElement="Flow_bookings_undo_all_bookings_mark_rolled_back">
+        <di:waypoint x="950" y="610" />
+        <di:waypoint x="1000" y="610" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_bookings_mark_rolled_back_bookings_rollback_end_di" bpmnElement="Flow_bookings_mark_rolled_back_bookings_rollback_end">
+        <di:waypoint x="1100" y="610" />
+        <di:waypoint x="1150" y="610" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

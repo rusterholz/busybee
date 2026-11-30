@@ -1,0 +1,16 @@
+{
+  "name": "bpmn-render-tools",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Render/auto-layout/lint BPMN files",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "bpmn-auto-layout": "2.0.0-alpha.2",
+    "bpmn-js": "18.33.1",
+    "bpmn-moddle": "10.3.1",
+    "bpmnlint": "12.2.0",
+    "zeebe-bpmn-moddle": "2.0.0"
+  },
+  "type": "module",
+  "scripts": {}
+}

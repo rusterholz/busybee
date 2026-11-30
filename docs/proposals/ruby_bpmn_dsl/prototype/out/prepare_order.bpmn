@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_prepare_order" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Busybee" exporterVersion="prototype">
+  <bpmn:process id="prepare_order" name="Prepare Order" isExecutable="true">
+    <bpmn:startEvent id="start" name="Start:&#10;Order Submitted">
+      <bpmn:outgoing>Flow_start_load_all_data</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:parallelGateway id="load_all_data">
+      <bpmn:incoming>Flow_start_load_all_data</bpmn:incoming>
+      <bpmn:outgoing>Flow_load_all_data_load_warehouses</bpmn:outgoing>
+      <bpmn:outgoing>Flow_load_all_data_check_availability</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="load_warehouses" name="Load Warehouse Data">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="load_warehouses" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:output source="= warehouses" target="warehouses" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_load_all_data_load_warehouses</bpmn:incoming>
+      <bpmn:outgoing>Flow_load_warehouses_calculate_warehouse_distances</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="calculate_warehouse_distances" name="Calculate Warehouse Distances">
+      <bpmn:incoming>Flow_load_warehouses_calculate_warehouse_distances</bpmn:incoming>
+      <bpmn:outgoing>Flow_calculate_warehouse_distances_all_data_loaded</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= warehouses" inputElement="warehouse" outputCollection="warehouses" outputElement="= warehouse" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="calculate_warehouse_distances_start">
+        <bpmn:outgoing>Flow_calculate_warehouse_distances_start_calculate_distance</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="calculate_distance" name="Calculate Distance">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="calculate_distance" retries="3" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="algorithm" value="pythagorean" />
+          </zeebe:taskHeaders>
+          <zeebe:ioMapping>
+            <zeebe:input source="= warehouse.address.lat" target="from_lat" />
+            <zeebe:input source="= warehouse.address.lon" target="from_lon" />
+            <zeebe:input source="= order.address.lat" target="to_lat" />
+            <zeebe:input source="= order.address.lon" target="to_lon" />
+            <zeebe:output source="= distance" target="warehouse.distance" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_calculate_warehouse_distances_start_calculate_distance</bpmn:incoming>
+        <bpmn:outgoing>Flow_calculate_distance_calculate_warehouse_distances_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="calculate_warehouse_distances_end">
+        <bpmn:incoming>Flow_calculate_distance_calculate_warehouse_distances_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_calculate_warehouse_distances_start_calculate_distance" sourceRef="calculate_warehouse_distances_start" targetRef="calculate_distance" />
+      <bpmn:sequenceFlow id="Flow_calculate_distance_calculate_warehouse_distances_end" sourceRef="calculate_distance" targetRef="calculate_warehouse_distances_end" />
+    </bpmn:subProcess>
+    <bpmn:subProcess id="check_availability" name="Check Item Availability">
+      <bpmn:incoming>Flow_load_all_data_check_availability</bpmn:incoming>
+      <bpmn:outgoing>Flow_check_availability_all_data_loaded</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= order.items" inputElement="item" outputCollection="items_with_availability" outputElement="= item" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="check_availability_start">
+        <bpmn:outgoing>Flow_check_availability_start_load_item_availability</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="load_item_availability" name="Load Availability">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="load_item_availability" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="= item.type" target="item_type" />
+            <zeebe:input source="= item.quantity" target="quantity" />
+            <zeebe:output source="= warehouse_ids" target="item.available_at" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_check_availability_start_load_item_availability</bpmn:incoming>
+        <bpmn:outgoing>Flow_load_item_availability_check_availability_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="check_availability_end">
+        <bpmn:incoming>Flow_load_item_availability_check_availability_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_check_availability_start_load_item_availability" sourceRef="check_availability_start" targetRef="load_item_availability" />
+      <bpmn:sequenceFlow id="Flow_load_item_availability_check_availability_end" sourceRef="load_item_availability" targetRef="check_availability_end" />
+    </bpmn:subProcess>
+    <bpmn:parallelGateway id="all_data_loaded" name="All Data Loaded">
+      <bpmn:incoming>Flow_calculate_warehouse_distances_all_data_loaded</bpmn:incoming>
+      <bpmn:incoming>Flow_check_availability_all_data_loaded</bpmn:incoming>
+      <bpmn:outgoing>Flow_all_data_loaded_plan_shipments</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="plan_shipments" name="Plan Shipments">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="plan_shipments" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= warehouses" target="warehouses" />
+          <zeebe:input source="= items_with_availability" target="items" />
+          <zeebe:output source="= planned_shipments" target="planned_shipments" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_all_data_loaded_plan_shipments</bpmn:incoming>
+      <bpmn:outgoing>Flow_plan_shipments_create_planned_shipments</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="create_planned_shipments" name="Create Planned Shipments">
+      <bpmn:incoming>Flow_plan_shipments_create_planned_shipments</bpmn:incoming>
+      <bpmn:outgoing>Flow_create_planned_shipments_mark_order_prepared</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= planned_shipments" inputElement="planned_shipment" outputCollection="created_shipments" outputElement="= created_shipment" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="create_planned_shipments_start">
+        <bpmn:outgoing>Flow_create_planned_shipments_start_create_shipment</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:serviceTask id="create_shipment" name="Create Shipment">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="create_shipment" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="= order.id" target="order_id" />
+            <zeebe:input source="= planned_shipment.warehouse_id" target="warehouse_id" />
+            <zeebe:input source="= planned_shipment.items" target="items" />
+            <zeebe:output source="= shipment_id" target="created_shipment.id" />
+            <zeebe:output source="= item_count" target="created_shipment.item_count" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:incoming>Flow_create_planned_shipments_start_create_shipment</bpmn:incoming>
+        <bpmn:outgoing>Flow_create_shipment_create_planned_shipments_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="create_planned_shipments_end">
+        <bpmn:incoming>Flow_create_shipment_create_planned_shipments_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Flow_create_planned_shipments_start_create_shipment" sourceRef="create_planned_shipments_start" targetRef="create_shipment" />
+      <bpmn:sequenceFlow id="Flow_create_shipment_create_planned_shipments_end" sourceRef="create_shipment" targetRef="create_planned_shipments_end" />
+    </bpmn:subProcess>
+    <bpmn:serviceTask id="mark_order_prepared" name="Mark Order Prepared">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="update_order_status" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="status" value="processing" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= order.id" target="order_id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_create_planned_shipments_mark_order_prepared</bpmn:incoming>
+      <bpmn:outgoing>Flow_mark_order_prepared_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end" name="Done:&#10;Order Prepared">
+      <bpmn:incoming>Flow_mark_order_prepared_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_start_load_all_data" sourceRef="start" targetRef="load_all_data" />
+    <bpmn:sequenceFlow id="Flow_load_all_data_load_warehouses" sourceRef="load_all_data" targetRef="load_warehouses" />
+    <bpmn:sequenceFlow id="Flow_load_warehouses_calculate_warehouse_distances" sourceRef="load_warehouses" targetRef="calculate_warehouse_distances" />
+    <bpmn:sequenceFlow id="Flow_load_all_data_check_availability" sourceRef="load_all_data" targetRef="check_availability" />
+    <bpmn:sequenceFlow id="Flow_calculate_warehouse_distances_all_data_loaded" sourceRef="calculate_warehouse_distances" targetRef="all_data_loaded" />
+    <bpmn:sequenceFlow id="Flow_check_availability_all_data_loaded" sourceRef="check_availability" targetRef="all_data_loaded" />
+    <bpmn:sequenceFlow id="Flow_all_data_loaded_plan_shipments" sourceRef="all_data_loaded" targetRef="plan_shipments" />
+    <bpmn:sequenceFlow id="Flow_plan_shipments_create_planned_shipments" sourceRef="plan_shipments" targetRef="create_planned_shipments" />
+    <bpmn:sequenceFlow id="Flow_create_planned_shipments_mark_order_prepared" sourceRef="create_planned_shipments" targetRef="mark_order_prepared" />
+    <bpmn:sequenceFlow id="Flow_mark_order_prepared_end" sourceRef="mark_order_prepared" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="prepare_order">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="160" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="128" y="182" width="101" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_all_data_di" bpmnElement="load_all_data">
+        <dc:Bounds x="246" y="135" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_warehouses_di" bpmnElement="load_warehouses">
+        <dc:Bounds x="346" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="calculate_warehouse_distances_di" bpmnElement="calculate_warehouse_distances" isExpanded="true">
+        <dc:Bounds x="496" y="80" width="332" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check_availability_di" bpmnElement="check_availability" isExpanded="true">
+        <dc:Bounds x="346" y="260" width="332" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="all_data_loaded_di" bpmnElement="all_data_loaded">
+        <dc:Bounds x="878" y="135" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="853" y="115" width="101" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="plan_shipments_di" bpmnElement="plan_shipments">
+        <dc:Bounds x="978" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="create_planned_shipments_di" bpmnElement="create_planned_shipments" isExpanded="true">
+        <dc:Bounds x="1128" y="80" width="332" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_order_prepared_di" bpmnElement="mark_order_prepared">
+        <dc:Bounds x="1510" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="1660" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1631" y="182" width="95" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_start_load_all_data_di" bpmnElement="Flow_start_load_all_data">
+        <di:waypoint x="196" y="160" />
+        <di:waypoint x="246" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_all_data_load_warehouses_di" bpmnElement="Flow_load_all_data_load_warehouses">
+        <di:waypoint x="296" y="160" />
+        <di:waypoint x="346" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_warehouses_calculate_warehouse_distances_di" bpmnElement="Flow_load_warehouses_calculate_warehouse_distances">
+        <di:waypoint x="446" y="160" />
+        <di:waypoint x="496" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_all_data_check_availability_di" bpmnElement="Flow_load_all_data_check_availability">
+        <di:waypoint x="271" y="185" />
+        <di:waypoint x="271" y="340" />
+        <di:waypoint x="346" y="340" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_calculate_warehouse_distances_all_data_loaded_di" bpmnElement="Flow_calculate_warehouse_distances_all_data_loaded">
+        <di:waypoint x="828" y="160" />
+        <di:waypoint x="878" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_check_availability_all_data_loaded_di" bpmnElement="Flow_check_availability_all_data_loaded">
+        <di:waypoint x="678" y="340" />
+        <di:waypoint x="903" y="340" />
+        <di:waypoint x="903" y="185" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_all_data_loaded_plan_shipments_di" bpmnElement="Flow_all_data_loaded_plan_shipments">
+        <di:waypoint x="928" y="160" />
+        <di:waypoint x="978" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_plan_shipments_create_planned_shipments_di" bpmnElement="Flow_plan_shipments_create_planned_shipments">
+        <di:waypoint x="1078" y="160" />
+        <di:waypoint x="1128" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_create_planned_shipments_mark_order_prepared_di" bpmnElement="Flow_create_planned_shipments_mark_order_prepared">
+        <di:waypoint x="1460" y="160" />
+        <di:waypoint x="1510" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_mark_order_prepared_end_di" bpmnElement="Flow_mark_order_prepared_end">
+        <di:waypoint x="1610" y="160" />
+        <di:waypoint x="1660" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="calculate_warehouse_distances_start_di" bpmnElement="calculate_warehouse_distances_start">
+        <dc:Bounds x="526" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="calculate_distance_di" bpmnElement="calculate_distance">
+        <dc:Bounds x="612" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="calculate_warehouse_distances_end_di" bpmnElement="calculate_warehouse_distances_end">
+        <dc:Bounds x="762" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_calculate_warehouse_distances_start_calculate_distance_di" bpmnElement="Flow_calculate_warehouse_distances_start_calculate_distance">
+        <di:waypoint x="562" y="160" />
+        <di:waypoint x="612" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_calculate_distance_calculate_warehouse_distances_end_di" bpmnElement="Flow_calculate_distance_calculate_warehouse_distances_end">
+        <di:waypoint x="712" y="160" />
+        <di:waypoint x="762" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="check_availability_start_di" bpmnElement="check_availability_start">
+        <dc:Bounds x="376" y="322" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_item_availability_di" bpmnElement="load_item_availability">
+        <dc:Bounds x="462" y="300" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check_availability_end_di" bpmnElement="check_availability_end">
+        <dc:Bounds x="612" y="322" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_check_availability_start_load_item_availability_di" bpmnElement="Flow_check_availability_start_load_item_availability">
+        <di:waypoint x="412" y="340" />
+        <di:waypoint x="462" y="340" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_load_item_availability_check_availability_end_di" bpmnElement="Flow_load_item_availability_check_availability_end">
+        <di:waypoint x="562" y="340" />
+        <di:waypoint x="612" y="340" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="create_planned_shipments_start_di" bpmnElement="create_planned_shipments_start">
+        <dc:Bounds x="1158" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="create_shipment_di" bpmnElement="create_shipment">
+        <dc:Bounds x="1244" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="create_planned_shipments_end_di" bpmnElement="create_planned_shipments_end">
+        <dc:Bounds x="1394" y="142" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_create_planned_shipments_start_create_shipment_di" bpmnElement="Flow_create_planned_shipments_start_create_shipment">
+        <di:waypoint x="1194" y="160" />
+        <di:waypoint x="1244" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_create_shipment_create_planned_shipments_end_di" bpmnElement="Flow_create_shipment_create_planned_shipments_end">
+        <di:waypoint x="1344" y="160" />
+        <di:waypoint x="1394" y="160" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
