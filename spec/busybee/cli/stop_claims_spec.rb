@@ -41,6 +41,11 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       unhealthy_stop_requested_hang: ["unhealthy_stop_requested_hang", stopping, []],
       polling_gateway_stop_requested_hang: ["polling_gateway_stop_requested_hang", stopping, []],
       multi_shutdown_hang_self: ["multi_shutdown_hang_self", stopping, []],
+      multi_stop_requested_hang_then_stopping: ["multi_stop_requested_hang_then_stopping", stopping, []],
+      multi_shutdown_hang_self_busy_sibling: ["multi_shutdown_hang_self_busy_sibling", stopping, []],
+      multi_shutdown_hang_self_sibling_closed: ["multi_shutdown_hang_self_sibling_closed", stopping, []],
+      multi_stop_requested_hang_slow_sibling: ["multi_stop_requested_hang_slow_sibling", /OTHER PERFORM START/,
+                                               [[0.1, "TERM"]]],
       stopping_hang_swallowed: ["stopping_hang_swallowed", started, [[0, "TERM"]]]
     }
   end
@@ -147,6 +152,16 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       expect([run.exit_status, run.seconds]).to match([0, be < 2]), run.output
     end
 
+    it "finishes one worker's perform in progress while another's on_worker_stop_requested hangs" do
+      run = run_of(:multi_stop_requested_hang_slow_sibling)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(0), run.output
+        expect(run.busybee_lines).to include("[busybee] Completed other job #99",
+                                             "[busybee] Stopped OtherWorker (sigterm)")
+      end
+    end
+
     it "is lengthened by each handback the gateway is slow to answer" do
       run = run_of(:slow_handback)
 
@@ -168,6 +183,9 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       unhealthy_stop_requested_hang: [1, "StopClaimsWorker", "unhealthy", "on_worker_stop_requested"],
       polling_gateway_stop_requested_hang: [1, "StopClaimsWorker", "gateway_error", "on_worker_stop_requested"],
       multi_shutdown_hang_self: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
+      multi_stop_requested_hang_then_stopping: [1, "StopClaimsWorker", "unhealthy", "on_worker_stop_requested"],
+      multi_shutdown_hang_self_busy_sibling: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
+      multi_shutdown_hang_self_sibling_closed: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
       stopping_hang_swallowed: [0, "StopClaimsWorker", "sigterm", "on_worker_stopping"]
     }.each do |name, (status, worker, reason, moment)|
       it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
@@ -176,9 +194,9 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
         aggregate_failures do
           expect([run.exit_status, run.seconds_between(/Stopping/, /Abandoning/)]).to match([status, be < 1.6]),
                                                                                       run.output
+          expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 0.5, be < 4]), run.output
           line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
           expect(abandoned(run)).to include(line), run.output
-          expect(run.output).to include("AT_EXIT")
           expect(run.output).not_to include("Exiting process immediately")
         end
       end
@@ -188,6 +206,16 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       run = run_of(:unhealthy_stop_requested_hang)
 
       expect(run.busybee_lines.grep(/Stopped|Handed back/) + run.hook_reasons).to eq([]), run.output
+    end
+
+    %i[multi_stop_requested_hang_then_stopping multi_shutdown_hang_self_busy_sibling
+       stopping_hang_swallowed].each do |name|
+      it "runs no more of any worker's stop, nor job hooks, once it gives up (#{name})" do
+        run = run_of(name)
+        after = run.output.lines.drop_while { |line| !line.include?("Abandoning") }
+
+        expect(after.grep(/LATE HOOK|STATUS|\[busybee\] (Stopp|Handed back|Failed to hand)/)).to eq([]), run.output
+      end
     end
 
     it "keeps the error the stop was ending on, with its backtrace, on stderr" do

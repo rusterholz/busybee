@@ -14,6 +14,7 @@ require "busybee/configure"
 require "busybee/error"
 require "busybee/logging"
 require "busybee/runner"
+require "busybee/runner/stop_abandoned"
 require "busybee/runtime_config"
 require "busybee/version"
 require "busybee/worker"
@@ -28,9 +29,10 @@ module Busybee
     STOP_SIGNALS = %w[INT QUIT TERM].freeze
     delegate :exit_immediately?, :exit_immediately_reason, to: :"Busybee::Runner", private: true
 
-    # The command's entry point, the one place it exits on a stop it abandoned.
+    # The command's entry point, the one place it exits on a stop it abandoned,
+    # and the one run that owns the process.
     def self.main(args)
-      new(args).run
+      new(args).run(owns_process: true)
     rescue Runner::StopAbandoned => e
       exit(e.status)
     end
@@ -54,8 +56,10 @@ module Busybee
 
     # Exits 1 once the run has returned if the process must exit immediately, an
     # error having struck somewhere that raised nothing here, so it says so. A
-    # watchdog ends a stop still running past its teardown deadline.
-    def run
+    # watchdog ends a stop still running past its teardown deadline; only a run
+    # that owns the process ends it outright when that stop won't let go.
+    def run(owns_process: false)
+      @owns_process = owns_process
       @run_thread = Thread.current
       @runner = Runner.for(*@worker_classes, runtime_config: @runtime_config, client: client)
       setup_signal_handlers!

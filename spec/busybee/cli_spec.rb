@@ -885,6 +885,10 @@ RSpec.describe Busybee::CLI do
       let(:traps) { {} }
       let(:started) { Concurrent::Event.new }
       let(:release) { Concurrent::Event.new }
+      let(:stopping_hook) do
+        held = release
+        proc { |_status| held.wait(5) }
+      end
 
       around { |example| isolate_busybee_hooks { example.run } }
 
@@ -897,9 +901,8 @@ RSpec.describe Busybee::CLI do
         allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
         Busybee.instance_variable_set(:@shutdown_wait_timeout, 200) # restored by the file's around
         on_start = started
-        held = release
         Busybee.on_worker_started { |_status| on_start.set }
-        Busybee.on_worker_stopping { |_status| held.wait(5) }
+        Busybee.on_worker_stopping(&stopping_hook)
       end
 
       after { release.set }
@@ -922,6 +925,42 @@ RSpec.describe Busybee::CLI do
         end
 
         expect { described_class.main([]) }.to raise_error(SystemExit) { |exit| expect(exit.status).to eq(0) }
+      end
+
+      # A hook that catches the exit and keeps going past the forced-exit wait.
+      context "when a hook holds on to the command's thread" do
+        let(:swallowed) { Concurrent::Event.new }
+        let(:stopping_hook) do
+          caught = swallowed
+          proc do |_status|
+            sleep 5
+          rescue Busybee::Runner::StopAbandoned
+            caught.set
+            sleep 0.6
+          end
+        end
+
+        before do
+          stub_const("Busybee::CLI::Stopping::FORCED_EXIT_WAIT_SECONDS", 0.2)
+          allow(cli).to receive(:exit!)
+          Thread.new do
+            started.wait(5)
+            traps.fetch("TERM").call
+          end
+        end
+
+        it "never ends an in-process caller's process" do
+          expect { cli.run }.to raise_error(Busybee::Runner::StopAbandoned)
+          expect(swallowed).to be_set
+          expect(cli).not_to have_received(:exit!)
+        end
+
+        it "ends the command's own process" do
+          allow(described_class).to receive(:new).and_return(cli)
+
+          expect { described_class.main([]) }.to raise_error(SystemExit)
+          expect(cli).to have_received(:exit!).with(0)
+        end
       end
     end
   end

@@ -65,6 +65,11 @@ module Busybee
         @runners.all?(&:stopping?)
       end
 
+      def abandon_stop!
+        super
+        @runners.each(&:abandon_stop!)
+      end
+
       def kill!(reason: :kill)
         super
         @runners.each { |runner| runner.kill!(reason: reason) }

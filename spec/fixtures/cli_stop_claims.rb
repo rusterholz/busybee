@@ -50,7 +50,9 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     case scenario
     when "slow_perform", "second_signal_kill", "slow_handback", "sighup_busy" then sleep 1.0
     when "error_after_term" then sleep(1.0) && raise(NotImplementedError, "not here")
-    when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self"
+    when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self",
+         "multi_stop_requested_hang_then_stopping", "multi_shutdown_hang_self_busy_sibling",
+         "multi_shutdown_hang_self_sibling_closed"
       raise Busybee::Worker::Shutdown, "replica lag"
     when "crash" then raise NotImplementedError, "poison"
     end
@@ -60,14 +62,22 @@ end)
 Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
   job_type "other"
   worker_mode :streaming
-  def perform = {}
+  define_method(:perform) do
+    Busybee.logger.info("OTHER PERFORM START")
+    sleep({ "multi_shutdown_hang_self_busy_sibling" => 30,
+            "multi_stop_requested_hang_slow_sibling" => 2 }.fetch(scenario, 0))
+    {}
+  end
 end)
+if %w[multi_shutdown_hang_self_busy_sibling multi_stop_requested_hang_slow_sibling].include?(scenario)
+  feeds["other"] << FaultInjectionGateway.activated_job(type: "other", key: 99)
+end
 
 case scenario
 when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
      "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang",
-     "stopping_hang_swallowed" then nil
+     "stopping_hang_swallowed", "multi_stop_requested_hang_slow_sibling" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
@@ -85,8 +95,21 @@ when "stopping_hang_swallowed" # a hook whose own rescue catches the command's e
     nil
   end
 when "multi_shutdown_hang_self" then Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
+when "multi_shutdown_hang_self_sibling_closed" # the sibling's stream closes once this worker is stopping
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { feeds["other"] << :end }
+  Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
 when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sleep 30 }
 when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
+when "multi_stop_requested_hang_slow_sibling"
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { sleep 30 }
+when "multi_stop_requested_hang_then_stopping" # the hook that hangs once hangs again
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { sleep 30 }
+  Busybee.on_worker_stopping(worker_class: "StopClaimsWorker") { Busybee.logger.info("LATE HOOK") && sleep(30) }
+  Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { Busybee.logger.info("LATE HOOK") && sleep(30) }
+when "multi_shutdown_hang_self_busy_sibling" # and the sibling's own hooks would hang too
+  Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
+  Busybee.on_worker_stopping(worker_class: "OtherWorker") { Busybee.logger.info("LATE HOOK") && sleep(30) }
+  Busybee.on_job_executed(worker_class: "OtherWorker") { Busybee.logger.info("LATE HOOK") && sleep(30) }
 when "filter_crash" # a bug in busybee's own matching, standing in for one
   broken = proc { |_job| }
   Busybee.on_job_executed(&broken)
@@ -98,7 +121,7 @@ when "filter_crash" # a bug in busybee's own matching, standing in for one
     end
   end)
 end
-at_exit { $stdout.puts "AT_EXIT" }
+at_exit { Busybee.logger.info("AT_EXIT") }
 
 Busybee.credential_type = :insecure
 Busybee.shutdown_wait_timeout = 1000

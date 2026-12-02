@@ -39,7 +39,13 @@ module Busybee
         settle_owed_announcement(deliver: true)
       end
 
+      # The busybee command's exit: no teardown or job hook runs after, on any thread.
+      def abandon_stop! = @stop_abandoned.make_true
+
       private
+
+      def stop_abandoned? = @stop_abandoned.true?
+      def job_hooks_skipped? = exit_immediately? || stop_abandoned?
 
       # A stop's effects, once per run on whichever thread gets here first:
       # intake ceases *before* T1 fires (close-before-fire), and the teardown
@@ -47,7 +53,7 @@ module Busybee
       # run's own thread, no perform is in progress, so the teardown's deadline
       # starts here.
       def announce_stop
-        return unless @announcing.make_true
+        return if stop_abandoned? || !@announcing.make_true
 
         begin
           start_teardown_clock if Thread.current.equal?(@run_thread)
@@ -70,6 +76,7 @@ module Busybee
         @stop_announced = Concurrent::Event.new
         @teardown_clock = TeardownClock.new
         @teardown_moment = Concurrent::AtomicReference.new(nil) # see stop_moment
+        @stop_abandoned = Concurrent::AtomicBoolean.new(false)
       end
 
       # Accepting the run stamps its start in the same step, so whoever sees it

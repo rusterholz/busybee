@@ -36,7 +36,7 @@ module Busybee
         drain_within_teardown
         error ||= Busybee::Worker::Shutdown.unwrap(post_stop_error) || @teardown_error.get
         fire_worker_lifecycle(:shutdown_at, :on_worker_shutdown, error)
-        Logging.info("Stopped #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
+        Logging.info("Stopped #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier) unless stop_abandoned?
       ensure
         @teardown_moment.set(nil)
         @run_state.set(:finished)
@@ -83,7 +83,10 @@ module Busybee
 
       # Stamp a closing moment (T2/T3) and fire its observation-only hook with a
       # fresh Status. error is the classified in-flight exception, shared by both.
+      # None once the busybee command has abandoned the stop.
       def fire_worker_lifecycle(stamp, type, error)
+        return if stop_abandoned?
+
         @worker_timestamps.stamp!(stamp)
         @teardown_moment.set(type.to_s)
         contain_teardown_hooks(type) { Hooks.run(type, worker_status(error: error), safe: true) }
@@ -94,7 +97,7 @@ module Busybee
       # unrecoverable error inside it says so and propagates, abandoning the
       # rest of the teardown.
       def drain_within_teardown
-        return if exit_immediately?
+        return if exit_immediately? || stop_abandoned?
 
         @teardown_moment.set("handing back jobs")
         drain_on_shutdown

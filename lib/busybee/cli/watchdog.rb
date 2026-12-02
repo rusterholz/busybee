@@ -51,13 +51,13 @@ module Busybee
         end
       end
 
-      # Until every teardown has begun, only the stops still running count, and
+      # Until every teardown has begun, only the runs still under way count, and
       # the first to run out decides; nil while none has started.
       def seconds_left
         all_begun = @runners.all? { |runner| runner.teardown_clock.decided? }
         return remaining(@runners).max || 0 if all_begun
 
-        remaining(@runners.select { |runner| runner.running? || runner.stop_moment }).min
+        remaining(@runners.select(&:running?)).min
       end
 
       def remaining(runners)

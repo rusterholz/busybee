@@ -7,7 +7,6 @@ require "busybee/configure"
 require "busybee/hooks"
 require "busybee/logging"
 require "busybee/runner/exit_immediately"
-require "busybee/runner/stop_abandoned"
 require "busybee/runner/stopping"
 require "busybee/runner/teardown"
 require "busybee/runtime_config"
@@ -45,6 +44,8 @@ module Busybee
     # announce_stop. One-shot: start!'s compare-and-set reports whether this call
     # won, so any later run!, during the run or after it, is a no-op and fires nothing.
     # The exit error is captured, never read off $!, which a caller's rescue fills.
+    # A stop the busybee command abandoned has no teardown: the process is
+    # exiting, and its exit kills this thread wherever it is.
     def run!
       return if stopping?
       return unless start!
@@ -55,7 +56,7 @@ module Busybee
         exit_error = e
         raise
       ensure
-        teardown(exit_error) unless exit_error.is_a?(StopAbandoned) # the command is exiting: no more of the stop
+        teardown(exit_error) unless stop_abandoned?
       end
     end
 
@@ -170,7 +171,7 @@ module Busybee
     # worker carrier; the job did nothing, reports nothing. An unrecoverable error
     # says so, then propagates from wherever the handback runs.
     def handle_shutdown_job(job)
-      return if exit_immediately?
+      return if job_hooks_skipped?
 
       error = hand_back(job)
       with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
@@ -213,7 +214,7 @@ module Busybee
       job.timestamps.stamp!(:activated_at)
       job.set_context(source: source, buffered: buffered, worker_class: @worker_class)
       Logging.debug("Activated #{job.type} job ##{job.key}", job)
-      with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless exit_immediately?
+      with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless job_hooks_skipped?
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e)
       handle_shutdown_job(job)
@@ -247,7 +248,7 @@ module Busybee
         job.timestamps.stamp!(:executed_at)
         @total_job_count.increment
         @failed_job_count.increment if job.failed?
-        with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless exit_immediately?
+        with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
       end
     end
 

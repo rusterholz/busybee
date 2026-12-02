@@ -6,6 +6,7 @@ require "busybee/cli/watchdog"
 require "busybee/durations"
 require "busybee/logging"
 require "busybee/runner"
+require "busybee/runner/stop_abandoned"
 
 module Busybee
   class CLI
@@ -52,25 +53,29 @@ module Busybee
         report_abandoned_stops
       end
 
-      # The watchdog's expiry: StopAbandoned, with the stop reason's status, into
-      # the run's own thread, for CLI.main to exit with, running at_exit handlers;
-      # exit! regardless once that thread has had its wait.
+      # The watchdog's expiry: no runner runs more of its stop, then StopAbandoned,
+      # with the stop reason's status, into the run's own thread, for CLI.main to
+      # exit with, running at_exit handlers; under CLI.main, exit! regardless once
+      # that thread has had its wait. Raised before it is published, so the run's
+      # thread never raises it a second time.
       def abandon_stop
         return unless @exiting.make_true
 
+        @runner.abandon_stop!
         alarm = exit_immediately_reason
         report_abandoned_stops(always: true)
         print_stop_error
         Logging.error("Exiting process immediately due to #{alarm}") if alarm
         abandoned = Runner::StopAbandoned.new(exit_status_after_abandoning(alarm))
-        @abandoned.set(abandoned)
         @run_thread.raise(abandoned)
-        exit!(abandoned.status) unless @run_left.wait(FORCED_EXIT_WAIT_SECONDS)
+        @abandoned.set(abandoned)
+        exit!(abandoned.status) if @owns_process && !@run_left.wait(FORCED_EXIT_WAIT_SECONDS)
       end
 
+      # 0 only when every reason given, the process's and each worker's, exits 0.
       def exit_status_after_abandoning(alarm)
-        reason = @runner.stop_reason || watched_runners.filter_map(&:stop_reason).first
-        alarm || !CLEAN_EXIT_REASONS.include?(reason) ? 1 : 0
+        reasons = [@runner, *watched_runners].filter_map(&:stop_reason)
+        alarm || reasons.empty? || (reasons - CLEAN_EXIT_REASONS).any? ? 1 : 0
       end
 
       # One line per worker whose stop is still running, or, always:, for the last
