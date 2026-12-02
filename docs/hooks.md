@@ -319,7 +319,7 @@ config.after_perform do |job|
 end
 ```
 
-Errors from `after_perform` propagate, like the rest of the perform family: if the job is still unresolved, yours is the error the job is failed with; if it already settled, the error is logged against the job rather than re-resolving it.
+Errors from `after_perform` propagate, like the rest of the perform family: if the job is still unresolved, yours is the error the job is failed with; if it already settled, the error is logged against the job rather than re-resolving it. When the worker is already stopping on what `perform` raised, a `Shutdown` or an error that ends the process, yours is logged instead, and the job goes as that stop sends it.
 
 ### Wrapping perform: Middleware
 
@@ -686,7 +686,7 @@ What happens when a hook itself raises an error depends on the hook's character:
 
 | Hooks | An error raised in the hook… |
 |-------|------------------------------|
-| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check) |
+| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check), except from `after_perform` while the worker is already stopping on what `perform` raised: then it's logged |
 | `before_call` | **propagates**: the client call never happens; the caller sees the error |
 | `on_job_*`, `around_job_execution`, `on_worker_*`, `around_call`, `after_call` | is **logged and swallowed**: one misbehaving observer can't break job processing, other hooks, or shutdown |
 

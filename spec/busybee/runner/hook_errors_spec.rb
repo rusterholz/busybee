@@ -85,6 +85,27 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
 
       expect([outcome[:reason], outcome[:performs]]).to eq([:unhealthy, 1])
     end
+
+    # operating.md: a poison pill is never the job's failure; the worker stops as crash.
+    {
+      "an error" => -> { raise "metrics backend down" },
+      "a Shutdown" => -> { raise Busybee::Worker::Shutdown, "after_perform's" }
+    }.each do |raised, hook|
+      it "is logged from after_perform, raising #{raised}, while a poison pill unwinds, which still ends the run" do
+        Busybee.after_perform(&hook)
+        client = build_test_client
+        worker = start_test_worker(worker_class { raise NotImplementedError, "poison" }, client: client)
+        jobs = Array.new(2) { |i| build_test_job(type: "hook_errors", client: client, key: 100 + i) }
+        error = begin
+          worker.activate(jobs)
+        rescue NotImplementedError => e
+          e
+        end
+
+        expect([error&.message, worker.stop_reason, jobs.map(&:status), Busybee::Runner.exit_immediately_reason]).
+          to eq(["poison", :crash, %i[ready ready], :crash])
+      end
+    end
   end
 
   describe "from before_call" do

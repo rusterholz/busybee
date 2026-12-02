@@ -140,12 +140,13 @@ module Busybee
         result
       end
 
-      # Behind an unwinding Shutdown, after_perform's own error or Shutdown is
-      # logged, and the worker still stops on the first.
+      # Behind anything unwinding (a Shutdown, or an error that pulls the fire
+      # alarm), after_perform's own error or Shutdown is logged, and the first
+      # carries on.
       def fire_after_perform(job, unwinding:)
         Hooks.run(:after_perform, job)
       rescue StandardError, Shutdown => e
-        raise unless unwinding.is_a?(Shutdown)
+        raise unless unwinding
 
         Hooks.log_swallowed_error(e, job)
       end
