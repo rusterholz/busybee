@@ -307,7 +307,7 @@ A job that never gets that far, because the worker had it in hand when a shutdow
 | `on_job_executed` | when the runner finishes with a job it ran, on every exit path short of a kill or an unrecoverable error | `job` |
 | `on_job_not_executed` | when the runner hands a job back unworked instead of running it: a shutdown reached it first | `job` |
 
-**`after_perform` is an `ensure` on your code.** It fires on one condition, that `perform` was attempted, and then it fires however the attempt turned out: completed, failed, BPMN-errored, or still unresolved because the resolution call itself didn't reach the engine. It runs *after* automatic completion and failure, so the outcome is already on the job when you read `status` and `error`.
+**`after_perform` is an `ensure` on your code.** It fires on one condition, that `perform` was attempted, and then it fires however the attempt turned out: completed, failed, BPMN-errored, or still unresolved because the resolution call itself didn't reach the engine. Only a process ending mid-`perform`, by a forced stop or a stop that outlives `shutdown_wait_timeout`, skips it. It runs *after* automatic completion and failure, so the outcome is already on the job when you read `status` and `error`.
 
 The one thing it doesn't do is fire for a job whose `perform` never ran. If a hook [short-circuited](#short-circuiting-a-job) the job, or a required input was missing, none of the three perform hooks fire: that's the naming rule holding. A hook that must observe every exit path, including those, belongs on `on_job_executed`.
 

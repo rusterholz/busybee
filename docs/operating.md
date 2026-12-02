@@ -136,13 +136,13 @@ Once the `perform` in progress has finished, the rest of the stop gets `shutdown
 W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20003 ms, still in on_worker_shutdown
 ```
 
-A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, so a slow one delays the next, and a worker still waiting for its turn at its deadline finishes its stop without it. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that worker's jobs come back once their `job_timeout` lapses.
+A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, so a slow one delays the next, and a worker still waiting for its turn at its deadline finishes its stop without it. There, every worker stops taking jobs as soon as any worker's stop begins, so each is left with only the `perform` it has in progress. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that `perform` is cut short, and its job comes back once its `job_timeout` lapses. [Sizing](#sizing-the-grace-period) `shutdown_wait_timeout` to your code keeps that from happening.
 
 ### Sizing the Grace Period
 
-Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout` for your teardown hooks, plus a few seconds for handbacks. Lower `shutdown_wait_timeout` to fit, if your hooks are quick.
+Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
 
-If the orchestrator's SIGKILL arrives first, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` safe to repeat.
+If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
 
 A polling worker at the default `request_timeout` can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
 

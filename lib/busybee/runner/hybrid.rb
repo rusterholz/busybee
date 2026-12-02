@@ -41,13 +41,13 @@ module Busybee
 
       def drain_backlog_while_also_processing_buffer # rubocop:disable Metrics/AbcSize, House/InternalCommentDensity
         loop do
-          break if stopping?
+          break if intake_closed?
 
           # Attribute this drain cycle's poll to the worker (as Polling does).
           polled_count = Client::Call.with_worker_status(worker_status) do
             each_polled_job(**drain_options) do |job|
               activate_job(job, source: :poll)
-              if stopping?
+              if intake_closed?
                 handle_shutdown_job(job)
               else
                 execute_job(job)

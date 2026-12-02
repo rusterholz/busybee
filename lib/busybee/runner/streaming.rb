@@ -72,7 +72,7 @@ module Busybee
           @client.open_job_stream(job_type, job_timeout: @runtime_config.job_timeout)
         end
         @stop_lock.synchronize { @stream = stream }
-        return if stopping? # a stop as it opened found no stream: the teardown's cease_intake closes it
+        return if intake_closed? # a stop as it opened found no stream: the teardown's cease_intake closes it
 
         if buffer?
           run_with_buffer
@@ -142,7 +142,7 @@ module Busybee
       def run_inline
         each_streamed_job do |job|
           activate_job(job, source: :stream)
-          if stopping?
+          if intake_closed?
             handle_shutdown_job(job)
             break
           end
@@ -153,7 +153,7 @@ module Busybee
           break
         end
 
-        stop!(reason: ending_reason(otherwise: :gateway_closed)) # a no-op behind a stop already claimed
+        claim_clean_close
         raise_exit_error
       rescue Busybee::GRPC::Error => e
         raise if claim_stop(:gateway_error, e)
@@ -166,7 +166,12 @@ module Busybee
       def pump_stream_into_buffer
         ending_pump_on_error { pump_jobs }
       ensure
-        ending_pump_on_error { stop!(reason: ending_reason(otherwise: :gateway_closed)) }
+        ending_pump_on_error { claim_clean_close }
+      end
+
+      # Nothing once a stop is claimed, or a sibling closed the stream (its cascade gives the reason).
+      def claim_clean_close
+        stop!(reason: ending_reason(otherwise: :gateway_closed)) unless closed_by_sibling?
       end
 
       # Pump the stream into the buffer until stopped. Whatever ends it, whatever
@@ -177,7 +182,7 @@ module Busybee
         delay = @runtime_config.buffer_throttle
 
         each_streamed_job do |job|
-          break if stopping?
+          break if intake_closed?
 
           activate_job(job, source: :stream, buffered: true)
           buffer_job(job)
@@ -209,16 +214,16 @@ module Busybee
 
       # Process jobs from the buffer.
       # blocking: false drains all currently-buffered jobs, returns if/when empty.
-      # blocking: true blocks on pop until :stop sentinel or stopping?.
+      # blocking: true blocks on pop until :stop sentinel or intake_closed?.
       def process_buffered_jobs(blocking:)
         loop do
-          break if stopping?
+          break if intake_closed?
 
           job = @job_buffer.pop(!blocking)
           break if job == :stop
 
           @buffered_job_count.decrement # a real job has left the buffer
-          if stopping?
+          if intake_closed?
             handle_shutdown_job(job)
           else
             execute_job(job)

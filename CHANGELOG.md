@@ -44,7 +44,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Stops With a Deadline** – A hook that never returns can't hold a deploy hostage: once `perform` finishes, a worker's stop gets `Busybee.shutdown_wait_timeout` (default 20 seconds), teardown hooks included:
   - Past it, the `busybee` command logs which worker it gave up on and where, then exits with the status the stop's reason gives; `at_exit` handlers run, unless a hook catches that exit and is still running 5 seconds later
   - Handing jobs back doesn't count toward it
-  - A multi-worker process stops taking jobs on every worker at once
+  - A multi-worker process stops taking jobs on every worker as soon as any worker's stop begins, leaving each only the `perform` it has in progress
   - Also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
 
 - **Dropped Connections Can't Stall a Stream** – HTTP/2 keepalive pings surface a silently dropped streaming connection as a recoverable gateway error:

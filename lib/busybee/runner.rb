@@ -65,7 +65,7 @@ module Busybee
     # setting it announces, unless no run was accepted first, when none ever will be.
     def stop!(reason: :signal)
       raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
-      return unless @stop_reason.compare_and_set(nil, reason)
+      return unless claim_reason(reason)
 
       refuse_run ? log_stop_before_start : announce_stop
     end
@@ -93,12 +93,10 @@ module Busybee
         runtime_config ||= RuntimeConfig.new
         client ||= Busybee::Client.new
 
-        if worker_classes.length > 1
-          Multi.new(worker_classes, runtime_config: runtime_config, client: client)
-        else
-          resolved = runtime_config.resolve_for(worker_classes.first)
-          runner_class_for(resolved).new(worker_classes.first, runtime_config: resolved, client: client)
-        end
+        return Multi.new(worker_classes, runtime_config: runtime_config, client: client) if worker_classes.length > 1
+
+        resolved = runtime_config.resolve_for(worker_classes.first)
+        runner_class_for(resolved).new(worker_classes.first, runtime_config: resolved, client: client)
       end
 
       private
@@ -173,6 +171,7 @@ module Busybee
     def handle_shutdown_job(job)
       return if job_hooks_skipped?
 
+      await_stop_claim
       error = hand_back(job)
       with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
     rescue Busybee::Worker::Shutdown => e

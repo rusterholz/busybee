@@ -42,15 +42,17 @@ module Busybee
         @run_state.set(:finished)
       end
 
-      # Start the teardown's one deadline. Claim for the exit exception, or for the
+      # Start the teardown's one deadline, once a sibling's cascade has given a
+      # reason to a run it closed. Claim for the exit exception, or for the
       # fire a loop left on, before intake closes, or the stream reader's
       # clean-close claim could take the reason; announce unless something already
       # has, or a stop_intake! left it to its stopper; let that finish, so T1
       # precedes T2.
       def begin_teardown(exception)
+        await_stop_claim unless exception
         start_teardown_clock
         exit_immediately!(reason: reason_for(exception)) if exception && pulls_fire_alarm?(exception) # calls would fail
-        @stop_reason.compare_and_set(nil, exception ? reason_for(exception) : ending_reason)
+        claim_reason(exception ? reason_for(exception) : ending_reason)
         announce_stop unless announcement_owed?
         cease_intake # idempotent backstop for an announcement still under way elsewhere
         await_announcement unless exit_immediately?

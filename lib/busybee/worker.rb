@@ -116,6 +116,8 @@ module Busybee
       # perform-plus-auto-resolution: it fires here rather than around perform
       # proper so the outcome is already on the carrier when it does. What is
       # unwinding is captured, never read from $!, which an enclosing rescue fills.
+      # A thread being killed (the process exiting past an abandoned stop, or
+      # a forced stop) fires none.
       def run_perform_envelope(job)
         unwinding = nil
         perform_and_resolve(job)
@@ -123,8 +125,10 @@ module Busybee
         unwinding = e
         raise
       ensure
-        fire_after_perform(job, unwinding: unwinding) if job.timestamps.perform_started_at
+        fire_after_perform(job, unwinding: unwinding) if job.timestamps.perform_started_at && !being_killed?
       end
+
+      def being_killed? = Thread.current.status == "aborting"
 
       # Automatic completion sits outside perform's rescue, so its failure never fails the job.
       def perform_and_resolve(job)

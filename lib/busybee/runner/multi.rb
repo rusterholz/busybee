@@ -28,6 +28,7 @@ module Busybee
         @thread_pool = Concurrent::FixedThreadPool.new(worker_classes.length)
         @thread_error = Concurrent::AtomicReference.new(nil)
         @children_returned = Concurrent::CountDownLatch.new(@runners.length)
+        @runners.each { |runner| runner.when_stop_claimed { |claimer| close_intake_beside(claimer) } }
 
         check_connection_pool_size(worker_classes)
       end
@@ -122,6 +123,13 @@ module Busybee
         e # the cascade then kills the siblings, under the first fire's reason
       ensure
         @children_returned.count_down
+      end
+
+      # Whichever child claims its own stop closes the others' intake on the
+      # spot, firing nothing; each keeps its in-flight perform and waits for the
+      # cascade's reason.
+      def close_intake_beside(claimer)
+        @runners.each { |runner| runner.close_intake! unless runner.equal?(claimer) }
       end
 
       # The latest child deadline's remainder; a child refused before it ran has none.

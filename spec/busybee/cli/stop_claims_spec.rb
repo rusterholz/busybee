@@ -15,17 +15,23 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       sighup: ["sighup_busy", activated, [[0.1, "HUP"]]],
       slow_perform: ["slow_perform", activated, [[0.1, "TERM"]]],
       error_after_term: ["error_after_term", activated, [[0.1, "TERM"]]],
-      unhealthy: ["unhealthy", nil, []],
-      crash: ["crash", nil, []],
-      filter_crash: ["filter_crash", nil, []],
-      gateway_error: ["gateway_error", nil, []],
+      unhealthy: ["unhealthy", started, []],
+      crash: ["crash", started, []],
+      filter_crash: ["filter_crash", started, []],
+      gateway_error: ["gateway_error", started, []],
       no_such_worker: ["no_such_worker", nil, []],
       second_signal: ["second_signal", started, [[0, "TERM"], [0.5, "TERM"]]],
       second_signal_kill: ["second_signal_kill", activated, [[0.1, "TERM"], [0.2, "TERM"]]],
       polling_long_poll: ["polling_long_poll", started, [[0.5, "TERM"]]],
       hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
       slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
-    }.merge(overrun_scenarios(started))
+    }.merge(multi_scenarios, overrun_scenarios(started))
+  end
+
+  def self.multi_scenarios
+    %i[multi_claim_closes_sibling_intake multi_claim_closes_polling_sibling_intake].to_h do |name|
+      [name, [name.to_s, /Started OtherWorker/, []]]
+    end
   end
 
   # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout. A
@@ -51,7 +57,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
   end
 
   # One process per scenario, all at once on first use: booting each costs more
-  # than its scenario. A hang is killed after 8 seconds, not the default 15.
+  # than its scenario. A hang is killed 8 seconds after its trigger line, not the
+  # default 15; a trigger keeps a slow boot under load out of that budget.
   def self.runs
     @runs ||= scenarios.transform_values { |args| Thread.new { CliStopClaims.run(*args, timeout: 8) } }.
               transform_values(&:value)
@@ -167,6 +174,30 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
 
       expect([run.exit_status, run.busybee_lines.grep(/Handed back/).size, run.seconds]).to match([0, 2, be > 2.5]),
                                                                                             run.output
+    end
+  end
+
+  describe "a multi-worker process" do
+    it "stops the other workers taking jobs once one worker's own stop begins, before its hooks run" do
+      run = run_of(:multi_claim_closes_sibling_intake)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(1), run.output
+        expect(run.output).not_to match(/Activated other job #98|OTHER PERFORM START/)
+        expect(run.busybee_lines).to include("[busybee] Stopped OtherWorker (unhealthy)")
+      end
+    end
+
+    it "lets a polling worker finish its perform, then hand back the rest of its batch with the stop's reason" do
+      run = run_of(:multi_claim_closes_polling_sibling_intake)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(1), run.output
+        expect(run.busybee_lines.grep(/other job/)).
+          to eq(["[busybee] Activated other job #96", "[busybee] Completed other job #96",
+                 "[busybee] Activated other job #97",
+                 "[busybee] Handed back other job #97, OtherWorker shutting down (unhealthy)"])
+      end
     end
   end
 

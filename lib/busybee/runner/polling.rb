@@ -22,7 +22,7 @@ module Busybee
       # before it propagates; one meeting a stop under way is only reported.
       def run_loop
         loop do
-          break if stopping?
+          break if intake_closed?
 
           process_all_available_jobs
         rescue Busybee::GRPC::Error => e
@@ -37,7 +37,7 @@ module Busybee
         Client::Call.with_worker_status(worker_status) do
           each_polled_job(**@runtime_config.polling_options) do |job|
             activate_job(job, source: :poll)
-            if stopping?
+            if intake_closed?
               handle_shutdown_job(job)
             else
               execute_job(job)

@@ -39,6 +39,17 @@ module Busybee
         settle_owed_announcement(deliver: true)
       end
 
+      # Multi's, on the thread claiming a sibling's stop: no new jobs, and no
+      # reason or hook here; the cascade brings both.
+      def close_intake!
+        @intake_closed.make_true
+        cease_intake
+      end
+
+      # Multi's: called with this runner on whichever thread wins its stop's
+      # claim, before any hook of that stop runs.
+      def when_stop_claimed(&block) = (@when_stop_claimed = block)
+
       # The busybee command's exit: no teardown or job hook runs after, on any thread.
       def abandon_stop! = @stop_abandoned.make_true
 
@@ -46,6 +57,26 @@ module Busybee
 
       def stop_abandoned? = @stop_abandoned.true?
       def job_hooks_skipped? = exit_immediately? || stop_abandoned?
+      def intake_closed? = stopping? || closed_by_sibling?
+      def closed_by_sibling? = @intake_closed.true?
+
+      # Sets the reason once; a nil reason claims nothing. report: false where a
+      # lock is held: the caller reports once it lets go.
+      def claim_reason(reason, report: true) # rubocop:disable Naming/PredicateMethod
+        return false unless reason && @stop_reason.compare_and_set(nil, reason)
+
+        @stop_claimed.set
+        report_stop_claimed if report
+        true
+      end
+
+      def report_stop_claimed = @when_stop_claimed&.call(self)
+
+      # A run a sibling closed waits for the cascade's reason before it hands
+      # back or tears down; a cascade that never comes ends with the process.
+      def await_stop_claim
+        @stop_claimed.wait if closed_by_sibling? && @stop_reason.get.nil?
+      end
 
       # A stop's effects, once per run on whichever thread gets here first:
       # intake ceases *before* T1 fires (close-before-fire), and the teardown
@@ -77,6 +108,8 @@ module Busybee
         @teardown_clock = TeardownClock.new
         @teardown_moment = Concurrent::AtomicReference.new(nil) # see stop_moment
         @stop_abandoned = Concurrent::AtomicBoolean.new(false)
+        @intake_closed = Concurrent::AtomicBoolean.new(false) # by close_intake!
+        @stop_claimed = Concurrent::Event.new # a reason is set
       end
 
       # Accepting the run stamps its start in the same step, so whoever sees it
@@ -104,7 +137,7 @@ module Busybee
       # :refused, :owed, or nil when the claim was lost.
       def claim_stop_unannounced(reason)
         @run_lock.synchronize do
-          next unless @stop_reason.compare_and_set(nil, reason)
+          next unless claim_reason(reason, report: false) # Multi's own: it has closed every intake
           next :refused if @run_state.compare_and_set(nil, :refused)
 
           @announcement_owed.make_true
@@ -149,13 +182,14 @@ module Busybee
       def claim_stop(reason, error, exit_immediately: false) # rubocop:disable Naming/PredicateMethod
         outcome = synchronize_claim do
           exit_immediately!(reason: reason) if exit_immediately
-          if @stop_reason.compare_and_set(nil, reason)
+          if claim_reason(reason, report: false)
             record_shutdown_error(error)
             :won
           elsif record_post_stop_error(error)
             :post_stop
           end
         end
+        report_stop_claimed if outcome == :won
         announce_stop if outcome == :won
         log_post_stop_error(error) if outcome == :post_stop
         outcome == :won
