@@ -16,7 +16,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Any other `StandardError` from an observing hook is logged and swallowed, so one broken observer can't break job processing or shutdown
 
 - **Hook Filters, Checked at Boot** – Register a hook only for the cases you care about, such as failed jobs:
-  - Match lifecycle attributes by literal, Regexp, Class, Proc, or an array of them; Strings and Symbols match alike
+  - Match lifecycle attributes by literal, Regexp, Class or Module, or an array of them; Strings and Symbols match alike
+  - `worker_class: BillingWorker` covers its subclasses too, and a Module every class that includes it; a name, as in `worker_class: "BillingWorker"`, matches that class alone
   - A filter that could never fire is refused at boot, with the reason
 
 - **Call Hooks That Shape the Request** – Rewrite an outbound request in `before_call`, once for every call of its kind: scrub sensitive error messages, adjust retries, add correlation ids:

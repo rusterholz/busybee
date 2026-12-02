@@ -155,10 +155,9 @@ A filter value can be more than a literal:
 
 | Filter value | Matches when |
 |--------------|--------------|
-| Symbol / String | the attribute spells the same thing; the two are interchangeable, so `status: "failed"` and `status: :failed` are one filter, and `job_type: :charge_card` finds a job type of `"charge_card"` |
+| Symbol / String | the attribute spells the same thing; the two are interchangeable, so `status: "failed"` and `status: :failed` are one filter, and `job_type: :charge_card` finds a job type of `"charge_card"`. A class matches by its exact name only, so `worker_class: "BillingWorker"` matches `BillingWorker` and none of its subclasses |
 | Regexp | the attribute matches the pattern (Class attributes match on their name, so `worker_class: /\AOms::/` works) |
-| Class | the attribute is an instance of it, or is that class itself (so `worker_class: OrderWorker` works) |
-| Proc | `proc.call(value)` is truthy |
+| Class or Module | the attribute is that class, a subclass of it, or a class that includes the Module (so `worker_class: BillingWorker` also matches every subclass of `BillingWorker`) |
 | Array | **any** element matches; elements may mix all of the above |
 | `nil` | always: `nil` means "don't filter on this key" |
 
@@ -168,12 +167,16 @@ The `nil` rule is there for programmatic composition: `config.on_worker_shutdown
 # Array: either job type
 config.around_perform(job_type: %w[create_shipment update_shipment_status]) { |job, perform| ... }
 
+# Class: a base worker and every worker that inherits from it
+config.on_job_executed(worker_class: BillingWorker) { |job| ... }
+
 # Regexp against class names: every worker in one namespace
 config.on_job_executed(worker_class: /\ALogistics::/) { |job| ... }
-
-# Proc: anything the other matchers can't say
-config.on_job_activated(buffered: ->(b) { b }) { |job| ... }
 ```
+
+**A namespace is not a superclass.** `worker_class: Logistics`, where `Logistics` is the module your workers are defined inside, matches none of them: `Logistics::ShipWorker` lives in that module but doesn't include it. Match a namespace by name, with `/\ALogistics::/`.
+
+A filter takes no Proc: registering one raises `ArgumentError`. For a condition the matchers above can't express, test it inside the hook.
 
 ### Matching on Errors
 
@@ -187,7 +190,6 @@ The `error:` filter is available on all three subjects, and it has its own seman
 | a String | the error's own class name, exactly |
 | a Regexp | the error's own class name, by pattern |
 | an Array | any element matches (elements may mix kinds; `nil` elements are rejected at registration) |
-| a Proc | `proc.call(error)` is truthy |
 
 ```ruby
 # Any timeout raised by perform, by class hierarchy
@@ -203,7 +205,7 @@ config.on_job_executed(error: false) { |job| ... }
 Two details to keep straight:
 
 - **Name matchers don't see ancestry.** `error: "StandardError"` matches only an error whose class is literally named `StandardError`; to match a hierarchy, pass the Class itself. This mirrors `rescue`: hierarchy matching needs the live constant.
-- With **no error present**, only `false` matches; every other matcher requires an error to exist (Procs aren't even called).
+- With **no error present**, only `false` matches; every other matcher requires an error to exist.
 
 The carriers also expose an `error_class` *reader*, which exists for projections (a class name makes a good metric label); filtering always goes through `error:`, matched against the exception itself.
 
@@ -241,10 +243,10 @@ config.before_perform(status: :complete) { |job| ... }
 
 config.after_perform(job_type: 42) { |job| ... }
 # ArgumentError: after_perform filter job_type: 42 cannot express a match.
-#                job_type: accepts String, Symbol, Regexp or Proc, or an Array of these.
+#                job_type: accepts String, Symbol or Regexp, or an Array of these.
 ```
 
-Arrays are checked element by element, so one bad entry is refused even when its neighbors are fine. **Procs are exempt:** busybee cannot read a Proc without running it. A Proc filter that never matches stays quiet.
+Arrays are checked element by element, so one bad entry is refused even when its neighbors are fine.
 
 ## Job Hooks
 

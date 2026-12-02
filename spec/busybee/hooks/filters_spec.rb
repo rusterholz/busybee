@@ -37,7 +37,7 @@ RSpec.describe Busybee::Hooks::Filters do
     end
 
     it "matches a Class by a name given as a Symbol" do
-      klass = Class.new { def self.name = "OrderWorker" }
+      klass = stub_const("OrderWorker", Class.new)
       expect(described_class.match?(:OrderWorker, klass)).to be true
       expect(described_class.match?(:ShipmentWorker, klass)).to be false
     end
@@ -47,34 +47,55 @@ RSpec.describe Busybee::Hooks::Filters do
       expect(described_class.match?(:"1970-01-01", Date.new(1970, 1, 1))).to be false
     end
 
-    it "matches Class via is_a? (case equality)" do
-      expect(described_class.match?(RuntimeError, RuntimeError.new("boom"))).to be true
-      expect(described_class.match?(RuntimeError, StandardError.new("boom"))).to be false
-    end
-
     it "matches Class by identity (filter and value are the same Class)" do
-      klass = Class.new { def self.name = "OrderWorker" }
-      other = Class.new { def self.name = "ShipmentWorker" }
+      klass = Class.new
+      other = Class.new
       expect(described_class.match?(klass, klass)).to be true
       expect(described_class.match?(klass, other)).to be false
     end
 
-    it "matches Proc/Lambda" do
-      filter = ->(v) { v.start_with?("order") }
-      expect(described_class.match?(filter, "order_123")).to be true
-      expect(described_class.match?(filter, "shipment_456")).to be false
+    it "matches a Class filter against that class and its subclasses, never its superclass" do
+      base = Class.new(Busybee::Worker)
+      child = Class.new(base)
+      grandchild = Class.new(child)
+      aggregate_failures do
+        expect(described_class.match?(base, grandchild)).to be true
+        expect(described_class.match?(child, base)).to be false
+        expect(described_class.match?(base, Class.new(Busybee::Worker))).to be false
+      end
+    end
+
+    it "matches a Module filter against every class that mixes it in" do
+      billing = Module.new
+      expect(described_class.match?(billing, Class.new { include billing })).to be true
+      expect(described_class.match?(billing, Class.new)).to be false
+    end
+
+    it "matches a name filter against the class's own name only, never a subclass's" do
+      base = stub_const("BillingWorker", Class.new)
+      child = stub_const("InvoiceWorker", Class.new(base))
+      expect(described_class.match?("BillingWorker", child)).to be false
+      expect(described_class.match?(:BillingWorker, base)).to be true
+    end
+
+    it "never matches a namespace module against the classes inside it" do
+      logistics = Module.new
+      worker = Class.new(Busybee::Worker)
+      logistics.const_set(:ShipWorker, worker)
+      expect(described_class.match?(logistics, worker)).to be false
+    end
+
+    it "matches an instance by name or equality only, never by class" do
+      expect(described_class.match?(RuntimeError, RuntimeError.new("boom"))).to be false
     end
 
     it "falls back to Class name when value is a Class" do
-      # Two distinct anonymous classes; DuplicateMethods misreads both as ::Object.name.
-      # rubocop:disable Lint/DuplicateMethods
-      expect(described_class.match?(/Order/, Class.new { def self.name = "OrderWorker" })).to be true
-      expect(described_class.match?(/Order/, Class.new { def self.name = "ShipmentWorker" })).to be false
-      # rubocop:enable Lint/DuplicateMethods
+      expect(described_class.match?(/Order/, stub_const("OrderWorker", Class.new))).to be true
+      expect(described_class.match?(/Order/, stub_const("ShipmentWorker", Class.new))).to be false
     end
 
     it "matches Class by exact name string (useful for load-order issues)" do
-      klass = Class.new { def self.name = "OrderWorker" }
+      klass = stub_const("OrderWorker", Class.new)
       expect(described_class.match?("OrderWorker", klass)).to be true
       expect(described_class.match?("ShipmentWorker", klass)).to be false
     end
@@ -162,26 +183,82 @@ RSpec.describe Busybee::Hooks::Filters do
       expect(described_class.error_match?(/StandardError/, boom)).to be false
     end
 
-    it "matches with a Proc receiving the error itself" do
-      expect(described_class.error_match?(->(e) { e.message == "boom" }, boom)).to be true
-      expect(described_class.error_match?(->(e) { e.message == "quiet" }, boom)).to be false
-    end
-
     it "matches any element of an Array, mixing matcher kinds" do
       expect(described_class.error_match?([ArgumentError, /Runtime/], boom)).to be true
       expect(described_class.error_match?([ArgumentError, /Type/], boom)).to be false
     end
 
-    it "matches nothing but false when no error is present (Procs are not even called)" do
-      probe = ->(_) { raise "must not be called on nil" }
+    it "matches nothing but false when no error is present" do
       aggregate_failures do
         expect(described_class.error_match?(true, nil)).to be false
         expect(described_class.error_match?(StandardError, nil)).to be false
         expect(described_class.error_match?("RuntimeError", nil)).to be false
         expect(described_class.error_match?(/anything/, nil)).to be false
-        expect(described_class.error_match?(probe, nil)).to be false
-        expect(described_class.error_match?([probe, true], nil)).to be false
+        expect(described_class.error_match?([StandardError, true], nil)).to be false
       end
+    end
+  end
+
+  describe "matching the adopter's classes and errors, whatever they override" do
+    def hostile(superclass = Object, &)
+      Class.new(superclass) do
+        class << self
+          %i[name === is_a? kind_of? <= < == class].each do |method|
+            define_method(method) { |*| raise "#{method} was called" }
+          end
+        end
+        class_eval(&) if block_given?
+      end
+    end
+
+    it "matches a worker class that overrides name, ===, is_a? and <=, by Class, name and pattern" do
+      base = Class.new(Busybee::Worker)
+      klass = hostile(base)
+      stub_const("HostileWorker", klass)
+      aggregate_failures do
+        expect(described_class.match?(base, klass)).to be true
+        expect(described_class.match?("HostileWorker", klass)).to be true
+        expect(described_class.match?(/\AHostile/, klass)).to be true
+        expect(described_class.match?(klass, base)).to be false
+      end
+    end
+
+    it "never calls a Module filter's own ===" do
+      sneaky = Module.new { def self.===(_) = raise("a filter's === was called") }
+      expect(described_class.match?(sneaky, Class.new { include sneaky })).to be true
+    end
+
+    it "matches nothing by name on an anonymous class" do
+      klass = Class.new(Busybee::Worker)
+      expect(described_class.match?([/.*/, "", :nil], klass)).to be false
+    end
+
+    it "matches non-Module values by nothing but name or equality, without raising" do
+      aggregate_failures do
+        [nil, 5, Object.new, BasicObject.new].each do |value|
+          expect(described_class.match?([Busybee::Worker, /.*/, "x", true], value)).to be false
+        end
+      end
+    end
+
+    it "matches an error whose class overrides is_a?, class and name" do
+      error_class = Class.new(StandardError) do
+        def is_a?(*) = raise("is_a? was called")
+        def class = raise("class was called")
+      end
+      stub_const("HostileError", error_class)
+      error = error_class.new("boom")
+      aggregate_failures do
+        expect(described_class.error_match?(StandardError, error)).to be true
+        expect(described_class.error_match?("HostileError", error)).to be true
+        expect(described_class.error_match?(/Hostile/, error)).to be true
+        expect(described_class.error_match?(ArgumentError, error)).to be false
+      end
+    end
+
+    it "matches nothing by name on an error of an anonymous class" do
+      error = Class.new(StandardError).new("boom")
+      expect(described_class.error_match?([/.*/, ""], error)).to be false
     end
   end
 
@@ -229,7 +306,7 @@ RSpec.describe Busybee::Hooks::Filters do
 
     it "names the key and what it accepts" do
       expect { Busybee.after_perform(buffered: "yes", &noop) }.
-        to raise_error(ArgumentError, /buffered: accepts TrueClass, FalseClass or Proc/)
+        to raise_error(ArgumentError, /buffered: accepts TrueClass or FalseClass/)
     end
 
     it "checks inside an array rather than only its outermost shape" do
@@ -262,9 +339,21 @@ RSpec.describe Busybee::Hooks::Filters do
       expect { Busybee.after_perform(status: /\Anever_a_status\z/, &noop) }.
         to raise_error(ArgumentError, /can never match/)
     end
+  end
 
-    it "exempts Procs, which are the escape hatch and cannot be read statically" do
-      expect { Busybee.after_perform(status: ->(s) { s == :completed }, &noop) }.not_to raise_error
+  describe "Procs" do
+    it "are refused on every key of every subject, alone or inside an Array" do
+      sample = { job: :after_perform, worker: :on_worker_shutdown, call: :after_call }
+      aggregate_failures do
+        described_class::FILTERS.each do |noun, keys|
+          keys.each_key do |key|
+            [->(_) { true }, [->(_) { true }]].each do |filter|
+              expect { Busybee::Hooks.register(sample.fetch(noun), noop, key => filter) }.
+                to raise_error(ArgumentError, /#{sample.fetch(noun)} filter #{key}: takes no Proc/)
+            end
+          end
+        end
+      end
     end
   end
 

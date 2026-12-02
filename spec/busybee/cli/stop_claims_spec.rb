@@ -17,6 +17,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       error_after_term: ["error_after_term", activated, [[0.1, "TERM"]]],
       unhealthy: ["unhealthy", nil, []],
       crash: ["crash", nil, []],
+      filter_crash: ["filter_crash", nil, []],
       gateway_error: ["gateway_error", nil, []],
       no_such_worker: ["no_such_worker", nil, []],
       second_signal: ["second_signal", started, [[0, "TERM"], [0.5, "TERM"]]],
@@ -59,6 +60,16 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       end
     end
 
+    it "follows a fault in busybee's own filter matching, a crash with the error and its backtrace on stderr" do
+      run = run_of(:filter_crash)
+
+      aggregate_failures do
+        expect([run.exit_status, run.stopped_reasons, run.hook_reasons]).to eq([1, ["crash"], ["crash"]]), run.output
+        expect(run.output).to match(/^\S+cli_stop_claims\.rb:\d+:in .*matcher bug \(NoMethodError\)$/)
+        expect(run.output).to match(%r{^\s+from \S+busybee/hooks\.rb:\d+:in })
+      end
+    end
+
     it "follows an error other than a StandardError from perform during a graceful stop, keeping the signal's reason" do
       run = run_of(:error_after_term)
 
@@ -78,17 +89,17 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
   end
 
   describe "the stop reason" do
-    it "is the same in the Stopping and Stopped lines as in on_worker_shutdown" do
+    # A forced exit may end the process before either line, or the hook, says anything.
+    it "is the same in the Stopping and Stopped lines as in on_worker_shutdown, wherever they appear" do
       reasons = scenario_names.to_h do |name|
         run = run_of(name)
-        [name, [run.stopping_reasons, run.stopped_reasons].uniq]
-      end
-      expected = scenario_names.to_h do |name|
-        hook = run_of(name).hook_reasons
-        [name, hook.empty? ? reasons[name] : [hook]]
+        [name, (run.stopping_reasons + run.stopped_reasons + run.hook_reasons).uniq]
       end
 
-      expect(reasons).to eq(expected)
+      aggregate_failures do
+        expect(reasons.reject { |_name, seen| seen.size == 1 }.keys).to eq(%i[no_such_worker])
+        expect(reasons.fetch(:no_such_worker)).to eq([])
+      end
     end
   end
 

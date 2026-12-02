@@ -598,6 +598,26 @@ See [Worker Modes](#worker-modes) for what these options mean and when to use ea
 | `strict_outputs` | Boolean | `Busybee.default_strict_outputs` (`true`) | Raise [`UndeclaredOutput`](#strict-output-validation) on undeclared return keys |
 | `shutdown_on` | Exception class(es) | `[]` | Exceptions that trigger shutdown |
 
+**DSL settings belong to the class that declares them; a subclass doesn't inherit them.** To share settings across workers, declare them in a module's `included` block and include it in each worker:
+
+```ruby
+module DatabaseBacked
+  extend ActiveSupport::Concern
+
+  included do
+    shutdown_on PG::ConnectionBad
+    fail_job_backoff 30.seconds
+  end
+end
+
+class ChargeCardWorker < Busybee::Worker
+  include DatabaseBacked
+  job_type "charge-card"
+
+  def perform = { charged: true }
+end
+```
+
 ---
 
 ## Running Workers

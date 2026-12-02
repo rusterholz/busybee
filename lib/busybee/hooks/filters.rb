@@ -68,34 +68,42 @@ module Busybee
         on_worker_stop_requested: { error: [nil] }
       }.freeze
 
-      # Matchers each domain accepts. Regexp and Proc ride along everywhere they
-      # could mean anything; String and Symbol are interchangeable throughout.
+      # Matchers each domain accepts; String and Symbol are interchangeable throughout.
       SHAPES = {
-        name: [String, Symbol, Regexp, Proc].freeze,
-        class: [Module, String, Symbol, Regexp, Proc].freeze,
-        boolean: [TrueClass, FalseClass, Proc].freeze
+        name: [String, Symbol, Regexp].freeze,
+        class: [Module, String, Symbol, Regexp].freeze,
+        boolean: [TrueClass, FalseClass].freeze
       }.freeze
+
+      # Matching is busybee's own code, and the classes and errors it reads are
+      # the adopter's: it calls none of their methods, only these, bound.
+      IS_A = Module.instance_method(:===)
+      MODULE_NAME = Module.instance_method(:name)
+      MODULE_LTE = Module.instance_method(:<=)
+      CLASS_OF = Kernel.instance_method(:class)
+      PATTERN_MATCH = Regexp.instance_method(:match?)
+      private_constant :IS_A, :MODULE_NAME, :MODULE_LTE, :CLASS_OF, :PATTERN_MATCH
 
       class << self
         # ====== Matching ======
 
-        # Test whether a filter matches a value. Arrays match any element; scalars
-        # match by case equality, then equality (Class identity), then by name;
-        # and a Class is additionally offered its own name, so the same matchers
-        # reach it however the adopter spelled the class.
+        # Test whether a filter matches a value. Arrays match any element. A
+        # Module value (a worker class) matches a Module filter it is or
+        # descends from, mixins included, and a name filter by its own name;
+        # any other value matches by name, or by equality for booleans.
         def match?(filter, value)
-          return filter.any? { |element| match?(element, value) } if filter.is_a?(Array)
+          return filter.any? { |element| match?(element, value) } if kind?(filter, Array)
 
-          scalar_match?(filter, value) || (value.is_a?(Class) && scalar_match?(filter, value.name))
+          kind?(value, Module) ? class_match?(filter, value) : value_match?(filter, value)
         end
 
         # The error: filter describes the error, or its absence. With no error
-        # present only `false` matches, every other matcher requires one (Procs
-        # aren't even called on nil); an Array matches if any element does.
+        # present only `false` matches, every other matcher requires one; an
+        # Array matches if any element does.
         def error_match?(filter, error)
-          return error.nil? if filter == false
-          return false if error.nil?
-          return filter.any? { |element| error_match?(element, error) } if filter.is_a?(Array)
+          return nil.equal?(error) if filter == false
+          return false if nil.equal?(error)
+          return filter.any? { |element| error_match?(element, error) } if kind?(filter, Array)
 
           present_error_match?(filter, error)
         end
@@ -108,22 +116,15 @@ module Busybee
 
         # Per-key matcher dispatch: :error gets its semantic table; every other
         # key goes through the generic match.
-        def filter_match?(key, filter, value)
-          key == :error ? error_match?(filter, value) : match?(filter, value)
-        end
+        def filter_match?(key, filter, value) = key == :error ? error_match?(filter, value) : match?(filter, value)
 
-        # Look up a filter key against the target. A missing key reads as nil, so
-        # a filter can express "only when this attribute is set".
-        def attribute(target, key)
-          target.respond_to?(key) ? target.public_send(key) : nil
-        end
+        # A missing key reads as nil, so a filter can say "only when this is set".
+        def attribute(target, key) = target.respond_to?(key) ? target.public_send(key) : nil
 
         # ====== Registration-time validation ======
 
-        # Refuse a filter that cannot match anything the carrier will hold when
-        # this hook fires. Procs are exempt from the reachability half: they
-        # cannot be read statically, and calling an adopter's Proc against
-        # invented values is not validation's business.
+        # Refuse a Proc, and a filter that cannot match anything the carrier will
+        # hold when this hook fires.
         def validate!(type, noun, filters)
           return if filters.empty?
 
@@ -139,17 +140,24 @@ module Busybee
 
         private
 
-        def scalar_match?(filter, value)
-          filter === value || filter == value || name_match?(filter, value)
+        def value_match?(filter, value)
+          case filter
+          when Module then false
+          when Regexp then name?(value) && PATTERN_MATCH.bind_call(filter, value.to_s)
+          when String, Symbol then name?(value) && filter.to_s == value.to_s
+          else filter == value
+          end
         end
 
-        # Names are spellings, not types: a filter and a value that are both
-        # String-or-Symbol match when they spell the same thing.
-        def name_match?(filter, value)
-          name?(filter) && name?(value) && filter.to_s == value.to_s
+        # A name filter sees the exact name, nil for an anonymous class.
+        def class_match?(filter, klass)
+          case filter
+          when Module then MODULE_LTE.bind_call(klass, filter) == true
+          when Regexp then pattern_match?(filter, MODULE_NAME.bind_call(klass))
+          when String, Symbol then MODULE_NAME.bind_call(klass) == filter.to_s
+          else false
+          end
         end
-
-        def name?(object) = object.is_a?(String) || object.is_a?(Symbol)
 
         # Name-domain matchers (String/Regexp) see only the error's own class
         # name, never its ancestry; hierarchy matching takes the live
@@ -157,23 +165,28 @@ module Busybee
         def present_error_match?(filter, error)
           case filter
           when true then true
-          when Module then error.is_a?(filter)
-          when String then error.class.name == filter # rubocop:disable Style/ClassEqualityComparison
-          when Regexp then filter.match?(error.class.name)
-          when Proc then !!filter.call(error)
+          when Module then kind?(error, filter)
+          when String then error_class_name(error) == filter
+          when Regexp then pattern_match?(filter, error_class_name(error))
           else false
           end
         end
 
+        def kind?(value, mod) = IS_A.bind_call(mod, value)
+        def name?(value) = kind?(value, String) || kind?(value, Symbol)
+        def pattern_match?(pattern, name) = !name.nil? && PATTERN_MATCH.bind_call(pattern, name)
+        def error_class_name(error) = (MODULE_NAME.bind_call(CLASS_OF.bind_call(error)) if kind?(error, Kernel))
+
         def validate_value!(type, key, filter, spec)
+          refuse_procs!(type, key, filter)
           domain, vocabulary = spec
           domain == :error ? validate_error_filter!(filter) : validate_shape!(type, key, filter, domain)
           validate_reachable!(type, key, filter, MOMENTS.dig(type, key) || vocabulary)
         end
 
         def validate_shape!(type, key, filter, domain)
-          return filter.each { |element| validate_shape!(type, key, element, domain) } if filter.is_a?(Array)
-          return if SHAPES.fetch(domain).any? { |shape| filter.is_a?(shape) }
+          return filter.each { |element| validate_shape!(type, key, element, domain) } if kind?(filter, Array)
+          return if SHAPES.fetch(domain).any? { |shape| kind?(filter, shape) }
 
           raise ArgumentError,
                 "#{type} filter #{key}: #{filter.inspect} cannot express a match. " \
@@ -182,7 +195,7 @@ module Busybee
 
         def validate_reachable!(type, key, filter, values)
           return if values.nil?
-          return filter.each { |element| validate_reachable!(type, key, element, values) } if filter.is_a?(Array)
+          return filter.each { |element| validate_reachable!(type, key, element, values) } if kind?(filter, Array)
           return if reachable?(key, filter, values)
 
           raise ArgumentError,
@@ -190,16 +203,20 @@ module Busybee
                 "#{key} is #{readable(values.map(&:inspect))} when #{type} fires."
         end
 
-        def reachable?(key, filter, values)
-          filter.is_a?(Proc) || values.any? { |value| filter_match?(key, filter, value) }
+        def reachable?(key, filter, values) = values.any? { |value| filter_match?(key, filter, value) }
+
+        def refuse_procs!(type, key, filter)
+          return filter.each { |element| refuse_procs!(type, key, element) } if kind?(filter, Array)
+          return unless kind?(filter, Proc)
+
+          raise ArgumentError, "#{type} filter #{key}: takes no Proc. Match a literal, Regexp or Class, " \
+                               "and test anything else inside the hook."
         end
 
-        # Reject error: values outside the semantic table loudly at registration,
-        # where an implausible matcher (a Regexp against an exception instance)
-        # would otherwise register fine and silently never fire.
+        # Loudly, at registration: an implausible matcher would otherwise never fire.
         def validate_error_filter!(filter)
           case filter
-          when true, false, Module, String, Regexp, Proc then nil
+          when true, false, Module, String, Regexp then nil
           when Array then filter.each { |element| validate_error_filter!(element) }
           when nil
             raise ArgumentError,
@@ -207,17 +224,12 @@ module Busybee
           else
             raise ArgumentError,
                   "error: accepts true/false, an exception Class or Module, a String or Regexp " \
-                  "(matched against the error's class name), a Proc, or an Array of these; " \
+                  "(matched against the error's class name), or an Array of these; " \
                   "got #{filter.inspect}"
           end
         end
 
-        def readable(items)
-          names = items.map(&:to_s)
-          return names.first if names.one?
-
-          "#{names[0..-2].join(', ')} or #{names.last}"
-        end
+        def readable(items) = items.one? ? items.first.to_s : "#{items[0..-2].join(', ')} or #{items.last}"
       end
     end
   end

@@ -57,6 +57,17 @@ end
 
 Busybee.on_worker_shutdown { |status| Busybee.logger.info("STATUS reason=#{status.reason}") }
 Busybee.on_worker_stop_requested { sleep 30 } if scenario == "second_signal"
+if scenario == "filter_crash" # a bug in busybee's own matching, standing in for one
+  broken = proc { |_job| }
+  Busybee.on_job_executed(&broken)
+  Busybee::Hooks::Filters.singleton_class.prepend(Module.new do
+    define_method(:matches?) do |hook, target|
+      raise NoMethodError, "matcher bug" if hook[:callback].equal?(broken)
+
+      super(hook, target)
+    end
+  end)
+end
 
 Busybee.credential_type = :insecure
 Busybee.shutdown_wait_timeout = 1000
