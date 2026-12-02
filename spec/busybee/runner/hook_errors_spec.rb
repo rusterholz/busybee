@@ -86,6 +86,18 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
       expect([outcome[:reason], outcome[:performs]]).to eq([:unhealthy, 1])
     end
 
+    it "is logged from after_perform against a job perform's own error already failed" do
+      Busybee.after_perform { raise "metrics backend down" }
+      outcome = nil
+      log = capture_busybee_log { outcome = run_jobs(worker_class { raise ArgumentError, "bad order" }, count: 1) }
+      job = outcome[:jobs].first
+
+      aggregate_failures do
+        expect([job.status, job.error&.message, outcome[:reason]]).to eq([:failed, "bad order", :signal])
+        expect(log.grep(/metrics backend down/).size).to eq(1)
+      end
+    end
+
     # operating.md: a poison pill is never the job's failure; the worker stops as crash.
     {
       "an error" => -> { raise "metrics backend down" },

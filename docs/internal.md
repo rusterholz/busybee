@@ -62,6 +62,7 @@ lib/busybee/
 │   ├── exit_immediately.rb  # Runner::ExitImmediately (the process-wide fire alarm, pulls_fire_alarm?), RECOVERABLE_ERRORS
 │   ├── hybrid.rb            # Hybrid runner (Streaming subclass, adds poll-drain phase)
 │   ├── multi.rb             # Multi runner (thread pool managing multiple single-worker runners)
+│   ├── polled_batches.rb    # Runner::PolledBatches: the kill's discard line for a polled batch (Polling, Hybrid)
 │   ├── polling.rb           # Polling runner (with_each_job loop)
 │   ├── stopping.rb          # Runner::Stopping: a stop's claim, announcement and reason; fetch loops' gRPC policy
 │   ├── streaming.rb         # Streaming runner (open_job_stream, pump thread + queue)
@@ -436,7 +437,7 @@ flowchart TD
 
 **Graceful (`stop!`):** fire-once via `@stop_reason.compare_and_set(nil, reason)` (the set-once reason *is* the gate), then stamp `stop_requested_at`, `cease_intake` (streaming/hybrid: close the stream, push the `:stop` sentinel), and fire T1. In-progress `perform_job` completes; jobs already in hand, including any a poll yielded after the stop, are handed back inside the loop via `handle_shutdown_job` (preserving the retry count). `run!`'s `ensure` then waits for T1 to finish, fires T2, drains (streaming and hybrid hand back what is left in the buffer; a polling worker has no buffer, so nothing), and fires T3.
 
-**Forced (`kill!`):** Base raises the fire alarm, so no runner in the process hands back or runs job hooks after it, then calls `stop!` with the reason it was given (`:kill` by default; `Multi`'s non-recoverable cascade passes the crash's reason instead). Streaming also kills the pump thread, logs how many activated jobs it is discarding, and flushes the queue (resetting the buffer gauge). Polling, caught inside a fetched batch (`@in_batch`), logs that it discards any of the batch's jobs not yet started, uncounted, since `with_each_job` yields them one at a time. Multi kills all child runners and the thread pool.
+**Forced (`kill!`):** Base raises the fire alarm, so no runner in the process hands back or runs job hooks after it, then calls `stop!` with the reason it was given (`:kill` by default; `Multi`'s non-recoverable cascade passes the crash's reason instead). Streaming also kills the pump thread, logs how many activated jobs it is discarding, and flushes the queue (resetting the buffer gauge). A runner caught inside a batch it fetched by polling (Polling, and Hybrid's backlog drain, through `Runner::PolledBatches`' `@in_batch`) logs that it discards any of the batch's jobs not yet started, uncounted, since `with_each_job` yields them one at a time. Multi kills all child runners and the thread pool.
 
 The log line is the only record a kill leaves: on the real path (`cli.rb`'s second signal, past its `@signalled` flag) `stop!`'s reason CAS has almost always been won already by the first signal's graceful stop, so T1 does not re-fire, and the `exit!(1)` on the next line skips every `at_exit` and `ensure`, so T2/T3 never fire either. That is also why `:kill` is a stop reason alerts effectively never see. The buffer clear doubles as the drain's early exit: a graceful drain running when the kill lands finds nothing on its next non-blocking pop and breaks, so no separate guard is needed in the loop.
 

@@ -113,7 +113,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Streaming Worker Stops Even While It Connects** – A stop that arrives while the job stream opens takes effect at once
 - **An Unreachable Gateway Reads as a Gateway Error** – `Client#open_job_stream` raises `Busybee::GRPC::Error`, and the worker stops as `:gateway_error`
 - **A Worker Whose Stream Ends Takes the Process Down With It** – In a multi-worker process, the others stop too, so your orchestrator replaces the process
-- **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped, and a polling worker that it dropped the rest of its fetched batch
+- **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped, and a worker partway through a polled batch that it dropped the rest
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over

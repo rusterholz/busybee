@@ -2,6 +2,7 @@
 
 require "busybee/client/call"
 require "busybee/grpc/error"
+require "busybee/runner/polled_batches"
 require "busybee/runner/streaming"
 require "busybee/worker/shutdown"
 
@@ -13,6 +14,8 @@ module Busybee
     # The pump thread reads from the stream into a thread-safe buffer; the main thread does
     # all perform_job calls (sequential guarantee).
     class Hybrid < Streaming
+      include PolledBatches
+
       private
 
       # Always uses pump thread + buffer: the drain phase requires it.
@@ -42,7 +45,7 @@ module Busybee
 
           # Attribute this drain cycle's poll to the worker (as Polling does).
           polled_count = Client::Call.with_worker_status(worker_status) do
-            @client.with_each_job(job_type, **drain_options) do |job|
+            each_polled_job(**drain_options) do |job|
               activate_job(job, source: :poll)
               if stopping?
                 handle_shutdown_job(job)

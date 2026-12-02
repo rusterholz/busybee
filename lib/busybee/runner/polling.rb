@@ -1,11 +1,9 @@
 # frozen_string_literal: true
 
-require "concurrent"
-
 require "busybee/client/call"
 require "busybee/grpc/error"
-require "busybee/logging"
 require "busybee/runner"
+require "busybee/runner/polled_batches"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -14,18 +12,7 @@ module Busybee
     # Each iteration long-polls the gateway for available jobs, yields them
     # sequentially to the worker's perform_job, and handles shutdown/errors.
     class Polling < Runner
-      def initialize(...)
-        super
-        @in_batch = Concurrent::AtomicBoolean.new(false) # working through a fetched batch
-      end
-
-      # A kill mid-batch leaves the batch's unstarted jobs to the engine's
-      # timeout, uncounted.
-      def kill!(...)
-        super
-        Logging.warn("Discarding any unstarted jobs from the last fetch on kill! of #{logged_worker_name}") if
-          @in_batch.true?
-      end
+      include PolledBatches
 
       private
 
@@ -48,8 +35,7 @@ module Busybee
       def process_all_available_jobs
         # A fresh snapshot per poll, so a starved worker still reports via its fetch.
         Client::Call.with_worker_status(worker_status) do
-          @client.with_each_job(job_type, **@runtime_config.polling_options) do |job|
-            @in_batch.make_true
+          each_polled_job(**@runtime_config.polling_options) do |job|
             activate_job(job, source: :poll)
             if stopping?
               handle_shutdown_job(job)
@@ -60,8 +46,6 @@ module Busybee
             declare_unhealthy(e)
           end
         end
-      ensure
-        @in_batch.make_false
       end
 
       def job_type
