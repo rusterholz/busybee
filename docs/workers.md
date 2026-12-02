@@ -269,7 +269,7 @@ You can also configure shutdown errors globally for all workers in your applicat
 
 When a shutdown is triggered, the job whose `perform` raised the error is reported as failed, spending a retry like any other failure. The worker process then stops requesting new jobs, hands back the jobs it received but hadn't started, with their retry counts untouched, so another worker picks them up, and exits. [Worker lifecycle hooks](hooks.md#worker-hooks) observe the whole sequence, with the closing snapshot reporting [`reason: :unhealthy`](hooks.md#stop-reasons).
 
-The exception that carries the stop is `Busybee::Worker::Shutdown`, which busybee raises for a `shutdown_on` match and which you can raise yourself to declare the worker unhealthy. It inherits from `Exception`, not `StandardError`, so a `rescue => e` in your `perform`, around a client call say, lets it through: only `rescue Exception` or `rescue Busybee::Worker::Shutdown` catches it.
+The exception that carries the stop is `Busybee::Worker::Shutdown`, which busybee raises for a `shutdown_on` match and which you can raise yourself to declare the worker unhealthy. An ordinary `rescue` in your `perform`, around a client call say, doesn't stop it.
 
 #### Direct Job Access
 

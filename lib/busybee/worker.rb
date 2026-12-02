@@ -114,15 +114,19 @@ module Busybee
 
       # after_perform propagates like the rest of the triple. An ensure on
       # perform-plus-auto-resolution: it fires here rather than around perform
-      # proper so the outcome is already on the carrier when it does.
+      # proper so the outcome is already on the carrier when it does. Automatic
+      # completion sits outside perform's rescue, so its failure never fails the job.
       def run_perform_envelope(job)
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
 
-        run_hooked_perform(instance)
+        result = run_hooked_perform(instance)
       rescue StandardError, Shutdown => e
         handle_perform_exception(job, e)
+      else
+        complete_automatically(job, result, configuration)
+        result
       ensure
         fire_after_perform(job, unwinding: $!) if job.timestamps.perform_started_at
       end
@@ -161,7 +165,7 @@ module Busybee
         Hooks.run_chain(:around_perform, job) { record_perform(instance) } if job.ready?
         result = job.result # before auto-complete records its own vars
         log_short_circuit(job)
-        handle_success(job, result, configuration)
+        validate_completion!(job, result, configuration)
         result
       end
 
@@ -203,21 +207,35 @@ module Busybee
         Array(input.source).any? { |src| !instance.public_send(:"#{src}s")[input.name.to_s].nil? }
       end
 
-      # Outputs are validated before the rescue, so a contract violation fails the
-      # job as perform's own error would. A failed complete! is recorded on the
-      # job's error axis, so after_perform and on_job_executed see why, then logged.
-      def handle_success(job, result, config)
-        return unless config.complete_job_on_success && job.ready?
+      # Inside perform's rescue, so a contract violation fails the job as
+      # perform's own error would.
+      def validate_completion!(job, result, config)
+        return unless auto_completes?(job, config)
 
-        new_vars = result.is_a?(Hash) ? result : {}
-        validate_required_outputs!(new_vars, config)
-        validate_undeclared_outputs!(new_vars, config)
-        begin
-          job.complete!(new_vars)
-        rescue StandardError => e
-          job._record_error(e)
-          Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
-        end
+        validate_required_outputs!(completion_vars(result), config)
+        validate_undeclared_outputs!(completion_vars(result), config)
+      end
+
+      # A failed complete! is recorded on the job's error axis, so after_perform
+      # and on_job_executed see why, and the job is left to time out: logged, or,
+      # for a Shutdown or a shutdown_on match, the worker stops.
+      def complete_automatically(job, result, config)
+        return unless auto_completes?(job, config)
+
+        job.complete!(completion_vars(result))
+      rescue StandardError, Shutdown => e
+        job._record_error(Shutdown.unwrap(e))
+        escalate_resolution_error(e)
+        Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
+      end
+
+      def auto_completes?(job, config) = config.complete_job_on_success && job.ready?
+      def completion_vars(result) = result.is_a?(Hash) ? result : {}
+
+      # Called from a rescue, so a wrap takes the error as its cause.
+      def escalate_resolution_error(error)
+        raise error if error.is_a?(Shutdown)
+        raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(error, self)
       end
 
       def handle_failure(job, error, config)
@@ -239,6 +257,7 @@ module Busybee
       def attempt_auto_fail(job, error, config)
         job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)
       rescue StandardError => e
+        escalate_resolution_error(e)
         Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
     end

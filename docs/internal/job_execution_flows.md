@@ -96,12 +96,12 @@ A8. Continuing the `around_perform` middleware chain core:
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
 
-A10. `handle_success(job, result, config)`:
+A10. `validate_completion!(job, result, config)`, the last step inside perform's rescue:
   - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (the latter can't happen in Variant A, but the guard exists for unified handling across variants).
   - VALIDATION: required outputs (errors propagate, jump to Variant C, fail the job).
   - VALIDATION: undeclared outputs (errors propagate, jump to Variant C, fail the job).
 
-A11. `job.complete!(result)`:
+A11. `complete_automatically(job, result, config)`, in `run_perform_envelope`'s `else` clause, outside perform's rescue, so a failed completion never fails the job, calls `job.complete!(result)`:
   - `resolution.set_result(vars)`: a silent no-op when A8 set the result (set-once). After a non-Hash perform return it records `vars`, so `job.result` is a frozen, empty `HashWithIndifferentAccess`, and that is what `after_perform` sees.
   - GRPC CALL: `client.complete_job(key, vars: resolution.result || {})`. **Workflow engine now sees the job as completed.**
   - `resolve!(:complete)`:
@@ -169,7 +169,7 @@ B11. Continuing the `around_perform` middleware chain core:
 
 B12. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already complete: errors propagate to `perform_job`'s rescue, get logged as post-resolution, and the lifecycle continues at B13 below).
-  - `handle_success(job, result, config)` exits early (no-op) because `!job.ready?`.
+  - `validate_completion!` and `complete_automatically` exit early (no-op) because `!job.ready?`.
 
 B13. Continuing `Worker.perform_job(job)`:
   - run_perform_envelope's ensure block:
@@ -214,7 +214,7 @@ C8. Continuing the `around_perform` middleware chain core:
   - The error propagates through the chain: portions of `around_perform` middleware after yield **do not get run** (around_perform uses propagating semantics, not safe; errors short-circuit the rest of the chain).
 
 C9. Continuing `run_hooked_perform`:
-  - The error propagates through; the `handle_success` call does not run.
+  - The error propagates through; neither `validate_completion!` nor `complete_automatically` runs.
 
 C10. Continuing `Worker.perform_job(job)`:
   - The error is rescued by `perform_job`'s `rescue StandardError`.
@@ -233,7 +233,7 @@ C12. `attempt_auto_fail(job, error, config)` → `job.fail!(Shutdown.unwrap(erro
   - `resolve!(:failed)`:
     - TIMESTAMP: `resolved_at`.
     - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed` (fire-once enforced).
-  - If `job.fail!` itself raises (e.g., the fail-job GRPC also fails), `attempt_auto_fail` catches and logs the warning; execution continues normally back into `handle_perform_exception`. The error is still attached to the Job via C10's early capture.
+  - If `job.fail!` itself raises (e.g., the fail-job GRPC also fails), `attempt_auto_fail` catches and logs the warning; execution continues normally back into `handle_perform_exception`. A `Shutdown` from a `fail_job` call hook isn't caught there, and a failure matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors` is re-raised wrapped (`escalate_resolution_error`): either stops the worker, the job still `:ready`. The error is still attached to the Job via C10's early capture.
 
 C13. Continuing `handle_perform_exception`:
   - Re-raises if exception is `Busybee::Worker::Shutdown` (the one error special-cased to propagate past `perform_job`, since the worker declaring itself down outranks any per-job handling).
@@ -299,7 +299,7 @@ D10. Continuing the `around_perform` middleware chain core:
 
 D11. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already failed: errors propagate to `perform_job`'s rescue, get logged as post-resolution, and the lifecycle continues at D12 below).
-  - `handle_success(job, result, config)` exits early (no-op) because `!job.ready?`.
+  - `validate_completion!` and `complete_automatically` exit early (no-op) because `!job.ready?`.
 
 D12. Continuing `Worker.perform_job(job)`:
   - run_perform_envelope's ensure block:
@@ -444,7 +444,7 @@ HOOK: on_job_executed (safe)
     - GRPC CALL: `client.complete_job(key, vars:)`. TIMESTAMP: `resolved_at`. STATUS CHANGE: `-> complete`.
   - GATE: `job.ready?` is now false, so the `around_perform` chain **is not entered at all**: no pre-yield middleware, no core, no post-yield middleware.
   - `log_short_circuit(job)` fires: resolved, and `perform_started_at` is nil.
-  - `handle_success` returns immediately (`job.ready?` is false), so there is no second completion.
+  - `complete_automatically` returns immediately (`job.ready?` is false), so there is no second completion.
   - `perform_job`'s ensure: `after_perform` does **not** fire: `perform_started_at` is nil, so perform was never attempted and no perform-like hook belongs here.
   - MIDDLEWARE: `around_job_execution` finish (safe), unaffected; it brackets every activated job.
   - `execute_job`'s ensure: TIMESTAMP `executed_at`, counters, HOOK `on_job_executed` (safe).
@@ -493,8 +493,8 @@ Each resolution lifecycle method makes exactly one GRPC call: `complete!` → `c
 Three design invariants govern every trace below:
 
 1. **Outcome data is captured before the GRPC.** All three lifecycle methods call `resolution.set_result`/`set_error` *before* their GRPC call, so the Job carries the intended outcome even when the engine never learns of it.
-2. **Framework-issued calls swallow; user-initiated calls propagate.** The framework's own resolution calls (auto-complete in `handle_success`, autofail in `attempt_auto_fail`) rescue GRPC failures internally, capture the error on Resolution for telemetry, log a warning, and continue (G1, G3). (Capture nuance: G1's rescue calls `set_error(e)` on the GRPC error since perform succeeded and there's no prior error to preserve; G3's rescue does NOT capture, because the original perform error was already early-captured at C10 and the error axis is set-once.) User-initiated lifecycle calls inside perform have no such rescue; the failure raises out of the perform call site and lands at C10 like any perform-raised error (G2, G4, G5). One consequence parallels E3's autofail-before-wrap asymmetry: only the propagating sub-variants reach C13's `Shutdown.triggered_by?` check, so configuring `Busybee::GRPC::Error` in `shutdown_on` converts G2/G4/G5 into E3, while G1/G3's swallowed failures never reach the wrap site.
-3. **G1 and G3 involve exactly one GRPC call.** G1 swallows the auto-complete failure entirely (no autofail attempted; `handle_success` rescues internally, before any rescue path that would route to `attempt_auto_fail`). G3 *is* the autofail's `fail_job`, and its failure is caught by `attempt_auto_fail`'s internal rescue. G2/G4/G5 involve a primary call plus an autofail attempt, so they fork along the two failure modes below.
+2. **Framework-issued calls swallow; user-initiated calls propagate.** The framework's own resolution calls (auto-complete in `complete_automatically`, autofail in `attempt_auto_fail`) rescue GRPC failures internally, capture the error on Resolution for telemetry, log a warning, and continue (G1, G3). (Capture nuance: G1's rescue calls `set_error(e)` on the GRPC error since perform succeeded and there's no prior error to preserve; G3's rescue does NOT capture, because the original perform error was already early-captured at C10 and the error axis is set-once.) User-initiated lifecycle calls inside perform have no such rescue; the failure raises out of the perform call site and lands at C10 like any perform-raised error (G2, G4, G5). One consequence parallels E3's autofail-before-wrap asymmetry: only the propagating sub-variants reach C13's `Shutdown.triggered_by?` check, so configuring `Busybee::GRPC::Error` in `shutdown_on` converts G2/G4/G5 into E3. G1 and G3 check the same lists in their own rescues (`escalate_resolution_error`) and stop the worker without failing the job: G1's completion never landed, and G3's failure couldn't be sent.
+3. **G1 and G3 involve exactly one GRPC call.** G1 swallows the auto-complete failure entirely (no autofail attempted; `complete_automatically` runs outside perform's rescue, so nothing routes it to `attempt_auto_fail`). G3 *is* the autofail's `fail_job`, and its failure is caught by `attempt_auto_fail`'s internal rescue. G2/G4/G5 involve a primary call plus an autofail attempt, so they fork along the two failure modes below.
 
 **Two failure modes shape G2, G4, and G5.** The primary call fails; whether the autofail's `fail_job` *also* fails depends on what kind of outage we're seeing.
 
@@ -507,9 +507,9 @@ Where each sub-variant lands:
 
 | | Failing call | Handling | Worker-side state after | Engine's next move |
 |---|---|---|---|---|
-| G1 | `complete_job` (auto-complete, A) | logged + swallowed in `handle_success` | `:ready`; result set, error set (for telemetry) | activation times out → re-yield with retries intact |
+| G1 | `complete_job` (auto-complete, A) | logged + swallowed in `complete_automatically`, unless listed in `shutdown_on` (worker stops) | `:ready`; result set, error set (for telemetry) | activation times out → re-yield with retries intact |
 | G2 | `complete_job` (manual `complete!`, B) | propagates to C10; autofail attempted | isolated transient: `:failed` with both axes set; correlated outage: `:ready` with both axes set | isolated transient: one retry drained, re-yield after backoff; correlated outage: re-yield with retries intact |
-| G3 | `fail_job` (autofail, C) | logged + swallowed in `attempt_auto_fail` | `:ready`; error set (original perform error) | activation times out → re-yield with retries intact |
+| G3 | `fail_job` (autofail, C) | logged + swallowed in `attempt_auto_fail`, unless listed in `shutdown_on` (worker stops) | `:ready`; error set (original perform error) | activation times out → re-yield with retries intact |
 | G4 | `fail_job` (manual `fail!`, D) | propagates to C10; autofail retries the fail | same as G2 | same as G2 |
 | G5 | `throw_bpmn_error` (manual, D) | propagates to C10; autofail attempts a *fail* | `:failed` (isolated transient), **never `:error`**, or `:ready` (correlated outage); BPMN error data on error axis | same as G2 (engine never sees the BPMN error code; the error boundary is never reached) |
 
@@ -527,8 +527,8 @@ MIDDLEWARE: around_perform finish (unsafe)
 VALIDATION: required outputs (unsafe)
 VALIDATION: undeclared outputs (unsafe)
 GRPC: complete_job FAILS (engine still sees the job as activated)
--- error captured to Job (in handle_success rescue) --
--- failure logged and swallowed in handle_success --
+-- error captured to Job (in complete_automatically rescue) --
+-- failure logged and swallowed in complete_automatically --
 HOOK: after_perform (unsafe; fires on :ready, with both axes set; the job is still resolvable here)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
@@ -538,15 +538,15 @@ HOOK: on_job_executed (safe; observes :ready + both axes set)
 
 **Walkthrough:**
 
-Follows Variant A unchanged through A10. G1 deviates at A11, inside `handle_success`'s begin block:
+Follows Variant A unchanged through A10. G1 deviates at A11, inside `complete_automatically`:
 
   - `job.complete!(result)`:
     - `resolution.set_result(vars)`: silent no-op (set-once; already set in A8). **The result axis is set even though completion is about to fail.**
     - GRPC CALL: `client.complete_job(key, vars: ...)` raises `Busybee::GRPC::Error`. **Workflow engine never hears about the completion; it still sees the job as activated.**
     - `resolve!(:complete)` does NOT run (`.tap`'s block is never reached). No `resolved_at` timestamp, no status change; the job remains `:ready`.
-  - The error unwinds out of `job.complete!` into `handle_success`'s `rescue StandardError`:
-    - ERROR CAPTURE: `job._record_error(e)` records the rescued `Busybee::GRPC::Error` on the error axis before swallowing. Symmetry with G2's early capture in `handle_perform_exception`: both telemetry surfaces (`after_perform`, `on_job_executed`) see *why* the completion failed.
-    - Logged: `"Failed to complete #{job.type} job ##{job.key}, will time out and retry"`, with the job as the line's carrier and the error appended, and swallowed. `run_hooked_perform` returns normally; `perform_job`'s `rescue StandardError` is never involved.
+  - The error unwinds out of `job.complete!` into `complete_automatically`'s rescue:
+    - ERROR CAPTURE: `job._record_error(Shutdown.unwrap(e))` records the rescued `Busybee::GRPC::Error` on the error axis before swallowing. Symmetry with G2's early capture in `handle_perform_exception`: both telemetry surfaces (`after_perform`, `on_job_executed`) see *why* the completion failed.
+    - Logged: `"Failed to complete #{job.type} job ##{job.key}, will time out and retry"`, with the job as the line's carrier and the error appended, and swallowed. A `Shutdown` (from a `complete_job` call hook), or an error matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors`, is re-raised instead (`escalate_resolution_error`, wrapping the match), stopping the worker with the job still `:ready`. Either way perform's rescue is never involved.
   - `run_perform_envelope`'s ensure block:
     - HOOK: `after_perform` **fires**, with the job `:ready` and **both** axes set: the canonical "result set does not imply success, and error set does not imply failure on the engine side" case under Resolution's orthogonal model. The engine never heard, and the hook is handed a job it can still resolve.
   - MIDDLEWARE: `around_job_execution` finish (safe) runs normally; nothing is propagating.
@@ -706,7 +706,7 @@ Interactions across E/F/G/H that belong to no one category and need no trace of 
 
 **Engine-doesn't-know paths unify behind activation timeout.** Several lifecycle-edge paths share the property that the engine never receives a resolution signal: the safe-hook origins of E (E4) other than `on_job_activated`, whose job is handed back, the correlated-outage variants of G2/G4/G5 (intro to G), every H path (H1/H2/H3). In all of them, worker-side state may advance to something settled (`:failed`, `:resolved?` true) or stay `:ready`, but engine-side state stays ACTIVATED until the activation timeout fires. The unifying recovery mechanism is the engine-side timeout, which re-yields the job as a fresh Job with retries intact (no `fail_job` reached the engine; a *delivered* autofail drains a retry, so this set is exactly "the engine genuinely heard nothing"). This is the worker-side/engine-side ledger divergence (G intro) writ across the categories, with the activation timeout as the universal sweeper.
 
-**H-style escapes can originate from any GRPC call site, not just `perform`.** Category H's at-a-glance shows the non-`StandardError` originating from `instance.perform`, but the escape pattern is identical regardless of where it's raised, as long as it propagates past `perform_job`'s `rescue StandardError`. A `SystemExit` raised mid-`complete_job` (e.g., a callback in user code called `Kernel#exit`) acts like H1: `handle_success`'s `rescue StandardError` doesn't match either, so the SystemExit propagates through unchanged. Same for any non-`StandardError` from `fail_job` (in autofail or in user code) or `throw_bpmn_error`. Practical implication: H's "every ensure block fires" consequence applies uniformly; the originating site only changes which timestamps have already stamped and which intermediate state was captured before the escape began.
+**H-style escapes can originate from any GRPC call site, not just `perform`.** Category H's at-a-glance shows the non-`StandardError` originating from `instance.perform`, but the escape pattern is identical regardless of where it's raised, as long as it propagates past `perform_job`'s `rescue StandardError`. A `SystemExit` raised mid-`complete_job` (e.g., a callback in user code called `Kernel#exit`) acts like H1: `complete_automatically`'s rescue doesn't match either, so the SystemExit propagates through unchanged. Same for any non-`StandardError` from `fail_job` (in autofail or in user code) or `throw_bpmn_error`. Practical implication: H's "every ensure block fires" consequence applies uniformly; the originating site only changes which timestamps have already stamped and which intermediate state was captured before the escape began.
 
 **`Busybee::Worker::Shutdown` in `shutdown_on` is refused, as H4.** It is outside `StandardError`, so both setters reject it at configure time. A Shutdown needs no entry: it stops the worker wherever it is raised.
 

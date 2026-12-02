@@ -85,18 +85,124 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
     end
   end
 
-  describe "raised outright by a perform hook" do
-    it "fails that job, spending a retry, and stops the worker" do
-      Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag too high" }
+  describe "where an ordinary error would fail the job" do
+    shared_examples "a failed job that stops the worker" do |message|
+      it "fails that job, spending a retry, and stops the worker" do
+        outcome = run_three(klass)
+        first = outcome[:jobs].first
+
+        aggregate_failures do
+          expect(outcome[:reason]).to eq(:unhealthy)
+          expect([first.status, first.error&.message]).to eq([:failed, message])
+          expect(client.received(:fail_job).first).to have_attributes(jobKey: 1, retries: 2)
+        end
+      end
+    end
+
+    context "when a perform hook raises it" do
+      let(:klass) { worker_class }
+
+      before { Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag too high" } }
+
+      it_behaves_like "a failed job that stops the worker", "replica lag too high"
+    end
+
+    context "when perform raises it" do
+      let(:klass) { worker_class { raise Busybee::Worker::Shutdown, "replica lag too high" } }
+
+      it_behaves_like "a failed job that stops the worker", "replica lag too high"
+    end
+
+    context "when perform raises an error listed in shutdown_on" do
+      let(:klass) { worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" } }
+
+      it_behaves_like "a failed job that stops the worker", "db gone"
+    end
+  end
+
+  describe "during automatic completion" do
+    it "stops the worker on a call hook's Shutdown, leaving the job unresolved with the Shutdown as its error" do
+      Busybee.before_call(rpc: :complete_job) { raise Busybee::Worker::Shutdown, "replica lag too high" }
 
       outcome = run_three(worker_class)
       first = outcome[:jobs].first
 
       aggregate_failures do
-        expect(outcome[:reason]).to eq(:unhealthy)
-        expect([first.status, first.error&.message]).to eq([:failed, "replica lag too high"])
-        expect(client.received(:fail_job).first).to have_attributes(jobKey: 1, retries: 2)
+        expect([outcome[:reason], first.status, first.error&.message]).
+          to eq([:unhealthy, :ready, "replica lag too high"])
+        expect(client.received(:complete_job)).to be_empty
+        expect(client.received(:fail_job).map(&:jobKey)).to eq([2, 3])
       end
     end
+
+    it "stops the worker on around_call's Shutdown" do
+      Busybee.around_call(rpc: :complete_job) { |_call, proceed| proceed.call && raise(Busybee::Worker::Shutdown) }
+
+      expect(run_three(worker_class)[:reason]).to eq(:unhealthy)
+    end
+
+    it "stops the worker on a call hook's error listed in Busybee.shutdown_on_errors" do
+      with_shutdown_on_errors(IOError) do
+        Busybee.before_call(rpc: :complete_job) { raise IOError, "replica gone" }
+
+        expect(run_three(worker_class)[:reason]).to eq(:unhealthy)
+      end
+    end
+
+    it "stops the worker when the engine's refusal is listed in the worker's shutdown_on" do
+      client.on(:complete_job) { raise GRPC::Internal, "storage unavailable" }
+      outcome = run_three(worker_class(shutdown_on: [Busybee::GRPC::Error]))
+
+      expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(Busybee::GRPC::Error)])
+    end
+
+    it "stops the worker when the engine's refusal is listed in Busybee.shutdown_on_errors" do
+      client.on(:complete_job) { raise GRPC::Internal, "storage unavailable" }
+
+      with_shutdown_on_errors(Busybee::GRPC::Error) { expect(run_three(worker_class)[:reason]).to eq(:unhealthy) }
+    end
+  end
+
+  describe "during automatic failure" do
+    let(:failing) { worker_class { raise "perform broke" } }
+
+    it "stops the worker on a call hook's Shutdown, leaving the job unresolved with perform's error" do
+      Busybee.before_call(rpc: :fail_job) { |call| raise Busybee::Worker::Shutdown if call.request.jobKey == 1 }
+      outcome = run_three(failing)
+      first = outcome[:jobs].first
+
+      expect([outcome[:reason], first.status, first.error&.message]).to eq([:unhealthy, :ready, "perform broke"])
+    end
+
+    it "stops the worker when the engine's refusal is listed in the worker's shutdown_on" do
+      client.on(:fail_job) do |request|
+        raise GRPC::Internal, "storage unavailable" if request.jobKey == 1
+
+        Busybee::GRPC::FailJobResponse.new
+      end
+
+      expect(run_three(worker_class(shutdown_on: [Busybee::GRPC::Error]) { raise "perform broke" })[:reason]).
+        to eq(:unhealthy)
+    end
+  end
+
+  describe "from before_call on a call perform makes" do
+    it "stops the worker on an error listed only in the worker's shutdown_on" do
+      Busybee.before_call(rpc: :publish_message) { raise IOError, "replica gone" }
+      klass = worker_class(shutdown_on: [IOError]) do
+        client.publish_message("charged", correlation_key: "order-1")
+        {}
+      end
+
+      expect(run_three(klass)[:reason]).to eq(:unhealthy)
+    end
+  end
+
+  def with_shutdown_on_errors(*classes)
+    saved = Busybee.instance_variable_get(:@shutdown_on_errors)
+    Busybee.shutdown_on_errors = classes
+    yield
+  ensure
+    Busybee.instance_variable_set(:@shutdown_on_errors, saved)
   end
 end
