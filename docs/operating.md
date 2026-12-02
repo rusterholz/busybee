@@ -163,7 +163,11 @@ I, [2026-10-22T09:20:49.959278 #22170]  INFO -- : [busybee] Stopping SlowOrderWo
 W, [2026-10-22T09:20:50.269982 #22170]  WARN -- : [busybee] Discarding 2 buffered job(s) on kill! of SlowOrderWorker
 ```
 
-Jobs a worker had fetched by polling, outside the buffer, go back unannounced.
+A worker forced to stop partway through jobs it fetched by polling logs that it discards the ones it hadn't started, without a count:
+
+```
+W, [2026-10-22T09:20:50.270114 #22170]  WARN -- : [busybee] Discarding any unstarted jobs from the last fetch on kill! of ShipOrderWorker
+```
 
 ## When the Gateway Goes Away
 

@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # A forced stop of a polling worker mid-batch, against the in-process gateway:
-# the jobs it fetched but never started go back to the engine unannounced.
+# the jobs it fetched but never started go back to the engine by their
+# timeout, and the kill says so, without a count.
 RSpec.describe Busybee::Runner::Polling, "#kill!", :gateway do
   around { |example| isolate_busybee_hooks { example.run } }
 
@@ -23,11 +24,14 @@ RSpec.describe Busybee::Runner::Polling, "#kill!", :gateway do
                                       client: gateway.client)
   end
 
-  it "hands back none of a batch's unstarted jobs mid-batch, and logs no count of them" do
+  before do
     jobs = [1, 2, 3].map { |key| FaultInjectionGateway.activated_job(type: "polling_kill", key: key) }
     gateway.on(:activate_jobs) { [Busybee::GRPC::ActivateJobsResponse.new(jobs: jobs)] }
     gateway.on(:complete_job) { Busybee::GRPC::CompleteJobResponse.new }
     gateway.on(:fail_job) { Busybee::GRPC::FailJobResponse.new }
+  end
+
+  it "hands back none of a batch's unstarted jobs mid-batch, and says it discards them" do
     log = capture_busybee_log do
       thread = Thread.new { runner.run! rescue nil } # rubocop:disable Style/RescueModifier
       started.pop
@@ -38,7 +42,8 @@ RSpec.describe Busybee::Runner::Polling, "#kill!", :gateway do
 
     aggregate_failures do
       expect(gateway.received(:fail_job)).to eq([])
-      expect(log.grep(/Discarding|Handed back/)).to eq([])
+      expect(log.grep(/Discarding|Handed back/)).
+        to eq(["WARN [busybee] Discarding any unstarted jobs from the last fetch on kill! of (anonymous worker)"])
     end
   end
 end

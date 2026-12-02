@@ -402,7 +402,7 @@ A handed-back job is **not** a failed one. Nothing was attempted, so `job.status
 
 **Two shutdowns skip the handback, and may skip hooks.** In both, jobs that were activated but not yet started return to the engine only when their activation times out, and busybee may skip hooks of any kind, closing hooks included, rather than run more code in that state. Don't count on a particular hook firing then:
 
-- **`kill!`**, the forced stop behind a second termination signal, hands nothing back. It discards whatever is still buffered, and logs how many jobs it dropped.
+- **`kill!`**, the forced stop behind a second termination signal, hands nothing back. It discards whatever is still buffered, and logs how many jobs it dropped; a polling worker logs that it discards the rest of its fetched batch, without a count.
 - **Any error other than a `StandardError` or a `Shutdown`**, such as a `NoMemoryError` or a `NotImplementedError`, tells every worker in the process to exit immediately rather than make more calls in that state, so no worker hands anything back. That holds even when the error arrives after a graceful stop has begun. One that strikes a handback itself, in the call to the engine or in `on_job_not_executed`, then propagates, crashing the process.
 
 A stop the `busybee` command ends because it outlived [`shutdown_wait_timeout`](operating.md#what-a-stop-waits-for) skips whatever it hadn't reached yet, hooks included.
