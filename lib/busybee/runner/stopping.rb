@@ -19,6 +19,24 @@ module Busybee
     # pulls_fire_alarm? and the fire alarm decide the reason; last, the fetch loops'
     # gRPC policy: claim the stop, or wait out backpressure_delay unless announced.
     module Stopping
+      # A stop! in two halves, for Multi to close every child's intake before any
+      # child's on_worker_stop_requested runs. The first claims the stop and
+      # closes intake, firing nothing; the second announces what the first
+      # claimed, or is a plain stop!. A kill! announces it too.
+      def stop_intake!(reason:)
+        raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
+
+        case claim_stop_unannounced(reason)
+        when :refused then log_stop_before_start
+        when :owed then cease_intake
+        end
+      end
+
+      def finish_stop!(reason:)
+        stop!(reason: reason)
+        settle_owed_announcement(deliver: true)
+      end
+
       private
 
       # A stop's effects, once per run on whichever thread gets here first:
@@ -43,6 +61,7 @@ module Busybee
         @run_state = Concurrent::AtomicReference.new(nil) # :accepted then :finished, or :refused; never nil again
         @run_lock = Mutex.new # deciding the run; never held across hooks
         @announcing = Concurrent::AtomicBoolean.new(false)
+        @announcement_owed = Concurrent::AtomicBoolean.new(false) # claimed by stop_intake!, announced by stop!
         @stop_announced = Concurrent::Event.new
         @teardown_clock = TeardownClock.new
       end
@@ -60,6 +79,30 @@ module Busybee
       end
 
       def refuse_run = @run_lock.synchronize { @run_state.compare_and_set(nil, :refused) }
+
+      # Claims the stop as stop! does, under the run lock so a teardown reading
+      # announcement_owed? sees the claim and the debt together: refuses a run not
+      # yet accepted, or leaves the accepted one owed its announcement. Returns
+      # :refused, :owed, or nil when the claim was lost.
+      def claim_stop_unannounced(reason)
+        @run_lock.synchronize do
+          next unless @stop_reason.compare_and_set(nil, reason)
+          next :refused if @run_state.compare_and_set(nil, :refused)
+
+          @announcement_owed.make_true
+          :owed
+        end
+      end
+
+      def announcement_owed? = @run_lock.synchronize { @announcement_owed.true? }
+
+      # An owed announcement, delivered by a later stop!, or dropped by a teardown
+      # done waiting for it.
+      def settle_owed_announcement(deliver:)
+        return unless @announcement_owed.make_false
+
+        announce_stop if deliver
+      end
 
       # A worker stopped before its run was accepted fires no moments: its one record.
       def log_stop_before_start

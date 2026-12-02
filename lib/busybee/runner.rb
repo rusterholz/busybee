@@ -79,6 +79,7 @@ module Busybee
     def kill!(reason: :kill)
       exit_immediately!(reason: reason)
       stop!(reason: reason)
+      settle_owed_announcement(deliver: true) # a stop_intake! no stop! followed
       @stop_announced.set # a teardown waiting on another thread's T1 goes on
     end
 
