@@ -40,7 +40,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       multi_stop_requested_hang_self: ["multi_stop_requested_hang_self", stopping, []],
       unhealthy_stop_requested_hang: ["unhealthy_stop_requested_hang", stopping, []],
       polling_gateway_stop_requested_hang: ["polling_gateway_stop_requested_hang", stopping, []],
-      multi_shutdown_hang_self: ["multi_shutdown_hang_self", stopping, []]
+      multi_shutdown_hang_self: ["multi_shutdown_hang_self", stopping, []],
+      stopping_hang_swallowed: ["stopping_hang_swallowed", started, [[0, "TERM"]]]
     }
   end
 
@@ -166,7 +167,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       multi_stop_requested_hang_self: [1, "OtherWorker", "gateway_error", "on_worker_stop_requested"],
       unhealthy_stop_requested_hang: [1, "StopClaimsWorker", "unhealthy", "on_worker_stop_requested"],
       polling_gateway_stop_requested_hang: [1, "StopClaimsWorker", "gateway_error", "on_worker_stop_requested"],
-      multi_shutdown_hang_self: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"]
+      multi_shutdown_hang_self: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
+      stopping_hang_swallowed: [0, "StopClaimsWorker", "sigterm", "on_worker_stopping"]
     }.each do |name, (status, worker, reason, moment)|
       it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
         run = run_of(name)
@@ -180,6 +182,12 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
           expect(run.output).not_to include("Exiting process immediately")
         end
       end
+    end
+
+    it "runs no more of a stop it abandons on the worker's own thread" do
+      run = run_of(:unhealthy_stop_requested_hang)
+
+      expect(run.busybee_lines.grep(/Stopped|Handed back/) + run.hook_reasons).to eq([]), run.output
     end
 
     it "keeps the error the stop was ending on, with its backtrace, on stderr" do

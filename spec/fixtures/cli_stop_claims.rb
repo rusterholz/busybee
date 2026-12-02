@@ -66,7 +66,8 @@ end)
 case scenario
 when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
-     "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang" then nil
+     "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang",
+     "stopping_hang_swallowed" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
@@ -77,6 +78,12 @@ case scenario
 when "second_signal", "stop_requested_hang", "multi_stop_requested_hang", "unhealthy_stop_requested_hang",
      "polling_gateway_stop_requested_hang"
   Busybee.on_worker_stop_requested { sleep 30 }
+when "stopping_hang_swallowed" # a hook whose own rescue catches the command's exit, then returns
+  Busybee.on_worker_stopping do
+    sleep 30
+  rescue Exception # rubocop:disable Lint/RescueException
+    nil
+  end
 when "multi_shutdown_hang_self" then Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
 when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sleep 30 }
 when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
@@ -99,7 +106,7 @@ Busybee.logger = Logger.new($stdout)
 workers = multi ? %w[StopClaimsWorker OtherWorker] : %w[StopClaimsWorker]
 workers = %w[NoSuchWorker] if scenario == "no_such_worker"
 begin
-  Busybee::CLI.new(["-a", gateway.address, *workers]).run
+  Busybee::CLI.main(["-a", gateway.address, *workers])
 ensure
   feeds.each_value { |queue| queue << :end }
   gateway.stop # a gRPC server still serving at exit segfaults the interpreter's teardown

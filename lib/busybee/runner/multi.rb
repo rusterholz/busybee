@@ -94,12 +94,12 @@ module Busybee
 
       # A child's run, then the cascade it starts. The child counts as returned
       # once its error is recorded, before the cascade, which may hang in a
-      # sibling's hook; an unrecoverable error from the cascade kills the rest.
+      # sibling's hook; an error escaping the cascade kills the rest.
       def run_child_then_cascade(runner)
         error = run_child(runner)
         error ? cascade_after_failure(error) : cascade_after_return(runner)
       rescue Exception => e # rubocop:disable Lint/RescueException
-        exit_immediately!(reason: reason_for(e))
+        exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
         record_child_failure(runner, e)
         kill_children(reason: ending_reason)
       end

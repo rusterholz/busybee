@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "concurrent"
-
 module Busybee
   class Runner
     # One deadline per teardown, set once as it begins: every bounded wait after
@@ -12,7 +10,6 @@ module Busybee
     class TeardownClock
       def initialize
         @lock = Mutex.new
-        @started = Concurrent::Event.new
         @pauses = 0
         @watchers = []
       end
@@ -20,13 +17,12 @@ module Busybee
       # Starts the clock with this many seconds; false if it was already running.
       def start!(seconds) # rubocop:disable Naming/PredicateMethod
         watchers = @lock.synchronize do
-          return false if @started_at || @cancelled
+          return false if @started_at || @canceled
 
           @started_at = now
           @expires_at = @started_at + seconds
           @watchers.dup
         end
-        @started.set
         watchers.each(&:set)
         true
       end
@@ -34,23 +30,20 @@ module Busybee
       # A run refused before it began has no teardown, so its clock never starts.
       def cancel!
         @lock.synchronize do
-          @cancelled = true unless @started_at
+          @canceled = true unless @started_at
           @watchers.dup
         end.each(&:set)
         nil
       end
 
-      def started? = @started.set?
-      def decided? = started? || @lock.synchronize { @cancelled } || false
+      def started? = @lock.synchronize { !@started_at.nil? }
+      def decided? = @lock.synchronize { !@started_at.nil? || @canceled || false }
 
       # Sets event once the clock starts or is canceled, at once if it has been.
       def notify(event)
         @lock.synchronize { @watchers << event }
         event.set if decided?
       end
-
-      # Blocks until the clock starts, or for timeout seconds; true once started.
-      def wait_until_started(timeout = nil) = @started.wait(timeout)
 
       # Seconds left, never negative, or nil before the start.
       def remaining(through_pauses: false)
@@ -61,8 +54,6 @@ module Busybee
           [@expires_at - (stood_still_at || now), 0].max
         end
       end
-
-      def expired?(through_pauses: false) = remaining(through_pauses: through_pauses)&.zero? || false
 
       # Milliseconds since the start, pauses included, or nil before it.
       def elapsed_ms

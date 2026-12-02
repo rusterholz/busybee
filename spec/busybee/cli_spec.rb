@@ -630,7 +630,7 @@ RSpec.describe Busybee::CLI do
           busy.set
           held.wait(3)
         end
-        stub_const("Busybee::CLI::FORCED_EXIT_WAIT_SECONDS", 0.2)
+        stub_const("Busybee::CLI::Stopping::FORCED_EXIT_WAIT_SECONDS", 0.2)
         allow(cli).to receive(:exit!)
         run_thread
         started.wait(5)
@@ -875,6 +875,53 @@ RSpec.describe Busybee::CLI do
           expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - began).to be < 2
           expect(release).not_to be_set
         end
+      end
+    end
+
+    # The watchdog ending a run in this very process: what reaches the caller is
+    # an error naming the status, never an exit that would end the caller too.
+    context "when a stop outlives its deadline in-process", :gateway do
+      let(:cli) { described_class.new(["--worker-mode", "polling", "TestCLIWorker"]) }
+      let(:traps) { {} }
+      let(:started) { Concurrent::Event.new }
+      let(:release) { Concurrent::Event.new }
+
+      around { |example| isolate_busybee_hooks { example.run } }
+
+      before do
+        gateway.on(:activate_jobs) do
+          sleep 0.05
+          [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
+        end
+        allow(cli).to receive(:client).and_return(gateway.client)
+        allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
+        Busybee.instance_variable_set(:@shutdown_wait_timeout, 200) # restored by the file's around
+        on_start = started
+        held = release
+        Busybee.on_worker_started { |_status| on_start.set }
+        Busybee.on_worker_stopping { |_status| held.wait(5) }
+      end
+
+      after { release.set }
+
+      it "raises StopAbandoned with the stop reason's status out of run, and nothing ends the process" do
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { cli.run }.to raise_error(Busybee::Runner::StopAbandoned) { |error| expect(error.status).to eq(0) }
+        expect(Busybee::Runner.exit_immediately?).to be(false)
+      end
+
+      it "exits with that status from main" do
+        allow(described_class).to receive(:new).and_return(cli)
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { described_class.main([]) }.to raise_error(SystemExit) { |exit| expect(exit.status).to eq(0) }
       end
     end
   end

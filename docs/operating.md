@@ -130,7 +130,7 @@ A graceful stop waits for:
 - **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and **a streaming or hybrid worker's job stream reader**, all within one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default). See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
 - **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop, and their time doesn't count toward `shutdown_wait_timeout`. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
 
-Once the `perform` in progress has finished, the rest of the stop gets `shutdown_wait_timeout`, not counting the handbacks. A stop still running when that has passed, a hook that never returns, say, is ended by the `busybee` command: it logs which worker it gave up on, and where, then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers:
+Once the `perform` in progress has finished, the rest of the stop gets `shutdown_wait_timeout`, not counting the handbacks. A stop still running when that has passed, a hook that never returns, say, is ended by the `busybee` command: it logs which worker it gave up on, and where, then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers. A hook still running 5 seconds after that ends with the process, and then `at_exit` handlers don't run:
 
 ```
 W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20003 ms, still in on_worker_shutdown
@@ -144,12 +144,13 @@ Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kuberne
 
 If the orchestrator's SIGKILL arrives first, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` safe to repeat.
 
-A polling worker at the default `request_timeout` can take up to 60 seconds to stop. Set its `request_timeout` below your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
+A polling worker at the default `request_timeout` can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
 
 ```yaml
 # config/busybee.yml
 worker_mode: polling
-request_timeout: 20000  # 20 seconds, inside a 30-second grace period
+request_timeout: 10000        # 10 seconds for the open request,
+shutdown_wait_timeout: 10000  # 10 for teardown hooks, inside a 30-second grace period
 workers:
   - ShipOrderWorker
 ```

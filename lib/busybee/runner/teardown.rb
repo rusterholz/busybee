@@ -103,7 +103,7 @@ module Busybee
         Logging.error("Failed to drain #{logged_worker_name} during shutdown, continuing teardown",
                       worker_status, error: e)
       rescue Exception => e # rubocop:disable Lint/RescueException
-        exit_immediately!(reason: reason_for(e))
+        exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
         raise
       end
 
@@ -115,8 +115,8 @@ module Busybee
 
       # A Shutdown from a T1/T2/T3 hook stays here, as does a recoverable error
       # safe: true lets past, each recorded for T3: a worker already tearing down
-      # cannot shut down harder. Anything else pulls the fire alarm: recorded for
-      # T3 too, then raises the alarm and propagates, taking the rest of the
+      # cannot shut down harder. Anything else is recorded for T3 too, raises the
+      # fire alarm if it pulls it, and propagates, taking the rest of the
       # teardown with it. Not T0, whose escalation aborts the start: fire_worker_started.
       def contain_teardown_hooks(type)
         yield
@@ -128,7 +128,7 @@ module Busybee
         @teardown_error.compare_and_set(nil, e)
       rescue Exception => e # rubocop:disable Lint/RescueException
         @teardown_error.compare_and_set(nil, e) # first: a teardown on another thread stops waiting at the alarm
-        exit_immediately!(reason: reason_for(e))
+        exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
         raise
       end
     end

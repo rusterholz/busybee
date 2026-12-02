@@ -26,21 +26,20 @@ module Busybee
 
     # Signals we trap to begin a graceful stop.
     STOP_SIGNALS = %w[INT QUIT TERM].freeze
-    # Stop reasons that exit 0; every other exits 1.
-    CLEAN_EXIT_REASONS = %i[sigint sigterm sigquit gateway_closed].freeze
-    # How long a forced exit waits: on a second signal's kill, or on the run's
-    # thread after the watchdog has told it to exit.
-    FORCED_EXIT_WAIT_SECONDS = 5
-    private_constant :CLEAN_EXIT_REASONS, :FORCED_EXIT_WAIT_SECONDS
-
     delegate :exit_immediately?, :exit_immediately_reason, to: :"Busybee::Runner", private: true
 
-    def self.main(args) = new(args).run
+    # The command's entry point, the one place it exits on a stop it abandoned.
+    def self.main(args)
+      new(args).run
+    rescue Runner::StopAbandoned => e
+      exit(e.status)
+    end
 
     def initialize(args)
       @signalled = Concurrent::AtomicBoolean.new(false) # before any trap can fire
       @exiting = Concurrent::AtomicBoolean.new(false) # whoever sets it ends the process
       @run_left = Concurrent::Event.new # the run's thread is out of run_to_exit
+      @abandoned = Concurrent::IVar.new # the watchdog's StopAbandoned, once it has one
       @worker_class_names = []
       @parsed_options = {}
       parse_options!(args.dup)

@@ -2,6 +2,7 @@
 
 require "concurrent"
 
+require "busybee/runner/stop_abandoned"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -21,9 +22,11 @@ module Busybee
       def exit_immediately!(reason: :crash) = EXIT_IMMEDIATELY_REASON.compare_and_set(nil, reason || :crash)
 
       # Whether an error ends the process's graceful stops: past RECOVERABLE_ERRORS,
-      # except a Shutdown, which stops its worker gracefully.
+      # except a Shutdown, which stops its worker gracefully, and the busybee
+      # command's StopAbandoned, already on its way out.
       def pulls_fire_alarm?(error)
-        RECOVERABLE_ERRORS.none? { |klass| error.is_a?(klass) } && !error.is_a?(Worker::Shutdown)
+        RECOVERABLE_ERRORS.none? { |klass| error.is_a?(klass) } &&
+          !error.is_a?(Worker::Shutdown) && !error.is_a?(StopAbandoned)
       end
     end
   end

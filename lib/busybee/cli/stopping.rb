@@ -13,6 +13,13 @@ module Busybee
     # forced exit, and the end of a stop, by the run's own thread or, past the
     # teardown deadline, by the watchdog.
     module Stopping
+      # Stop reasons that exit 0; every other exits 1.
+      CLEAN_EXIT_REASONS = %i[sigint sigterm sigquit gateway_closed].freeze
+      # How long a forced exit waits: on a second signal's kill, or on the run's
+      # thread after the watchdog has told it to exit.
+      FORCED_EXIT_WAIT_SECONDS = 5
+      private_constant :CLEAN_EXIT_REASONS, :FORCED_EXIT_WAIT_SECONDS
+
       private
 
       # The run's thread and the watchdog race to end the process, whichever
@@ -30,34 +37,40 @@ module Busybee
         end
       end
 
-      # The winner here names any hook its stop leaves running; the loser waits
-      # for the other's exit, unless it is already on its way out with it.
+      # The winner here names any hook its stop leaves running. The loser, unless
+      # already unwinding with the watchdog's StopAbandoned, raises it (again,
+      # if a hook swallowed it), or waits for a forced exit's.
       def claim_exit(unwinding)
         unless @exiting.make_true
-          sleep unless unwinding.is_a?(SystemExit)
-          return
+          return if unwinding.is_a?(Runner::StopAbandoned)
+
+          abandoned = @abandoned.value(FORCED_EXIT_WAIT_SECONDS)
+          abandoned ? raise(abandoned) : sleep
         end
 
         @watchdog.disarm!
         report_abandoned_stops
       end
 
-      # The watchdog's expiry: exit by the stop's reason, through the run's own
-      # thread so at_exit handlers run, or regardless once that has had its wait.
+      # The watchdog's expiry: StopAbandoned, with the stop reason's status, into
+      # the run's own thread, for CLI.main to exit with, running at_exit handlers;
+      # exit! regardless once that thread has had its wait.
       def abandon_stop
         return unless @exiting.make_true
 
+        alarm = exit_immediately_reason
         report_abandoned_stops(always: true)
         print_stop_error
-        status = exit_status_after_abandoning
-        Logging.error("Exiting process immediately due to #{exit_immediately_reason}") if exit_immediately?
-        @run_thread.raise(SystemExit.new(status))
-        exit!(status) unless @run_left.wait(FORCED_EXIT_WAIT_SECONDS)
+        Logging.error("Exiting process immediately due to #{alarm}") if alarm
+        abandoned = Runner::StopAbandoned.new(exit_status_after_abandoning(alarm))
+        @abandoned.set(abandoned)
+        @run_thread.raise(abandoned)
+        exit!(abandoned.status) unless @run_left.wait(FORCED_EXIT_WAIT_SECONDS)
       end
 
-      def exit_status_after_abandoning
+      def exit_status_after_abandoning(alarm)
         reason = @runner.stop_reason || watched_runners.filter_map(&:stop_reason).first
-        exit_immediately? || !CLEAN_EXIT_REASONS.include?(reason) ? 1 : 0
+        alarm || !CLEAN_EXIT_REASONS.include?(reason) ? 1 : 0
       end
 
       # One line per worker whose stop is still running, or, always:, for the last

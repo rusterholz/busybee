@@ -42,7 +42,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
 - **Stops With a Deadline** – A hook that never returns can't hold a deploy hostage: once `perform` finishes, a worker's stop gets `Busybee.shutdown_wait_timeout` (default 20 seconds), teardown hooks included:
-  - Past it, the `busybee` command logs which worker it gave up on and where, then exits with the status the stop's reason gives, running `at_exit` handlers
+  - Past it, the `busybee` command logs which worker it gave up on and where, then exits with the status the stop's reason gives; `at_exit` handlers run unless a hook is still running 5 seconds later
   - Handing jobs back doesn't count toward it
   - A multi-worker process stops taking jobs on every worker at once
   - Also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
@@ -125,7 +125,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Strict Output Validation Is On by Default** – Undeclared output keys raise `Busybee::UndeclaredOutput`; declare them, or add `strict_outputs false`
 - **`job.complete!` Checks Required Outputs From Inside a Worker** – A missing required output raises `Busybee::MissingOutput`
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – The declaration raises `NoMethodError` at load; to resolve a failure your way, rescue inside `perform`
-- **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so a `rescue => e` in `perform`, around a client call say, no longer keeps the worker running; `shutdown_on` and `Busybee.shutdown_on_errors` no longer accept it, or `Busybee::GRPC::Error`, raising at configuration, since a failing gateway already stops the worker as `:gateway_error`
+- **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so a `rescue => e` in `perform`, around a client call say, no longer keeps the worker running
+- **`shutdown_on` Lists Only What Busybee Doesn't Already Stop For** – `shutdown_on` and `Busybee.shutdown_on_errors` refuse `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`, raising at configuration; a failing gateway already stops the worker as `:gateway_error`
 - **Duration Settings Renamed So Each One Names What It Sets**:
   - `Busybee.grpc_retry_delay_ms` → `Busybee.grpc_retry_delay`
   - `Busybee.default_job_lock_timeout` → `Busybee.default_job_timeout`

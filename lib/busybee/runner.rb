@@ -7,6 +7,7 @@ require "busybee/configure"
 require "busybee/hooks"
 require "busybee/logging"
 require "busybee/runner/exit_immediately"
+require "busybee/runner/stop_abandoned"
 require "busybee/runner/stopping"
 require "busybee/runner/teardown"
 require "busybee/runtime_config"
@@ -54,7 +55,7 @@ module Busybee
         exit_error = e
         raise
       ensure
-        teardown(exit_error)
+        teardown(exit_error) unless exit_error.is_a?(StopAbandoned) # the command is exiting: no more of the stop
       end
     end
 

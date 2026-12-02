@@ -6,7 +6,7 @@ RSpec.describe Busybee::Runner::TeardownClock do
   subject(:clock) { described_class.new }
 
   it "has no deadline before it starts" do
-    expect([clock.started?, clock.remaining, clock.expired?, clock.elapsed_ms]).to eq([false, nil, false, nil])
+    expect([clock.started?, clock.decided?, clock.remaining, clock.elapsed_ms]).to eq([false, false, nil, nil])
   end
 
   it "counts down from its start, and starts once" do
@@ -24,14 +24,7 @@ RSpec.describe Busybee::Runner::TeardownClock do
     clock.start!(0.02)
     sleep 0.04
 
-    expect([clock.remaining, clock.expired?]).to eq([0, true])
-  end
-
-  it "wakes a thread waiting for its start" do
-    waiter = Thread.new { clock.wait_until_started(2) }
-    clock.start!(1)
-
-    expect(waiter.value).to be(true)
+    expect(clock.remaining).to eq(0)
   end
 
   it "tells a watcher once it starts, or at once if it has" do
