@@ -72,7 +72,7 @@ module Busybee
 
       # The alarm first: raising it allocates nothing, the notice may not survive.
       def failed_to_log(error, message)
-        exit_immediately!(reason: :crash) unless recoverable?(error)
+        exit_immediately!(reason: :crash) if pulls_fire_alarm?(error)
         $stderr.write("#{PREFIX} Failed to log (#{error.class}: #{error.message}): #{message}\n")
         nil
       rescue Exception # rubocop:disable Lint/RescueException
@@ -115,15 +115,13 @@ module Busybee
         fields.transform_keys { |key| key.is_a?(Symbol) ? key : key.to_s.to_sym }
       end
 
-      # A location only for a recoverable error: materializing a non-recoverable
-      # one's backtrace is one more allocation the process may not survive.
+      # No location for an error that pulls the fire alarm: materializing its
+      # backtrace is one more allocation the process may not survive.
       def error_fields(error)
         fields = { error_class: error.class.name, error_message: error.message }
-        location = error.backtrace&.first if recoverable?(error)
+        location = error.backtrace&.first unless pulls_fire_alarm?(error)
         location ? fields.merge(error_location: location) : fields
       end
-
-      def recoverable?(error) = Runner::RECOVERABLE_ERRORS.any? { |klass| error.is_a?(klass) }
 
       def renderable(value) = value.is_a?(Exception) ? "#{value.class}: #{value.message}" : value
 

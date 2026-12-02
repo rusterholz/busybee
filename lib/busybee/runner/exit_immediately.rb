@@ -2,10 +2,11 @@
 
 require "concurrent"
 
+require "busybee/worker/shutdown"
+
 module Busybee
   class Runner
-    # Errors a graceful teardown survives; past them, raise the alarm. Client::Call's
-    # namesake asks about record fidelity instead: they coincide today, widen apart.
+    # Errors a graceful teardown survives. Its counterpart: Client::Call::RECORDED_ERRORS.
     RECOVERABLE_ERRORS = [StandardError].freeze
 
     # The fire alarm, process-wide and set once by an unrecoverable error or a kill:
@@ -18,6 +19,12 @@ module Busybee
       def exit_immediately? = !EXIT_IMMEDIATELY_REASON.get.nil?
       def exit_immediately_reason = EXIT_IMMEDIATELY_REASON.get
       def exit_immediately!(reason: :crash) = EXIT_IMMEDIATELY_REASON.compare_and_set(nil, reason || :crash)
+
+      # Whether an error ends the process's graceful stops: past RECOVERABLE_ERRORS,
+      # except a Shutdown, which stops its worker gracefully.
+      def pulls_fire_alarm?(error)
+        RECOVERABLE_ERRORS.none? { |klass| error.is_a?(klass) } && !error.is_a?(Worker::Shutdown)
+      end
     end
   end
 end

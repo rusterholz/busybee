@@ -33,7 +33,7 @@ module Busybee
       # closes, or the stream reader's clean-close claim could take the reason;
       # announce unless something already has; let that finish, so T1 precedes T2.
       def begin_teardown(exception)
-        exit_immediately!(reason: reason_for(exception)) if exception && !recoverable?(exception) # its calls would fail
+        exit_immediately!(reason: reason_for(exception)) if exception && pulls_fire_alarm?(exception) # calls would fail
         @stop_reason.compare_and_set(nil, exception ? reason_for(exception) : ending_reason)
         announce_stop
         cease_intake # idempotent backstop for an announcement still under way elsewhere
@@ -86,8 +86,8 @@ module Busybee
 
       # A Shutdown from a T1/T2/T3 hook stays here, as does a recoverable error
       # safe: true lets past, each recorded for T3: a worker already tearing down
-      # cannot shut down harder. Past RECOVERABLE_ERRORS, an error is recorded for
-      # T3 too, then raises the fire alarm and propagates, taking the rest of the
+      # cannot shut down harder. Anything else pulls the fire alarm: recorded for
+      # T3 too, then raises the alarm and propagates, taking the rest of the
       # teardown with it. Not T0, whose escalation aborts the start: fire_worker_started.
       def contain_teardown_hooks(type)
         yield

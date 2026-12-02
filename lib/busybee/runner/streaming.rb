@@ -199,7 +199,7 @@ module Busybee
       # error. A won claim announces the stop, and what that announcement raises
       # meets a stop already claimed: post-stop.
       def end_pump(error, reason)
-        claim_stop(reason, error, exit_immediately: !recoverable?(error))
+        claim_stop(reason, error, exit_immediately: pulls_fire_alarm?(error))
       rescue Exception => e # rubocop:disable Lint/RescueException
         end_pump(e, reason_for(e))
       end

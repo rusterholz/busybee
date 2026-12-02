@@ -323,11 +323,11 @@ The categories below trace what happens at the boundaries of the four typical-li
 So **every activated job fires exactly one of `on_job_executed` / `on_job_not_executed`**, with two exceptions, in both of which the jobs not yet started fire no closer and return to the engine when their activation times out:
 
 - `kill!` raises the fire alarm (below), so no job hook runs after it, the in-flight job's `on_job_executed` included, on the grounds that a stuck process is the worst place to run adopter code. `Streaming#kill!` also clears the buffer and logs the discarded count, which is the only record, since `kill!`'s own `stop!` loses the set-once reason CAS on the real path and the CLI's `exit!` follows immediately.
-- An error outside `Runner::RECOVERABLE_ERRORS`, anywhere in the process, raises the fire alarm ([internal.md](../internal.md#run-lifecycle--worker-hooks)), after which every runner skips the drain, every handback and the job hooks, since its wire calls are the ones about to fail. Buffered jobs are left where they are, and so is a job whose `on_job_activated` raised the error (H3). The job whose own `perform` raised it raises the alarm in `execute_job`'s ensure and ends with no closer (H1), as does any other job still in flight once the alarm is up. An error of any class that ends the streaming pump raises it from `end_pump`, whether its claim wins the stop reason or it is a post-stop error. So does such an error from a teardown hook (T1, T2 or T3), which then propagates, ending the teardown, except on the pump, where a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
+- An error outside `StandardError` and `Worker::Shutdown`, anywhere in the process, raises the fire alarm ([internal.md](../internal.md#run-lifecycle--worker-hooks)), after which every runner skips the drain, every handback and the job hooks, since its wire calls are the ones about to fail. Buffered jobs are left where they are, and so is a job whose `on_job_activated` raised the error (H3). The job whose own `perform` raised it raises the alarm in `execute_job`'s ensure and ends with no closer (H1), as does any other job still in flight once the alarm is up. An error of any class that ends the streaming pump raises it from `end_pump`, whether its claim wins the stop reason or it is a post-stop error. So does such an error from a teardown hook (T1, T2 or T3), which then propagates, ending the teardown, except on the pump, where a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
 
 ### E. `Busybee::Worker::Shutdown` propagation
 
-`Busybee::Worker::Shutdown` (a `Busybee::Error` < `StandardError`) signals that the worker process is unhealthy and must terminate. It propagates past every safe layer: `Hooks.classify_hook_error`, the shared policy behind both `Hooks.run(safe:)` and the safe chain, re-raises it before considering anything else, and a Shutdown travelling up from below a chain link is re-raised untouched in any case. Once Shutdown leaves `Runner#execute_job`, it bubbles to the Runner's run loop and terminates the runner thread.
+`Busybee::Worker::Shutdown` (an `Exception`, outside `StandardError`) signals that the worker process is unhealthy and must terminate. It propagates past every safe layer: `Hooks.run(safe:)`, the safe chain's links and its classifying core all rescue only `StandardError`, so a Shutdown, raised there or travelling up from below, passes them untouched. Once Shutdown leaves `Runner#execute_job`, it bubbles to the Runner's run loop and terminates the runner thread.
 
 **E1. Raised directly from `instance.perform`.**
 
@@ -354,7 +354,7 @@ HOOK: on_job_executed (safe)
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits, same as A8/B8/C8/D8).
   - MIDDLEWARE: `around_perform` finish (unsafe: Shutdown propagates through the chain; post-yield does NOT run).
-  - The error is rescued by `perform_job`'s `rescue StandardError` (Shutdown < StandardError).
+  - The error is rescued by the perform envelope's `rescue StandardError, Shutdown` (`run_perform_envelope`).
   - `handle_perform_exception(job, shutdown)`:
     - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(shutdown))` captures `shutdown.cause` (not the wrapper). See E5.
     - `handle_failure` → `attempt_auto_fail` → `job.fail!(Shutdown.unwrap(shutdown), backoff: config.fail_job_backoff)` (when `job.ready?`):
@@ -373,9 +373,9 @@ HOOK: on_job_executed (safe)
 
 **E2. Raised from an unsafe hook (`before_perform`, `around_perform` pre-yield, `around_perform` post-yield).**
 
-The three origin sites converge on E1's "rescued by `perform_job`'s `rescue StandardError`"; from there, **the trace continues as E1**. The pre-rescue prefix differs per site:
+The three origin sites converge on E1's "rescued by the perform envelope's `rescue StandardError, Shutdown`"; from there, **the trace continues as E1**. The pre-rescue prefix differs per site:
 
-  - From `before_perform` (flag set in Common 6): `Hooks.run(:before_perform, ..., safe: false)` re-raises it through `classify_hook_error`. The around chain never starts; `perform_started_at` and `perform_finished_at` are NOT stamped.
+  - From `before_perform` (flag set in Common 6): `Hooks.run(:before_perform, ..., safe: false)` lets it through, rescuing only `StandardError`. The around chain never starts; `perform_started_at` and `perform_finished_at` are NOT stamped.
   - From `around_perform` pre-yield (flag set in Common 6): `Chain.build_propagating` has no rescues at the middleware layer, so Shutdown propagates straight out. The around chain's core block was never entered, so the core ensure (which re-sets the flag) does NOT fire. `perform_started_at` and `perform_finished_at` are NOT stamped.
   - From `around_perform` post-yield (flag re-set by the core ensure): `perform_finished_at` IS stamped (perform completed before the offending hook). The result axis may carry whatever `perform` returned: `job._record_result` ran in the core block before the ensure unwound into the offending middleware.
 
@@ -670,7 +670,7 @@ TIMESTAMP: executed_at
     - HOOK: `after_perform` **fires**. A Ruby `ensure` runs for a non-`StandardError` too, and `perform_started_at` is set. The Job it receives is `:ready` with neither axis set, since the capture at C10 was never reached. **One consequence worth knowing:** a hook raising a `StandardError` here *replaces* the in-flight non-`StandardError`, which `perform_job`'s outer rescue then catches and autofails, so a misbehaving hook converts a poison-pill escape into an ordinary reported failure.
   - MIDDLEWARE: `around_job_execution` finish (safe) does NOT run. `Chain.build_safe`'s `rescue StandardError` does NOT match; non-`StandardError` propagates through.
   - `execute_job`'s ensure block (always runs):
-    - The in-flight error is outside `Runner::RECOVERABLE_ERRORS`, so the fire alarm is raised here, the first runner code it passes.
+    - The in-flight error pulls the fire alarm, so it is raised here, the first runner code it passes.
     - TIMESTAMP: `executed_at`.
     - Job counters increment.
     - HOOK: `on_job_executed`, **skipped**: the alarm is up.
@@ -708,6 +708,6 @@ Interactions across E/F/G/H that belong to no one category and need no trace of 
 
 **H-style escapes can originate from any GRPC call site, not just `perform`.** Category H's at-a-glance shows the non-`StandardError` originating from `instance.perform`, but the escape pattern is identical regardless of where it's raised, as long as it propagates past `perform_job`'s `rescue StandardError`. A `SystemExit` raised mid-`complete_job` (e.g., a callback in user code called `Kernel#exit`) acts like H1: `handle_success`'s `rescue StandardError` doesn't match either, so the SystemExit propagates through unchanged. Same for any non-`StandardError` from `fail_job` (in autofail or in user code) or `throw_bpmn_error`. Practical implication: H's "every ensure block fires" consequence applies uniformly; the originating site only changes which timestamps have already stamped and which intermediate state was captured before the escape began.
 
-**`Busybee::Worker::Shutdown` in `shutdown_on` is silently a no-op (parallel to H4, different root cause).** Configuring `shutdown_on: [Busybee::Worker::Shutdown]` is structurally inert, but the H4 mechanism (the `rescue StandardError` boundary) isn't why: `Shutdown` IS a `StandardError` subclass, and it does reach C13. The reason it's inert is the priority order in `handle_perform_exception`: the explicit `raise if exception.is_a?(Shutdown)` fires BEFORE the `Shutdown.triggered_by?` check on the following line, so a Shutdown always re-raises past the wrap site regardless of `shutdown_on` membership, which is harmless, since propagating is what it was going to do anyway. The setter accepts it because the validator only checks the `StandardError` boundary, not the priority-order interaction; it could refuse it at configure time, as H4 does, but doesn't.
+**`Busybee::Worker::Shutdown` in `shutdown_on` is refused, as H4.** It is outside `StandardError`, so both setters reject it at configure time. A Shutdown needs no entry: it stops the worker wherever it is raised.
 
 **A hook raising during an ensure-block tail replaces the in-flight non-`StandardError`.** Ruby's `raise`-in-`ensure` semantics: when an exception is already unwinding and an ensure-block raises a new one, the new one *replaces* the in-flight exception, which survives only down the new one's `cause` chain. On the H1 tail, `on_job_executed` no longer fires (the fire alarm is up by then), so the hook left to do this is `after_perform` (see H1's walkthrough). The Job's error axis was never populated on the H1 path (no early capture without C10), so that `cause` chain is the original's only record: worth knowing when reading a backtrace that ends somewhere you didn't expect.

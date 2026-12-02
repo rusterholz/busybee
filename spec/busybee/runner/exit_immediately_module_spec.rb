@@ -29,6 +29,13 @@ RSpec.describe Busybee::Runner::ExitImmediately do
     expect([alarm.exit_immediately?, alarm.exit_immediately_reason]).to eq([true, :crash])
   end
 
+  it "is pulled by an error outside StandardError and Shutdown, and by nothing else" do
+    pulls = [NoMemoryError.new, NotImplementedError.new, Interrupt.new, RuntimeError.new,
+             Busybee::Worker::Shutdown.new("replica lag too high")].map { |error| alarm.pulls_fire_alarm?(error) }
+
+    expect(pulls).to eq([true, true, true, false, false])
+  end
+
   it "is one alarm for everything that extends it" do
     Module.new.extend(described_class).exit_immediately!(reason: :kill)
 

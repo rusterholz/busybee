@@ -192,6 +192,13 @@ RSpec.describe Busybee::Logging do
         expect(json_line).to include("error_location" => error.backtrace.first)
       end
 
+      it "locates a Shutdown at its first backtrace frame" do
+        error = raised(Busybee::Worker::Shutdown.new("replica lag too high"))
+        described_class.warn("stopping", error: error)
+
+        expect(json_line).to include("error_location" => error.backtrace.first)
+      end
+
       it "doesn't locate an error the process can't recover from" do
         described_class.error("failed", error: raised(NoMemoryError.new("failed to allocate memory")))
 
@@ -284,6 +291,15 @@ RSpec.describe Busybee::Logging do
       it "raises the fire alarm, then says so on stderr" do
         expect { described_class.error("logged") }.to output(/Failed to log \(NoMemoryError/).to_stderr
         expect(Busybee::Runner.exit_immediately_reason).to eq(:crash)
+      end
+    end
+
+    context "when the failure is a Shutdown" do
+      let(:failure) { Busybee::Worker::Shutdown.new("replica lag too high") }
+
+      it "says so on stderr, the fire alarm quiet" do
+        expect { described_class.error("logged") }.to output(/Failed to log \(Busybee::Worker::Shutdown/).to_stderr
+        expect(Busybee::Runner.exit_immediately?).to be(false)
       end
     end
 

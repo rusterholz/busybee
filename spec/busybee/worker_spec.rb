@@ -673,8 +673,16 @@ RSpec.describe Busybee::Worker do
       raise described_class.new(**shutdown_kwargs)
     end
 
+    it "sits outside StandardError and Busybee::Error, so an ordinary rescue lets it through" do
+      expect(described_class.ancestors & [StandardError, Busybee::Error, Exception]).to eq([Exception])
+    end
+
     it "builds a message from worker class and cause" do
-      error = raise_with_cause(RuntimeError, "connection lost", worker_class: String) rescue $! # rubocop:disable Style/RescueModifier
+      error = begin
+        raise_with_cause(RuntimeError, "connection lost", worker_class: String)
+      rescue described_class => e
+        e
+      end
 
       expect(error.message).to include("Shutting down worker")
       expect(error.message).to include("RuntimeError")

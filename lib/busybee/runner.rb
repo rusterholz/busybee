@@ -170,17 +170,18 @@ module Busybee
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e) # a stop is already under way: post-stop, and the handbacks carry on
     rescue Exception => e # rubocop:disable Lint/RescueException
-      exit_immediately!(reason: reason_for(e)) unless recoverable?(e)
+      exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
       raise
     end
 
-    # The wire call; a failure it can recover from is the handback's error to report.
+    # The wire call; a failure it can recover from, or a call hook's Shutdown in a
+    # stop already under way, is the handback's error to report.
     def hand_back(job)
       with_fresh_worker_status(job) { return_job_unworked(job) }
       Logging.info("Handed back #{job.type} job ##{job.key}, #{logged_worker_name} shutting down " \
                    "(#{@stop_reason.get})", job)
       nil
-    rescue *RECOVERABLE_ERRORS => e
+    rescue Busybee::Worker::Shutdown, *RECOVERABLE_ERRORS => e
       Logging.warn("Failed to hand #{job.type} job ##{job.key} back during shutdown", job, error: e)
       e
     end
@@ -231,7 +232,7 @@ module Busybee
           @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
         end
       ensure
-        exit_immediately!(reason: reason_for($!)) if $! && !recoverable?($!) # the first point its error passes
+        exit_immediately!(reason: reason_for($!)) if $! && pulls_fire_alarm?($!) # the first point its error passes
         job.timestamps.stamp!(:executed_at)
         @total_job_count.increment
         @failed_job_count.increment if job.failed?

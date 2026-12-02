@@ -689,6 +689,12 @@ RSpec.describe Busybee do
         ArgumentError, /shutdown_on_errors.*StandardError/
       )
     end
+
+    it "rejects Shutdown itself, which stops the worker without an entry" do
+      expect { described_class.shutdown_on_errors = [Busybee::Worker::Shutdown] }.to raise_error(
+        ArgumentError, /shutdown_on_errors.*StandardError/
+      )
+    end
   end
 
   describe ".credentials" do

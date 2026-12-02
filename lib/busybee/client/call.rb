@@ -6,6 +6,7 @@ require "busybee/client/call/correlation"
 require "busybee/client/call/timestamps"
 require "busybee/grpc/error"
 require "busybee/hooks"
+require "busybee/worker/shutdown"
 
 module Busybee
   class Client
@@ -15,8 +16,9 @@ module Busybee
     # timing behind a read surface computed live. Framework state is written only
     # through the underscore seam methods below; there are no public setters.
     class Call
-      # Errors the seam catches and records. Widening to ScriptError is open.
-      RECOVERABLE_ERRORS = [StandardError].freeze
+      # Errors the seam catches and records; a Shutdown takes its own rescue. Widening
+      # to ScriptError is open. Its counterpart: Runner::RECOVERABLE_ERRORS.
+      RECORDED_ERRORS = [StandardError].freeze
 
       # Class-level correlation surface (with_job / with_worker_status /
       # current_job / current_worker_status); see Correlation.
@@ -50,7 +52,8 @@ module Busybee
 
       # Wrap a logical client call: build the carrier, fire the gating before_call,
       # run the operation, resolve, fire the observing after_call exactly once.
-      # before_call propagates (it can abort the call); after_call swallows.
+      # before_call propagates (it can abort the call); after_call swallows. A
+      # Shutdown out of around_call is what the call ended on, so it is the error.
       def self.with_hooks(rpc, request = nil)
         call = new(rpc, request)
         Busybee::Hooks.run(:before_call, call)
@@ -58,7 +61,11 @@ module Busybee
           yield(call)
           call._resolve(status: :succeeded)
           call.result
-        rescue *RECOVERABLE_ERRORS
+        rescue *RECORDED_ERRORS
+          call._resolve(status: :errored)
+          raise
+        rescue Busybee::Worker::Shutdown => e
+          call._record_error(e)
           call._resolve(status: :errored)
           raise
         ensure
@@ -139,7 +146,7 @@ module Busybee
             @timestamps.end_network # close the bracket the instant the op settles, before recording
             _record_result(value)
             value
-          rescue *RECOVERABLE_ERRORS => e
+          rescue *RECORDED_ERRORS => e
             @timestamps.end_network
             _record_error(translate_error(e))
             nil

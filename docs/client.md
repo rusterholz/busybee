@@ -126,7 +126,7 @@ Busybee wraps low-level GRPC errors in Ruby exceptions that are easier to work w
 
 ### Error Hierarchy
 
-All Busybee errors inherit from `Busybee::Error`, so you can rescue broadly or narrowly. The exception is the testing helpers' own errors, which inherit from [`Busybee::Testing::Error`](testing.md#testing-errors) instead.
+All Busybee errors inherit from `Busybee::Error`, so you can rescue broadly or narrowly. There are two exceptions: the testing helpers' own errors, which inherit from [`Busybee::Testing::Error`](testing.md#testing-errors) instead, and [`Busybee::Worker::Shutdown`](workers.md#shutdown-handling), which inherits from `Exception` directly, so no ordinary `rescue` catches it.
 
 | Error Class | When Raised |
 |-------------|-------------|

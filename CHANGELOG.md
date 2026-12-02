@@ -35,8 +35,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job
   - Every worker that starts fires each of the four worker moments exactly once
   - An escalation from `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown` is recorded on `on_worker_shutdown`'s `status.error` while the shutdown finishes
-  - An error arriving once a graceful stop is under way lets that stop finish; one outside `StandardError` makes the `busybee` command exit with status 1
-  - A forced stop or an error outside `StandardError` may skip hooks to get out fast
+  - An error arriving once a graceful stop is under way lets that stop finish; one outside `StandardError` and `Shutdown` makes the `busybee` command exit with status 1
+  - A forced stop or an error outside `StandardError` and `Shutdown` may skip hooks to get out fast
 
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
@@ -120,6 +120,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Strict Output Validation Is On by Default** – Undeclared output keys raise `Busybee::UndeclaredOutput`; declare them, or add `strict_outputs false`
 - **`job.complete!` Checks Required Outputs From Inside a Worker** – A missing required output raises `Busybee::MissingOutput`
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – The declaration raises `NoMethodError` at load; to resolve a failure your way, rescue inside `perform`
+- **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so it reaches the worker past a `rescue => e` in `perform`; only `rescue Exception` or `rescue Busybee::Worker::Shutdown` catches it
 - **Duration Settings Renamed So Each One Names What It Sets**:
   - `Busybee.grpc_retry_delay_ms` → `Busybee.grpc_retry_delay`
   - `Busybee.default_job_lock_timeout` → `Busybee.default_job_timeout`

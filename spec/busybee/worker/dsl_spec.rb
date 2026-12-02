@@ -684,5 +684,13 @@ RSpec.describe Busybee::Worker::DSL do
         end)
       end.to raise_error(Busybee::InvalidWorkerDefinition, /shutdown_on.*StandardError/)
     end
+
+    it "raises on Shutdown itself, which stops the worker without an entry" do
+      expect do
+        stub_const("ShutdownShutdownWorker", Class.new(Busybee::Worker) do
+          shutdown_on Busybee::Worker::Shutdown
+        end)
+      end.to raise_error(Busybee::InvalidWorkerDefinition, /shutdown_on.*StandardError/)
+    end
   end
 end

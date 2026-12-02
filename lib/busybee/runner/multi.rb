@@ -5,6 +5,7 @@ require "concurrent"
 require "busybee/logging"
 require "busybee/runner"
 require "busybee/runtime_config"
+require "busybee/worker/shutdown"
 
 module Busybee
   class Runner
@@ -68,7 +69,7 @@ module Busybee
       private
 
       # Two layers, because how hard to tear down depends on what killed the
-      # child. A recoverable error leaves the process well enough to drain, so
+      # child. A recoverable error or a Shutdown leaves the process well enough to drain, so
       # the container stops gracefully. Below that line (NoMemoryError,
       # SystemStackError) a graceful stop would spend its time on the very
       # calls about to fail again, so the siblings are killed instead. Without
@@ -79,7 +80,7 @@ module Busybee
           @thread_pool.post do
             runner.run!
             cascade_after_return(runner)
-          rescue *RECOVERABLE_ERRORS => e
+          rescue Busybee::Worker::Shutdown, *RECOVERABLE_ERRORS => e
             record_child_failure(runner, e)
             cascade_after_failure(e)
           rescue Exception => e # rubocop:disable Lint/RescueException

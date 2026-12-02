@@ -74,9 +74,7 @@ module Busybee
       def perform_job(job)
         Client::Call.with_job(job) do # job window spans the whole chain: hooks, perform, autofail all fold it
           run_perform_envelope(job)
-        rescue StandardError => e
-          raise if e.is_a?(Shutdown) # handle_perform_exception's only re-raise; anything else is after_perform's
-
+        rescue StandardError => e # after_perform's; a Shutdown passes
           handle_perform_exception(job, e)
         end
       end
@@ -123,7 +121,7 @@ module Busybee
         job.set_context(worker: instance)
 
         run_hooked_perform(instance)
-      rescue StandardError => e
+      rescue StandardError, Shutdown => e
         handle_perform_exception(job, e)
       ensure
         Hooks.run(:after_perform, job) if job.timestamps.perform_started_at

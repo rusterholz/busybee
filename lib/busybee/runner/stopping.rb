@@ -15,7 +15,7 @@ module Busybee
     # is the claim: its setter owns the stop, records its error in the exit slot
     # (a loser's goes to the post-stop slot) and announces it, or, ahead of any
     # accepted run, logs that the worker never started. reason_for,
-    # recoverable? and the fire alarm decide the reason; last, the fetch loops'
+    # pulls_fire_alarm? and the fire alarm decide the reason; last, the fetch loops'
     # gRPC policy: claim the stop, or wait out backpressure_delay unless announced.
     module Stopping
       private
@@ -77,8 +77,6 @@ module Busybee
         end
       end
 
-      def recoverable?(error) = RECOVERABLE_ERRORS.any? { |klass| error.is_a?(klass) }
-
       # Claim the stop for an error. A won claim caused the stop: its error is the
       # exit error, raised at loop exit, recorded before the announcement wakes
       # anyone. A lost one met a stop under way: a post-stop error, never raised,
@@ -113,12 +111,12 @@ module Busybee
       # no status snapshot.
       def log_post_stop_error(error)
         reason = @stop_reason.get
-        if recoverable?(error)
-          Logging.warn("Finishing #{logged_worker_name}'s stop (#{reason}) despite an error",
-                       worker_status, error: error)
-        else
+        if pulls_fire_alarm?(error)
           Logging.error("Exiting process immediately: unrecoverable error while #{logged_worker_name} " \
                         "was stopping (#{reason})", error: error)
+        else
+          Logging.warn("Finishing #{logged_worker_name}'s stop (#{reason}) despite an error",
+                       worker_status, error: error)
         end
       end
 
@@ -140,7 +138,8 @@ module Busybee
       end
 
       # The fire alarm (ExitImmediately) is the class's; raising it claims no runner's stop.
-      delegate :exit_immediately?, :exit_immediately!, :exit_immediately_reason, to: :class, private: true
+      delegate :exit_immediately?, :exit_immediately!, :exit_immediately_reason, :pulls_fire_alarm?,
+               to: :class, private: true
 
       # The reason a runner claims for its own stop on the way out: the fire's,
       # once the process must exit immediately.
