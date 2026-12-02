@@ -672,4 +672,4 @@ Exception classes that trigger a graceful worker shutdown when raised during `pe
 Busybee.shutdown_on_errors = [PG::ConnectionBad, Redis::ConnectionError]
 ```
 
-Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully.
+Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully. `Busybee::GRPC::Error` and its subclasses raise `ArgumentError` too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).

@@ -695,6 +695,24 @@ RSpec.describe Busybee do
         ArgumentError, /shutdown_on_errors.*StandardError/
       )
     end
+
+    it "rejects Busybee::GRPC::Error and its subclasses, saying why" do
+      stub_const("GatewayFlake", Class.new(Busybee::GRPC::Error))
+
+      aggregate_failures do
+        [Busybee::GRPC::Error, GatewayFlake].each do |klass|
+          expect { described_class.shutdown_on_errors = [klass] }.to raise_error(
+            ArgumentError, /shutdown_on_errors doesn't accept #{klass}.*:gateway_error.*canceled.*NOT_FOUND/
+          )
+        end
+      end
+    end
+
+    it "still accepts an ancestor of Busybee::GRPC::Error" do
+      described_class.shutdown_on_errors = [Busybee::Error]
+
+      expect(described_class.shutdown_on_errors).to eq([Busybee::Error])
+    end
   end
 
   describe ".credentials" do

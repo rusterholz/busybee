@@ -692,5 +692,18 @@ RSpec.describe Busybee::Worker::DSL do
         end)
       end.to raise_error(Busybee::InvalidWorkerDefinition, /shutdown_on.*StandardError/)
     end
+
+    it "raises on Busybee::GRPC::Error and its subclasses, saying why" do
+      stub_const("GatewayFlake", Class.new(Busybee::GRPC::Error))
+
+      aggregate_failures do
+        [Busybee::GRPC::Error, GatewayFlake].each do |klass|
+          expect { Class.new(Busybee::Worker) { shutdown_on RuntimeError, klass } }.to raise_error(
+            Busybee::InvalidWorkerDefinition,
+            /`shutdown_on` doesn't accept #{klass}.*:gateway_error.*canceled.*NOT_FOUND/
+          )
+        end
+      end
+    end
   end
 end

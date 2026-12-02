@@ -160,17 +160,17 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
       end
     end
 
-    it "stops the worker when the engine's refusal is listed in the worker's shutdown_on" do
+    it "stops the worker when the engine's refusal matches the worker's shutdown_on" do
       client.on(:complete_job) { raise GRPC::Internal, "storage unavailable" }
-      outcome = run_three(worker_class(shutdown_on: [Busybee::GRPC::Error]))
+      outcome = run_three(worker_class(shutdown_on: [Busybee::Error]))
 
       expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(Busybee::GRPC::Error)])
     end
 
-    it "stops the worker when the engine's refusal is listed in Busybee.shutdown_on_errors" do
+    it "stops the worker when the engine's refusal matches Busybee.shutdown_on_errors" do
       client.on(:complete_job) { raise GRPC::Internal, "storage unavailable" }
 
-      with_shutdown_on_errors(Busybee::GRPC::Error) { expect(run_three(worker_class)[:reason]).to eq(:unhealthy) }
+      with_shutdown_on_errors(Busybee::Error) { expect(run_three(worker_class)[:reason]).to eq(:unhealthy) }
     end
   end
 
@@ -185,14 +185,14 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
       expect([outcome[:reason], first.status, first.error&.message]).to eq([:unhealthy, :ready, "perform broke"])
     end
 
-    it "stops the worker when the engine's refusal is listed in the worker's shutdown_on" do
+    it "stops the worker when the engine's refusal matches the worker's shutdown_on" do
       client.on(:fail_job) do |request|
         raise GRPC::Internal, "storage unavailable" if request.jobKey == 1
 
         Busybee::GRPC::FailJobResponse.new
       end
 
-      expect(run_three(worker_class(shutdown_on: [Busybee::GRPC::Error]) { raise "perform broke" })[:reason]).
+      expect(run_three(worker_class(shutdown_on: [Busybee::Error]) { raise "perform broke" })[:reason]).
         to eq(:unhealthy)
     end
   end
