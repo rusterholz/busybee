@@ -102,11 +102,15 @@ module Busybee
 
       # The trap runs on the main thread, on top of whatever it interrupted, a
       # write holding the logger's lock included; so the handling happens on a
-      # thread of its own, and the trap returns without waiting for it.
+      # thread of its own, and the trap returns without waiting for it. That
+      # thread takes interrupts as usual, not the interrupted write's deferral
+      # it would otherwise inherit, so the process's exit can still end it.
       def setup_signal_handlers!
         @signal_threads = []
         STOP_SIGNALS.each do |signal|
-          trap(signal) { @signal_threads << Thread.new { handle_signal(signal) } }
+          trap(signal) do
+            @signal_threads << Thread.new { Thread.handle_interrupt(Object => :immediate) { handle_signal(signal) } }
+          end
         end
       end
 

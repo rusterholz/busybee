@@ -526,6 +526,32 @@ RSpec.describe Busybee::CLI do
     end
   end
 
+  # A trap can land while the main thread is inside a log write, which holds off
+  # interrupts; the signal's thread must not inherit that, or a hook hung on it
+  # outlives the process's own exit.
+  describe "a signal's thread" do
+    let(:cli) { described_class.new(["TestCLIWorker"]) }
+    let(:release) { Concurrent::Event.new }
+    let(:traps) { {} }
+
+    after { release.set }
+
+    it "can be ended at exit, even when its trap interrupted a log write" do
+      held = release
+      runner = instance_double(Busybee::Runner::Polling)
+      allow(runner).to receive(:stop!) { held.wait(5) }
+      allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
+      cli.instance_variable_set(:@runner, runner)
+      cli.send(:setup_signal_handlers!)
+      Thread.handle_interrupt(Object => :never) { traps.fetch("TERM").call }
+      thread = cli.instance_variable_get(:@signal_threads).first
+      sleep 0.05
+      thread.kill
+
+      expect(thread.join(1)).to eq(thread)
+    end
+  end
+
   describe "#handle_signal" do
     let(:runner) { instance_double(Busybee::Runner::Polling, stopping?: false, stop!: nil, kill!: nil) }
     let(:cli) { described_class.new(["TestCLIWorker"]) }
