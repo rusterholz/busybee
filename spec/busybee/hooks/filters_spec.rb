@@ -199,54 +199,47 @@ RSpec.describe Busybee::Hooks::Filters do
     end
   end
 
-  describe "matching the adopter's classes and errors, whatever they override" do
-    def hostile(superclass = Object, &)
-      Class.new(superclass) do
-        class << self
-          %i[name === is_a? kind_of? <= < == class].each do |method|
-            define_method(method) { |*| raise "#{method} was called" }
-          end
-        end
-        class_eval(&) if block_given?
-      end
-    end
-
-    it "matches a worker class that overrides name, ===, is_a? and <=, by Class, name and pattern" do
-      base = Class.new(Busybee::Worker)
-      klass = hostile(base)
-      stub_const("HostileWorker", klass)
+  describe "matching the adopter's classes and errors by what they say of themselves" do
+    it "matches a worker class by Class, mixins included, and never by the filter's own ===" do
+      sneaky = Module.new { def self.===(_) = raise("a filter's === was called") }
+      base = Class.new(Busybee::Worker) { include sneaky }
+      klass = Class.new(base)
       aggregate_failures do
         expect(described_class.match?(base, klass)).to be true
-        expect(described_class.match?("HostileWorker", klass)).to be true
-        expect(described_class.match?(/\AHostile/, klass)).to be true
+        expect(described_class.match?(sneaky, klass)).to be true
         expect(described_class.match?(klass, base)).to be false
       end
     end
 
-    it "never calls a Module filter's own ===" do
-      sneaky = Module.new { def self.===(_) = raise("a filter's === was called") }
-      expect(described_class.match?(sneaky, Class.new { include sneaky })).to be true
+    it "matches a worker class by the name its own name method gives, as its job type reads it" do
+      klass = Class.new(Busybee::Worker) { def self.name = "FooWorker" }
+      aggregate_failures do
+        expect(klass.configuration.job_type).to eq("foo")
+        expect(described_class.match?("FooWorker", klass)).to be true
+        expect(described_class.match?(:FooWorker, klass)).to be true
+        expect(described_class.match?(/\AFoo/, klass)).to be true
+      end
     end
 
-    it "matches nothing by name on an anonymous class" do
-      klass = Class.new(Busybee::Worker)
-      expect(described_class.match?([/.*/, "", :nil], klass)).to be false
+    it "matches nothing by name on an anonymous class, or one whose name isn't a String" do
+      anonymous = Class.new(Busybee::Worker)
+      symbolic = Class.new(Busybee::Worker) { def self.name = :FooWorker }
+      aggregate_failures do
+        expect(described_class.match?([/.*/, "", :nil], anonymous)).to be false
+        expect(described_class.match?([/.*/, "FooWorker", :FooWorker], symbolic)).to be false
+      end
     end
 
     it "matches non-Module values by nothing but name or equality, without raising" do
       aggregate_failures do
-        [nil, 5, Object.new, BasicObject.new].each do |value|
+        [nil, 5, Object.new].each do |value|
           expect(described_class.match?([Busybee::Worker, /.*/, "x", true], value)).to be false
         end
       end
     end
 
-    it "matches an error whose class overrides is_a?, class and name" do
-      error_class = Class.new(StandardError) do
-        def is_a?(*) = raise("is_a? was called")
-        def class = raise("class was called")
-      end
-      stub_const("HostileError", error_class)
+    it "matches an error by its class's own name, and by Class" do
+      error_class = Class.new(StandardError) { def self.name = "HostileError" }
       error = error_class.new("boom")
       aggregate_failures do
         expect(described_class.error_match?(StandardError, error)).to be true

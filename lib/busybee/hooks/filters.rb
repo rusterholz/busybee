@@ -75,15 +75,6 @@ module Busybee
         boolean: [TrueClass, FalseClass].freeze
       }.freeze
 
-      # Matching is busybee's own code, and the classes and errors it reads are
-      # the adopter's: it calls none of their methods, only these, bound.
-      IS_A = Module.instance_method(:===)
-      MODULE_NAME = Module.instance_method(:name)
-      MODULE_LTE = Module.instance_method(:<=)
-      CLASS_OF = Kernel.instance_method(:class)
-      PATTERN_MATCH = Regexp.instance_method(:match?)
-      private_constant :IS_A, :MODULE_NAME, :MODULE_LTE, :CLASS_OF, :PATTERN_MATCH
-
       class << self
         # ====== Matching ======
 
@@ -143,18 +134,19 @@ module Busybee
         def value_match?(filter, value)
           case filter
           when Module then false
-          when Regexp then name?(value) && PATTERN_MATCH.bind_call(filter, value.to_s)
+          when Regexp then name?(value) && filter.match?(value.to_s)
           when String, Symbol then name?(value) && filter.to_s == value.to_s
           else filter == value
           end
         end
 
-        # A name filter sees the exact name, nil for an anonymous class.
+        # A name filter sees the class's own name, as its job type does; none
+        # for an anonymous class.
         def class_match?(filter, klass)
           case filter
-          when Module then MODULE_LTE.bind_call(klass, filter) == true
-          when Regexp then pattern_match?(filter, MODULE_NAME.bind_call(klass))
-          when String, Symbol then MODULE_NAME.bind_call(klass) == filter.to_s
+          when Module then klass <= filter || false
+          when Regexp then pattern_match?(filter, name_of(klass))
+          when String, Symbol then name_of(klass) == filter.to_s
           else false
           end
         end
@@ -172,10 +164,13 @@ module Busybee
           end
         end
 
-        def kind?(value, mod) = IS_A.bind_call(mod, value)
+        def kind?(value, mod) = value.is_a?(mod)
         def name?(value) = kind?(value, String) || kind?(value, Symbol)
-        def pattern_match?(pattern, name) = !name.nil? && PATTERN_MATCH.bind_call(pattern, name)
-        def error_class_name(error) = (MODULE_NAME.bind_call(CLASS_OF.bind_call(error)) if kind?(error, Kernel))
+        def pattern_match?(pattern, name) = !name.nil? && pattern.match?(name)
+
+        # A class's name, or nil where it has none a String can match.
+        def name_of(klass) = (name = klass.name).is_a?(String) ? name : nil
+        def error_class_name(error) = name_of(error.class)
 
         def validate_value!(type, key, filter, spec)
           refuse_procs!(type, key, filter)

@@ -43,21 +43,16 @@ RSpec.describe "matching hook filters" do # rubocop:disable RSpec/DescribeClass
       expect(seen).to eq([1, 2, 3])
     end
 
-    it "match the worker class as it is, not as its own name, is_a? and <= describe it" do
-      klass = stub_const("ShipWorker", worker_class)
-      klass.singleton_class.class_eval do
-        define_method(:name) { "BillingWorker" }
-        define_method(:is_a?) { |*| false }
-        define_method(:<=) { |*| false }
-      end
+    it "match the worker class by the name its own name method gives" do
+      klass = worker_class
+      klass.define_singleton_method(:name) { "BillingWorker" }
       seen = []
-      Busybee.before_perform(worker_class: /Billing/) { |job| seen << [:before_perform, job.key] }
-      Busybee.on_job_executed(worker_class: [klass, "ShipWorker"]) { |job| seen << [:on_job_executed, job.key] }
+      Busybee.before_perform(worker_class: /\ABilling/) { |job| seen << job.key }
+      Busybee.on_job_executed(worker_class: "ShipWorker") { |job| seen << -job.key }
 
       outcome = run_three(klass)
 
-      expect([outcome[:statuses], outcome[:reason], seen.map(&:first).tally]).
-        to eq([%i[complete complete complete], :signal, { on_job_executed: 3 }])
+      expect([outcome[:statuses], seen]).to eq([%i[complete complete complete], [1, 2, 3]])
     end
   end
 
