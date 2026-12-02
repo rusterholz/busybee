@@ -7,6 +7,7 @@ require "busybee/durations"
 require "busybee/grpc/error"
 require "busybee/hooks"
 require "busybee/logging"
+require "busybee/runner/teardown_clock"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -43,6 +44,7 @@ module Busybee
         @run_lock = Mutex.new # deciding the run; never held across hooks
         @announcing = Concurrent::AtomicBoolean.new(false)
         @stop_announced = Concurrent::Event.new
+        @teardown_clock = TeardownClock.new
       end
 
       # Accepting the run stamps its start in the same step, so whoever sees it

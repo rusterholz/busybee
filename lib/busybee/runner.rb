@@ -23,7 +23,8 @@ module Busybee
     include Stopping
     include Teardown
 
-    attr_reader :worker_class
+    # teardown_clock: the deadline the teardown and the busybee command share.
+    attr_reader :worker_class, :teardown_clock
 
     def initialize(worker_class = nil, runtime_config: nil, client: nil)
       @worker_class = worker_class
@@ -178,10 +179,11 @@ module Busybee
       raise
     end
 
-    # The wire call; a failure it can recover from, or a call hook's Shutdown in a
+    # The wire call, with no deadline of its own, so the teardown's clock stands
+    # still for it; a failure it can recover from, or a call hook's Shutdown in a
     # stop already under way, is the handback's error to report.
     def hand_back(job)
-      with_fresh_worker_status(job) { return_job_unworked(job) }
+      @teardown_clock.pause { with_fresh_worker_status(job) { return_job_unworked(job) } }
       Logging.info("Handed back #{job.type} job ##{job.key}, #{logged_worker_name} shutting down " \
                    "(#{@stop_reason.get})", job)
       nil

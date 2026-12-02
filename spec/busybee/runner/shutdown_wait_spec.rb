@@ -48,6 +48,14 @@ RSpec.describe "a worker waiting out its shutdown", :gateway do # rubocop:disabl
 
       expect([raised, took]).to match([nil, be < 1.4]) # beats the 1.5s hold
     end
+
+    # The same thread holds both waits: the announcement it is still running,
+    # and the join that waits for it to finish. One deadline covers the two.
+    it "waits out the announcement and the stream reader within one shutdown_wait_timeout" do
+      took = with_shutdown_wait_timeout(300) { elapsed { run_to_completion } }
+
+      expect(took).to be_between(0.25, 0.5)
+    end
   end
 
   # A YAML file spells the knob as a String, which reaches the worker's own

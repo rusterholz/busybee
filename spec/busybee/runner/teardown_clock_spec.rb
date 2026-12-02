@@ -1,0 +1,78 @@
+# frozen_string_literal: true
+
+require "concurrent"
+
+RSpec.describe Busybee::Runner::TeardownClock do
+  subject(:clock) { described_class.new }
+
+  it "has no deadline before it starts" do
+    expect([clock.started?, clock.remaining, clock.expired?, clock.elapsed_ms]).to eq([false, nil, false, nil])
+  end
+
+  it "counts down from its start, and starts once" do
+    clock.start!(0.2)
+    sleep 0.05
+
+    aggregate_failures do
+      expect(clock.start!(10)).to be(false)
+      expect(clock.remaining).to be_between(0.1, 0.16)
+      expect(clock.elapsed_ms).to be_between(45, 100)
+    end
+  end
+
+  it "expires, never going below zero" do
+    clock.start!(0.02)
+    sleep 0.04
+
+    expect([clock.remaining, clock.expired?]).to eq([0, true])
+  end
+
+  it "wakes a thread waiting for its start" do
+    waiter = Thread.new { clock.wait_until_started(2) }
+    clock.start!(1)
+
+    expect(waiter.value).to be(true)
+  end
+
+  describe "#pause" do
+    it "stands still while paused, then moves the deadline out by the pause" do
+      clock.start!(0.1)
+      during = clock.pause do
+        sleep 0.15
+        clock.remaining
+      end
+
+      aggregate_failures do
+        expect(during).to be > 0.09
+        expect(clock.remaining).to be_within(0.03).of(0.09)
+        expect(clock.elapsed_ms).to be >= 150
+      end
+    end
+
+    it "runs through the pause when asked to" do
+      clock.start!(0.1)
+      clock.pause do
+        sleep 0.15
+        expect(clock.remaining(through_pauses: true)).to eq(0)
+      end
+    end
+
+    it "counts overlapping pauses on two threads once" do
+      clock.start!(0.1)
+      inner = Concurrent::Event.new
+      other = Thread.new { clock.pause { inner.wait(1) } }
+      sleep 0.02
+      clock.pause { sleep 0.1 }
+      sleep 0.05
+      inner.set
+      other.join
+
+      expect(clock.remaining).to be_within(0.03).of(0.09)
+    end
+
+    it "does nothing before the start" do
+      expect(clock.pause { :done }).to eq(:done)
+      expect(clock.remaining).to be_nil
+    end
+  end
+end

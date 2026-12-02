@@ -105,7 +105,7 @@ module Busybee
       def drain_on_shutdown
         return unless buffer?
 
-        @pump_thread&.join(shutdown_wait_seconds)
+        @pump_thread&.join(teardown_seconds_left)
         handle_remaining_jobs_in_buffer
       end
 
