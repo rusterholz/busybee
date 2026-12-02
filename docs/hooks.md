@@ -295,7 +295,7 @@ sequenceDiagram
     end
 ```
 
-A job that never gets that far, because the worker had it in hand when a shutdown arrived, ends at `on_job_not_executed` instead. Exactly one of the two fires for every job the runner activated, except after a forced `kill!` or an error the process can't recover from, when busybee may skip hooks to get out fast (see [below](#watching-the-system-lifecycle)).
+A job that never gets that far, because the worker had it in hand when a shutdown arrived, ends at `on_job_not_executed` instead. Exactly one of the two fires for every job the runner activated, except after a forced `kill!` or an error the process can't recover from, when busybee may skip hooks to get out fast, or in a stop that outlives `shutdown_wait_timeout` (see [below](#watching-the-system-lifecycle)).
 
 | Hook | Fires | Receives |
 |------|-------|----------|

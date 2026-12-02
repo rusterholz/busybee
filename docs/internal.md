@@ -350,7 +350,7 @@ Runner                    # Base class: run!, stop!, stopping?, stop_reason, run
 
 | Primitive | Used For |
 |-----------|----------|
-| `Concurrent::AtomicBoolean` | `@announcing`: T1 once per run |
+| `Concurrent::AtomicBoolean` | `@announcing`: T1 at most once per run; `@announcement_owed`: a `stop_intake!` claim awaiting its T1 |
 | `Concurrent::AtomicFixnum` | Job counters (`@total_job_count`, `@failed_job_count`, `@backpressure_count`) and the streaming buffer gauge (`@buffered_job_count`, `@peak_buffer_size`) |
 | `Concurrent::AtomicReference` | `@run_state` (`nil`, then `:accepted` and later `:finished`, or `:refused`; the single-entry gate, see Run Lifecycle), `@stop_reason` (set once; the stop gate), `@teardown_error` and `@thread_error` (Multi), first-error-wins |
 | Ruby `Monitor` | `@stop_lock` (Streaming/Hybrid): a stop claim and its record as one step, and the only access to the exit and post-stop error slots, which are plain ivars (other runners record on one thread, needing no lock); also orders assigning the opened stream against `cease_intake`'s close |
