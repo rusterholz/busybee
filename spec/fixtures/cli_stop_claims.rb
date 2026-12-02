@@ -67,15 +67,16 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     {}
   end
 end)
-polling_sibling = scenario == "multi_claim_closes_polling_sibling_intake"
+polling_sibling = %w[multi_claim_closes_polling_sibling_intake multi_term_polling_sibling
+                     multi_term_polling_sibling_hung_t1].include?(scenario)
 Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
   job_type "other"
   worker_mode polling_sibling ? :polling : :streaming
   polling(request_timeout: 200) if polling_sibling
   define_method(:perform) do
     Busybee.logger.info("OTHER PERFORM START")
-    sleep({ "multi_shutdown_hang_self_busy_sibling" => 30, "multi_stop_requested_hang_slow_sibling" => 2,
-            "multi_claim_closes_polling_sibling_intake" => 0.5 }.fetch(scenario, 0))
+    sleep({ "multi_shutdown_hang_self_busy_sibling" => 30,
+            "multi_stop_requested_hang_slow_sibling" => 2 }.fetch(scenario) { polling_sibling ? 0.5 : 0 })
     {}
   end
 end)
@@ -90,7 +91,8 @@ case scenario
 when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
      "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang",
-     "stopping_hang_swallowed", "multi_stop_requested_hang_slow_sibling" then nil
+     "stopping_hang_swallowed", "multi_stop_requested_hang_slow_sibling", "multi_term_polling_sibling",
+     "multi_term_polling_sibling_hung_t1" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
@@ -118,6 +120,10 @@ when "multi_claim_closes_sibling_intake", "multi_claim_closes_polling_sibling_in
     feeds["other"] << FaultInjectionGateway.activated_job(type: "other", key: 98)
     sleep(polling_sibling ? 0.8 : 0.5)
   end
+when "multi_term_polling_sibling", "multi_term_polling_sibling_hung_t1" # the polling worker's T1 comes second
+  hung = scenario.end_with?("hung_t1") # and no cascade comes to deliver it
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { sleep(hung ? 30 : 0.7) }
+  Busybee.on_worker_stopping(worker_class: "StopClaimsWorker") { sleep 30 } if hung
 when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sleep 30 }
 when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
 when "multi_stop_requested_hang_slow_sibling"
@@ -141,6 +147,15 @@ when "filter_crash" # a bug in busybee's own matching, standing in for one
       super(hook, target)
     end
   end)
+end
+if polling_sibling # the order of the polling worker's own moments
+  Busybee.on_worker_stop_requested(worker_class: "OtherWorker") do
+    sleep 0.2 unless scenario.end_with?("hung_t1")
+    Busybee.logger.info("OTHER STOP REQUESTED DONE")
+  end
+  Busybee.on_job_not_executed(worker_class: "OtherWorker") do |job|
+    Busybee.logger.info("OTHER NOT EXECUTED ##{job.key}")
+  end
 end
 at_exit { Busybee.logger.info("AT_EXIT") }
 

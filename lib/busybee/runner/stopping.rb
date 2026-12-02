@@ -84,7 +84,7 @@ module Busybee
       # run's own thread, no perform is in progress, so the teardown's deadline
       # starts here.
       def announce_stop
-        return if stop_abandoned? || !@announcing.make_true
+        return unless announceable? && @announcing.make_true
 
         begin
           start_teardown_clock if Thread.current.equal?(@run_thread)
@@ -104,6 +104,7 @@ module Busybee
         @run_lock = Mutex.new # deciding the run; never held across hooks
         @announcing = Concurrent::AtomicBoolean.new(false)
         @announcement_owed = Concurrent::AtomicBoolean.new(false) # claimed by stop_intake!, announced by stop!
+        @announcement_dropped = Concurrent::AtomicBoolean.new(false) # past the deadline: never announced
         @stop_announced = Concurrent::Event.new
         @teardown_clock = TeardownClock.new
         @teardown_moment = Concurrent::AtomicReference.new(nil) # see stop_moment
@@ -147,12 +148,12 @@ module Busybee
 
       def announcement_owed? = @run_lock.synchronize { @announcement_owed.true? }
 
-      # An owed announcement, delivered by a later stop!, or dropped by a teardown
-      # done waiting for it.
+      # An owed announcement, delivered by a later stop!, or dropped by a handback
+      # or teardown done waiting for it, for good.
       def settle_owed_announcement(deliver:)
         return unless @announcement_owed.make_false
 
-        announce_stop if deliver
+        deliver ? announce_stop : @announcement_dropped.make_true
       end
 
       # A worker stopped before its run was accepted fires no moments: its one record.

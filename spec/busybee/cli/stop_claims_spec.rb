@@ -31,7 +31,9 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
   def self.multi_scenarios
     %i[multi_claim_closes_sibling_intake multi_claim_closes_polling_sibling_intake].to_h do |name|
       [name, [name.to_s, /Started OtherWorker/, []]]
-    end
+    end.merge(%i[multi_term_polling_sibling multi_term_polling_sibling_hung_t1].to_h do |name|
+      [name, [name.to_s, /OTHER PERFORM START/, [[0.1, "TERM"]]]]
+    end)
   end
 
   # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout. A
@@ -56,12 +58,20 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     }
   end
 
-  # One process per scenario, all at once on first use: booting each costs more
-  # than its scenario. A hang is killed 8 seconds after its trigger line, not the
-  # default 15; a trigger keeps a slow boot under load out of that budget.
+  # One process per scenario, up to 12 at once, all on first use: booting each
+  # costs more than its scenario, and a machine running several suites at once
+  # still gives each its timing. A hang is killed 8 seconds after its trigger
+  # line, not the default 15; a trigger keeps a slow boot out of that budget.
   def self.runs
-    @runs ||= scenarios.transform_values { |args| Thread.new { CliStopClaims.run(*args, timeout: 8) } }.
-              transform_values(&:value)
+    slots = Concurrent::Semaphore.new(12)
+    @runs ||= scenarios.transform_values do |args|
+      Thread.new do
+        slots.acquire
+        CliStopClaims.run(*args, timeout: 8)
+      ensure
+        slots.release
+      end
+    end.transform_values(&:value)
   end
 
   top = self # not self.class: each nested group would boot its own set
@@ -178,6 +188,24 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
   end
 
   describe "a multi-worker process" do
+    { multi_term_polling_sibling: [0, "a termination signal"],
+      multi_claim_closes_polling_sibling_intake: [1, "another worker's own stop"] }.each do |name, (status, cause)|
+      it "fires a polling worker's on_worker_stop_requested before handing back its batch, on #{cause}" do
+        run = run_of(name)
+        order = run.lines(/OTHER (STOP REQUESTED DONE|NOT EXECUTED #97)/)
+
+        expect([run.exit_status, order]).to eq([status, ["OTHER STOP REQUESTED DONE", "OTHER NOT EXECUTED #97"]]),
+                                            run.output
+      end
+    end
+
+    it "hands back a polling worker's batch at its deadline without the on_worker_stop_requested it skipped" do
+      run = run_of(:multi_term_polling_sibling_hung_t1)
+
+      expect([run.exit_status, run.lines(/OTHER (STOP REQUESTED DONE|NOT EXECUTED #97)/)]).
+        to eq([0, ["OTHER NOT EXECUTED #97"]]), run.output
+    end
+
     it "stops the other workers taking jobs once one worker's own stop begins, before its hooks run" do
       run = run_of(:multi_claim_closes_sibling_intake)
 

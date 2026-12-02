@@ -66,6 +66,20 @@ module Busybee
         settle_owed_announcement(deliver: false) unless exit_immediately?
       end
 
+      # Neither the command's exit nor a deadline has ruled out this stop's T1.
+      def announceable? = !stop_abandoned? && !@announcement_dropped.true?
+
+      # A handback comes after this stop's reason and its T1, as T2 does: T1
+      # delivered elsewhere, or dropped at the deadline, which then starts here.
+      def await_stop_before_handback
+        await_stop_claim
+        return if @stop_announced.set? || !(@announcing.true? || announcement_owed?)
+
+        start_teardown_clock
+        await_announcement
+        @teardown_moment.set(nil) # back in the loop, not yet tearing down
+      end
+
       # T0, outside run!'s ensure: an escalation from it aborts the start, so the
       # closing moments run here before it propagates. A Shutdown meeting a stop
       # under way is post-stop, the start aborted all the same: false.

@@ -171,7 +171,7 @@ module Busybee
     def handle_shutdown_job(job)
       return if job_hooks_skipped?
 
-      await_stop_claim
+      await_stop_before_handback
       error = hand_back(job)
       with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
     rescue Busybee::Worker::Shutdown => e
