@@ -1,0 +1,150 @@
+# frozen_string_literal: true
+
+# operating.md § Exit Status and § Shutting Down, run as real processes
+# (CliStopClaims): the exit status, the log, and how long a stop takes, per way
+# of stopping.
+RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/DescribeClass
+  # name => [fixture scenario, line to wait for, [[seconds to wait, signal], ...]]
+  def self.scenarios
+    started = /Started StopClaimsWorker/
+    activated = /Activated stop_claims job #3/
+    {
+      sigterm: ["idle", started, [[0, "TERM"]]],
+      sigint: ["idle", started, [[0, "INT"]]],
+      sigquit: ["idle", started, [[0, "QUIT"]]],
+      sighup: ["sighup_busy", activated, [[0.1, "HUP"]]],
+      slow_perform: ["slow_perform", activated, [[0.1, "TERM"]]],
+      error_after_term: ["error_after_term", activated, [[0.1, "TERM"]]],
+      unhealthy: ["unhealthy", nil, []],
+      crash: ["crash", nil, []],
+      gateway_error: ["gateway_error", nil, []],
+      no_such_worker: ["no_such_worker", nil, []],
+      second_signal: ["second_signal", started, [[0, "TERM"], [0.5, "TERM"]]],
+      second_signal_kill: ["second_signal_kill", activated, [[0.1, "TERM"], [0.2, "TERM"]]],
+      polling_long_poll: ["polling_long_poll", started, [[0.5, "TERM"]]],
+      hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
+      slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
+    }
+  end
+
+  # One process per scenario, all at once on first use: booting each costs more than its scenario.
+  def self.runs
+    @runs ||= scenarios.transform_values { |args| Thread.new { CliStopClaims.run(*args) } }.transform_values(&:value)
+  end
+
+  top = self # not self.class: each nested group would boot its own set
+  define_method(:run_of) { |name| top.runs.fetch(name) }
+  define_method(:scenario_names) { top.scenarios.keys }
+
+  describe "exit status 0" do
+    %i[sigterm sigint sigquit].each do |name|
+      it "follows a graceful stop on #{name.to_s.delete_prefix('sig').upcase}" do
+        run = run_of(name)
+
+        expect([run.exit_status, run.stopped_reasons]).to eq([0, [name.to_s]]), run.output
+      end
+    end
+  end
+
+  describe "exit status 1" do
+    { unhealthy: "replica lag (Busybee::Worker::Shutdown)", crash: "poison (NotImplementedError)",
+      gateway_error: "(Busybee::GRPC::Error)" }.each do |name, error|
+      it "follows a worker stopped as #{name}, with the error and its backtrace on stderr" do
+        run = run_of(name)
+
+        aggregate_failures do
+          expect([run.exit_status, run.stopped_reasons]).to eq([1, [name.to_s]]), run.output
+          expect(run.output).to match(/^\S+:\d+:in .*#{Regexp.escape(error)}$/)
+        end
+      end
+    end
+
+    it "follows an error other than a StandardError from perform during a graceful stop, keeping the signal's reason" do
+      run = run_of(:error_after_term)
+
+      aggregate_failures do
+        expect([run.exit_status, run.stopped_reasons]).to eq([1, ["sigterm"]]), run.output
+        expect(run.output).to include("not here (NotImplementedError)")
+      end
+    end
+
+    it "follows a second termination signal" do
+      expect(run_of(:second_signal).exit_status).to eq(1), run_of(:second_signal).output
+    end
+
+    it "follows a worker class that can't be found" do
+      expect(run_of(:no_such_worker).exit_status).to eq(1), run_of(:no_such_worker).output
+    end
+  end
+
+  describe "the stop reason" do
+    it "is the same in the Stopping and Stopped lines as in on_worker_shutdown" do
+      reasons = scenario_names.to_h do |name|
+        run = run_of(name)
+        [name, [run.stopping_reasons, run.stopped_reasons].uniq]
+      end
+      expected = scenario_names.to_h do |name|
+        hook = run_of(name).hook_reasons
+        [name, hook.empty? ? reasons[name] : [hook]]
+      end
+
+      expect(reasons).to eq(expected)
+    end
+  end
+
+  describe "a graceful stop" do
+    it "finishes the perform in progress, hands back the jobs not started, and exits 0" do
+      run = run_of(:slow_perform)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(0), run.output
+        expect(run.busybee_lines.grep(/Completed|Handed back/)).
+          to eq(["[busybee] Completed stop_claims job #1",
+                 "[busybee] Handed back stop_claims job #2, StopClaimsWorker shutting down (sigterm)",
+                 "[busybee] Handed back stop_claims job #3, StopClaimsWorker shutting down (sigterm)"])
+      end
+    end
+
+    it "waits out a polling worker's open request for jobs" do
+      run = run_of(:polling_long_poll)
+
+      expect([run.exit_status, run.seconds]).to match([0, be > 2]), run.output
+    end
+
+    it "doesn't wait on a hybrid worker's open request" do
+      run = run_of(:hybrid_long_poll)
+
+      expect([run.exit_status, run.seconds]).to match([0, be < 2]), run.output
+    end
+
+    it "is lengthened by each handback the gateway is slow to answer" do
+      run = run_of(:slow_handback)
+
+      expect([run.exit_status, run.busybee_lines.grep(/Handed back/).size, run.seconds]).to match([0, 2, be > 2.5]),
+                                                                                            run.output
+    end
+  end
+
+  describe "a signal busybee doesn't handle" do
+    it "ends the process by that signal, handing nothing back" do
+      run = run_of(:sighup)
+
+      aggregate_failures do
+        expect(run.status&.termsig).to eq(Signal.list.fetch("HUP")), run.output
+        expect(run.busybee_lines.grep(/Handed back/)).to eq([])
+      end
+    end
+  end
+
+  describe "a forced stop" do
+    it "exits 1 without handing anything back, logging the buffered jobs it discards" do
+      run = run_of(:second_signal_kill)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(1), run.output
+        expect(run.busybee_lines.grep(/Handed back|Discarding/)).
+          to eq(["[busybee] Discarding 2 buffered job(s) on kill! of StopClaimsWorker"])
+      end
+    end
+  end
+end

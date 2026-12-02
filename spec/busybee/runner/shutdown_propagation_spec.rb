@@ -83,6 +83,17 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
 
       expect([outcome[:raised]&.message, performed]).to eq(["perform's", [1]])
     end
+
+    it "reads only this job's Shutdown as unwinding, not one an enclosing rescue is handling" do
+      Busybee.after_perform { raise IOError, "db gone" }
+      outcome = begin
+        raise Busybee::Worker::Shutdown, "handled by the caller"
+      rescue Busybee::Worker::Shutdown
+        run_three(worker_class(shutdown_on: [IOError]))
+      end
+
+      expect([outcome[:raised]&.cause.class, outcome[:jobs].map(&:status)]).to eq([IOError, %i[complete ready ready]])
+    end
   end
 
   describe "where an ordinary error would fail the job" do

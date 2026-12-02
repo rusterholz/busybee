@@ -114,9 +114,20 @@ module Busybee
 
       # after_perform propagates like the rest of the triple. An ensure on
       # perform-plus-auto-resolution: it fires here rather than around perform
-      # proper so the outcome is already on the carrier when it does. Automatic
-      # completion sits outside perform's rescue, so its failure never fails the job.
+      # proper so the outcome is already on the carrier when it does. What is
+      # unwinding is captured, never read from $!, which an enclosing rescue fills.
       def run_perform_envelope(job)
+        unwinding = nil
+        perform_and_resolve(job)
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        unwinding = e
+        raise
+      ensure
+        fire_after_perform(job, unwinding: unwinding) if job.timestamps.perform_started_at
+      end
+
+      # Automatic completion sits outside perform's rescue, so its failure never fails the job.
+      def perform_and_resolve(job)
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
@@ -127,8 +138,6 @@ module Busybee
       else
         complete_automatically(job, result, configuration)
         result
-      ensure
-        fire_after_perform(job, unwinding: $!) if job.timestamps.perform_started_at
       end
 
       # Behind an unwinding Shutdown, after_perform's own error or Shutdown is

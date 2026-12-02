@@ -92,7 +92,7 @@ A worker that can't reach the gateway when it starts stops with reason `gateway_
 |--------|------|
 | `0` | A graceful stop on `INT`, `TERM` or `QUIT`, or a worker whose job stream the engine closed cleanly (reason `gateway_closed`) |
 | `1` | A worker stopped on an error: the gateway failed (`gateway_error`), the worker declared itself unhealthy (`unhealthy`), or anything else (`crash`). The error and its backtrace are on stderr |
-| `1` | A graceful stop was under way when `perform` raised an error outside `StandardError` and `Shutdown`, such as a `NotImplementedError`. The reason stays the signal's, and the error and its backtrace are on stderr |
+| `1` | A graceful stop was under way when `perform` raised an error other than a `StandardError` or a `Shutdown`, such as a `NotImplementedError`. The reason stays the signal's, and the error and its backtrace are on stderr |
 | `1` | A second termination signal forced the exit (see [A Forced Stop](#a-forced-stop)) |
 | `1` | A line beginning `Exiting process immediately` was logged: an error the process can't recover from, such as `NoMemoryError`, struck a thread that couldn't raise it |
 | `1` | The command couldn't start: your app failed to boot, a worker class couldn't be found, or the flags or YAML were invalid |
@@ -226,7 +226,7 @@ I, [2026-10-23T09:11:18.445412 #92579]  INFO -- : [busybee] Stopped OkWorker bef
 
 **A job handed back during a graceful stop keeps its retries**: it was never attempted. The job whose error matched [`shutdown_on`](workers.md#shutdown-handling) is the exception: it is reported as failed first, and spends a retry.
 
-**A poison pill crash-loops without an incident.** An error outside `StandardError` and `Shutdown` raised by `perform`, such as a `NotImplementedError`, a `LoadError` or a `SystemStackError`, is never reported as the job's failure. The worker stops with reason `crash`, the process exits with status 1, and the job comes back once its `job_timeout` lapses, retries untouched:
+**A poison pill crash-loops without an incident.** An error other than a `StandardError` or a `Shutdown` raised by `perform`, such as a `NotImplementedError`, a `LoadError` or a `SystemStackError`, is never reported as the job's failure. The worker stops with reason `crash`, the process exits with status 1, and the job comes back once its `job_timeout` lapses, retries untouched:
 
 ```
 I, [2026-10-23T09:15:55.064363 #93346]  INFO -- : [busybee] Started InvoiceWorker (hybrid, job type job-type-a)
