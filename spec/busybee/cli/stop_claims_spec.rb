@@ -199,11 +199,13 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       end
     end
 
-    it "hands back a polling worker's batch at its deadline without the on_worker_stop_requested it skipped" do
+    it "lets a worker whose turn is stuck behind another's hung on_worker_stop_requested fire its own, then the rest" do
       run = run_of(:multi_term_polling_sibling_hung_t1)
+      moments = /OTHER (STOP REQUESTED DONE|NOT EXECUTED #97|STOPPING)|STATUS OtherWorker reason=sigterm/
 
-      expect([run.exit_status, run.lines(/OTHER (STOP REQUESTED DONE|NOT EXECUTED #97)/)]).
-        to eq([0, ["OTHER NOT EXECUTED #97"]]), run.output
+      expect([run.exit_status, run.lines(moments)]).
+        to eq([0, ["OTHER STOP REQUESTED DONE", "OTHER NOT EXECUTED #97", "OTHER STOPPING",
+                   "STATUS OtherWorker reason=sigterm"]]), run.output
     end
 
     it "stops the other workers taking jobs once one worker's own stop begins, before its hooks run" do

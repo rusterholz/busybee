@@ -45,35 +45,29 @@ module Busybee
       # Start the teardown's one deadline, once a sibling's cascade has given a
       # reason to a run it closed. Claim for the exit exception, or for the
       # fire a loop left on, before intake closes, or the stream reader's
-      # clean-close claim could take the reason; announce unless something already
-      # has, or a stop_intake! left it to its stopper; let that finish, so T1
-      # precedes T2.
+      # clean-close claim could take the reason; announce, unless another thread
+      # already is; let that finish, so T1 precedes T2.
       def begin_teardown(exception)
         await_stop_claim unless exception
         start_teardown_clock
         exit_immediately!(reason: reason_for(exception)) if exception && pulls_fire_alarm?(exception) # calls would fail
         claim_reason(exception ? reason_for(exception) : ending_reason)
-        announce_stop unless announcement_owed?
+        announce_stop_here
         cease_intake # idempotent backstop for an announcement still under way elsewhere
         await_announcement unless exit_immediately?
       end
 
-      # An announcement still owed at the deadline is dropped, unless the fire
-      # alarm went up meanwhile: a kill! then delivers it.
+      # T1 running on another thread, waited for until the deadline.
       def await_announcement
         @teardown_moment.set("on_worker_stop_requested")
         @stop_announced.wait(teardown_seconds_left)
-        settle_owed_announcement(deliver: false) unless exit_immediately?
       end
 
-      # Neither the command's exit nor a deadline has ruled out this stop's T1.
-      def announceable? = !stop_abandoned? && !@announcement_dropped.true?
-
-      # A handback comes after this stop's reason and its T1, as T2 does: T1
-      # delivered elsewhere, or dropped at the deadline, which then starts here.
+      # A handback comes after this stop's reason and its T1, as T2 does.
       def await_stop_before_handback
         await_stop_claim
-        return if @stop_announced.set? || !(@announcing.true? || announcement_owed?)
+        announce_stop_here
+        return if @stop_announced.set?
 
         start_teardown_clock
         await_announcement

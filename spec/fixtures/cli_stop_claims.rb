@@ -156,6 +156,7 @@ if polling_sibling # the order of the polling worker's own moments
   Busybee.on_job_not_executed(worker_class: "OtherWorker") do |job|
     Busybee.logger.info("OTHER NOT EXECUTED ##{job.key}")
   end
+  Busybee.on_worker_stopping(worker_class: "OtherWorker") { Busybee.logger.info("OTHER STOPPING") }
 end
 at_exit { Busybee.logger.info("AT_EXIT") }
 

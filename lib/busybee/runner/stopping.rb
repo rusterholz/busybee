@@ -22,7 +22,8 @@ module Busybee
       # A stop! in two halves, for Multi to close every child's intake before any
       # child's on_worker_stop_requested runs. The first claims the stop and
       # closes intake, firing nothing; the second announces what the first
-      # claimed, or is a plain stop!. A kill! announces it too.
+      # claimed, or is a plain stop!. A kill!, or the worker itself once it needs
+      # it, may announce it first.
       def stop_intake!(reason:)
         raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
 
@@ -36,7 +37,7 @@ module Busybee
 
       def finish_stop!(reason:)
         stop!(reason: reason)
-        settle_owed_announcement(deliver: true)
+        deliver_owed_announcement
       end
 
       # Multi's, on the thread claiming a sibling's stop: no new jobs, and no
@@ -84,7 +85,7 @@ module Busybee
       # run's own thread, no perform is in progress, so the teardown's deadline
       # starts here.
       def announce_stop
-        return unless announceable? && @announcing.make_true
+        return if stop_abandoned? || !@announcing.make_true
 
         begin
           start_teardown_clock if Thread.current.equal?(@run_thread)
@@ -104,7 +105,6 @@ module Busybee
         @run_lock = Mutex.new # deciding the run; never held across hooks
         @announcing = Concurrent::AtomicBoolean.new(false)
         @announcement_owed = Concurrent::AtomicBoolean.new(false) # claimed by stop_intake!, announced by stop!
-        @announcement_dropped = Concurrent::AtomicBoolean.new(false) # past the deadline: never announced
         @stop_announced = Concurrent::Event.new
         @teardown_clock = TeardownClock.new
         @teardown_moment = Concurrent::AtomicReference.new(nil) # see stop_moment
@@ -132,8 +132,8 @@ module Busybee
 
       def cancel_teardown = @teardown_clock.cancel!
 
-      # Claims the stop as stop! does, under the run lock so a teardown reading
-      # announcement_owed? sees the claim and the debt together: refuses a run not
+      # Claims the stop as stop! does, under the run lock, deciding the run and the
+      # debt together: refuses a run not
       # yet accepted, or leaves the accepted one owed its announcement. Returns
       # :refused, :owed, or nil when the claim was lost.
       def claim_stop_unannounced(reason)
@@ -146,14 +146,14 @@ module Busybee
         end
       end
 
-      def announcement_owed? = @run_lock.synchronize { @announcement_owed.true? }
+      # An owed announcement, delivered once, by whichever gets here first: the
+      # stopping thread's finish_stop!, a kill!, or the worker itself.
+      def deliver_owed_announcement = (announce_stop if @announcement_owed.make_false)
 
-      # An owed announcement, delivered by a later stop!, or dropped by a handback
-      # or teardown done waiting for it, for good.
-      def settle_owed_announcement(deliver:)
-        return unless @announcement_owed.make_false
-
-        deliver ? announce_stop : @announcement_dropped.make_true
+      # The worker's own: fired on this thread, unless another already claimed it.
+      def announce_stop_here
+        deliver_owed_announcement
+        announce_stop
       end
 
       # A worker stopped before its run was accepted fires no moments: its one record.
