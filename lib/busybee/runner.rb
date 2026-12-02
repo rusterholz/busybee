@@ -42,14 +42,18 @@ module Busybee
     # T2/T3 in the teardown, each with a fresh Worker::Status; T1 fires from
     # announce_stop. One-shot: start!'s compare-and-set reports whether this call
     # won, so any later run!, during the run or after it, is a no-op and fires nothing.
+    # The exit error is captured, never read off $!, which a caller's rescue fills.
     def run!
       return if stopping?
       return unless start!
 
       begin
         run_loop
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        exit_error = e
+        raise
       ensure
-        teardown($!)
+        teardown(exit_error)
       end
     end
 
@@ -231,8 +235,11 @@ module Busybee
         Hooks.run_chain(:around_job_execution, job, safe: true) do
           @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
         end
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        error = e
+        raise
       ensure
-        exit_immediately!(reason: reason_for($!)) if $! && pulls_fire_alarm?($!) # the first point its error passes
+        exit_immediately!(reason: reason_for(error)) if error && pulls_fire_alarm?(error) # the first point it passes
         job.timestamps.stamp!(:executed_at)
         @total_job_count.increment
         @failed_job_count.increment if job.failed?
