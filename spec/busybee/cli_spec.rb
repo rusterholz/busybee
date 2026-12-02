@@ -573,30 +573,47 @@ RSpec.describe Busybee::CLI do
     # A real multi-worker runner whose on_worker_stop_requested hangs: the first
     # signal's stop is stuck inside it for the first worker when the second signal
     # arrives, and the kill's own stop reaches the second worker's.
-    context "when the second signal arrives while the first's stop is still under way" do
+    context "when the second signal arrives while the first's stop is still under way", :gateway do
       let(:release) { Concurrent::Event.new }
       let(:announcing) { Concurrent::Event.new }
+      let(:started) { Concurrent::CountDownLatch.new(2) }
       let(:runner) do
         workers = %w[FirstSignalledWorker SecondSignalledWorker].map do |name|
-          stub_const(name, Class.new(Busybee::Worker) { job_type name })
+          stub_const(name, Class.new(Busybee::Worker) do
+            job_type name
+            worker_mode :polling
+          end)
         end
-        Busybee::Runner::Multi.new(workers, client: instance_double(Busybee::Client))
+        Busybee::Runner::Multi.new(workers, client: gateway.client)
       end
+
+      let(:run_thread) { Thread.new { runner.run! rescue nil } } # rubocop:disable Style/RescueModifier
 
       around { |example| isolate_busybee_hooks { example.run } }
 
       before do
+        gateway.on(:activate_jobs) do
+          sleep 0.02
+          [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
+        end
         busy = announcing
         held = release
+        latch = started
+        Busybee.on_worker_started { |_status| latch.count_down }
         Busybee.on_worker_stop_requested do |_status|
           busy.set
           held.wait(3)
         end
-        Busybee.instance_variable_set(:@shutdown_wait_timeout, 200) # restored by the file's around
+        stub_const("Busybee::CLI::FORCED_EXIT_WAIT_SECONDS", 0.2)
         allow(cli).to receive(:exit!)
+        run_thread
+        started.wait(5)
       end
 
-      after { release.set }
+      after do
+        release.set
+        run_thread.join(5)
+      end
 
       def elapsed
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -604,9 +621,9 @@ RSpec.describe Busybee::CLI do
         Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       end
 
-      it "forces the shutdown within shutdown_wait_timeout, however long the hooks hang" do
+      it "forces the shutdown within its fixed wait, however long the hooks hang" do
         first = Thread.new { cli.send(:handle_signal, "TERM") }
-        announcing.wait(2)
+        expect(announcing.wait(2)).to be(true)
         took = elapsed { cli.send(:handle_signal, "TERM") }
         release.set
         first.join(3)
@@ -655,7 +672,8 @@ RSpec.describe Busybee::CLI do
         trapped_signals = []
         allow(cli).to receive(:trap) { |sig, &_block| trapped_signals << sig }
 
-        runner = instance_double(Busybee::Runner::Polling, run!: nil)
+        runner = instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil,
+                                                           teardown_clock: Busybee::Runner::TeardownClock.new)
         allow(Busybee::Runner).to receive(:for).and_return(runner)
 
         cli.run
@@ -664,7 +682,10 @@ RSpec.describe Busybee::CLI do
     end
 
     context "with runner wiring" do
-      let(:runner) { instance_double(Busybee::Runner::Polling, run!: nil) }
+      let(:runner) do
+        instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil,
+                                                  teardown_clock: Busybee::Runner::TeardownClock.new)
+      end
       let(:cli) { described_class.new(["TestCLIWorker"]) }
 
       before do

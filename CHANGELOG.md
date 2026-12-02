@@ -34,14 +34,18 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **Shutdowns Your Instrumentation Can Count On** – Job and worker brackets close on every graceful shutdown, so gauges stay true across a deploy:
   - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job
-  - Every worker that starts fires each of the four worker moments exactly once
+  - Every worker that starts fires each of the four worker moments exactly once, unless its stop outlives `shutdown_wait_timeout`, which may skip `on_worker_stop_requested` and the moments after it
   - An escalation from `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown` is recorded on `on_worker_shutdown`'s `status.error` while the shutdown finishes
   - An error arriving once a graceful stop is under way lets that stop finish; one other than a `StandardError` or a `Shutdown` makes the `busybee` command exit with status 1
-  - A forced stop or an error other than a `StandardError` or a `Shutdown` may skip hooks to get out fast
+  - A forced stop, a stop that outlives `shutdown_wait_timeout`, or an error other than a `StandardError` or a `Shutdown` may skip hooks to get out fast
 
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
-- **Tunable Shutdown Waits** – `Busybee.shutdown_wait_timeout` (default 5 seconds) bounds how long a stopping worker waits on its other threads; also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
+- **Stops With a Deadline** – A hook that never returns can't hold a deploy hostage: once `perform` finishes, a worker's stop gets `Busybee.shutdown_wait_timeout` (default 20 seconds), teardown hooks included:
+  - Past it, the `busybee` command logs which worker it gave up on and where, then exits with the status the stop's reason gives, running `at_exit` handlers
+  - Handing jobs back doesn't count toward it
+  - A multi-worker process stops taking jobs on every worker at once
+  - Also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
 
 - **Dropped Connections Can't Stall a Stream** – HTTP/2 keepalive pings surface a silently dropped streaming connection as a recoverable gateway error:
   - On by default; tune with `Busybee.grpc_keepalive_interval` (45 seconds) and `Busybee.grpc_keepalive_timeout` (20 seconds), or set both to `false`

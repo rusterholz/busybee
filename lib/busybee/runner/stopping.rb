@@ -27,7 +27,9 @@ module Busybee
         raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
 
         case claim_stop_unannounced(reason)
-        when :refused then log_stop_before_start
+        when :refused
+          cancel_teardown
+          log_stop_before_start
         when :owed then cease_intake
         end
       end
@@ -64,6 +66,7 @@ module Busybee
         @announcement_owed = Concurrent::AtomicBoolean.new(false) # claimed by stop_intake!, announced by stop!
         @stop_announced = Concurrent::Event.new
         @teardown_clock = TeardownClock.new
+        @teardown_moment = Concurrent::AtomicReference.new(nil) # see stop_moment
       end
 
       # Accepting the run stamps its start in the same step, so whoever sees it
@@ -78,7 +81,11 @@ module Busybee
         end
       end
 
-      def refuse_run = @run_lock.synchronize { @run_state.compare_and_set(nil, :refused) }
+      def refuse_run
+        @run_lock.synchronize { @run_state.compare_and_set(nil, :refused) }.tap { |won| cancel_teardown if won }
+      end
+
+      def cancel_teardown = @teardown_clock.cancel!
 
       # Claims the stop as stop! does, under the run lock so a teardown reading
       # announcement_owed? sees the claim and the debt together: refuses a run not

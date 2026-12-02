@@ -12,12 +12,24 @@ module Busybee
     # jobs go unreturned and monitoring goes blind. The run finishes whatever happens,
     # so running? reads false once it is over.
     module Teardown
+      # Where a stop still is, for the busybee command to name as it abandons it:
+      # a hook moment, or the handback; nil once nothing of it is running.
+      def stop_moment
+        return "on_worker_stop_requested" if @announcing.true? && !@stop_announced.set?
+
+        @teardown_moment.get
+      end
+
+      # What the run ended on, once its teardown has begun; nil for a clean end.
+      def exit_error = @exit_error
+
       private
 
       # run!'s ensure body, and T0's escalation's; exception is what the run exits
       # on, nil when clean. T3 reports, where no exit exception explains the
       # shutdown, a post-stop error and then a contained one.
       def teardown(exception)
+        @exit_error = exception
         begin_teardown(exception)
         error = Busybee::Worker::Shutdown.unwrap(exception)
         fire_worker_lifecycle(:stopping_at, :on_worker_stopping, error)
@@ -26,6 +38,7 @@ module Busybee
         fire_worker_lifecycle(:shutdown_at, :on_worker_shutdown, error)
         Logging.info("Stopped #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
       ensure
+        @teardown_moment.set(nil)
         @run_state.set(:finished)
       end
 
@@ -46,6 +59,7 @@ module Busybee
       # An announcement still owed at the deadline is dropped, unless the fire
       # alarm went up meanwhile: a kill! then delivers it.
       def await_announcement
+        @teardown_moment.set("on_worker_stop_requested")
         @stop_announced.wait(teardown_seconds_left)
         settle_owed_announcement(deliver: false) unless exit_immediately?
       end
@@ -71,6 +85,7 @@ module Busybee
       # fresh Status. error is the classified in-flight exception, shared by both.
       def fire_worker_lifecycle(stamp, type, error)
         @worker_timestamps.stamp!(stamp)
+        @teardown_moment.set(type.to_s)
         contain_teardown_hooks(type) { Hooks.run(type, worker_status(error: error), safe: true) }
       end
 
@@ -81,6 +96,7 @@ module Busybee
       def drain_within_teardown
         return if exit_immediately?
 
+        @teardown_moment.set("handing back jobs")
         drain_on_shutdown
       rescue *RECOVERABLE_ERRORS => e
         @teardown_error.compare_and_set(nil, e)

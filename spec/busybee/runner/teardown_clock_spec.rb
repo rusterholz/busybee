@@ -34,6 +34,24 @@ RSpec.describe Busybee::Runner::TeardownClock do
     expect(waiter.value).to be(true)
   end
 
+  it "tells a watcher once it starts, or at once if it has" do
+    early = Concurrent::Event.new
+    clock.notify(early)
+    clock.start!(1)
+    late = Concurrent::Event.new
+    clock.notify(late)
+
+    expect([early.set?, late.set?, clock.decided?]).to eq([true, true, true])
+  end
+
+  it "tells a watcher when canceled, and never starts after" do
+    watcher = Concurrent::Event.new
+    clock.notify(watcher)
+    clock.cancel!
+
+    expect([watcher.set?, clock.decided?, clock.start!(1), clock.remaining]).to eq([true, true, false, nil])
+  end
+
   describe "#pause" do
     it "stands still while paused, then moves the deadline out by the pause" do
       clock.start!(0.1)

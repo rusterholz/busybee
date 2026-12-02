@@ -405,6 +405,8 @@ A handed-back job is **not** a failed one. Nothing was attempted, so `job.status
 - **`kill!`**, the forced stop behind a second termination signal, hands nothing back. It discards whatever is still buffered, and logs how many jobs it dropped.
 - **Any error other than a `StandardError` or a `Shutdown`**, such as a `NoMemoryError` or a `NotImplementedError`, tells every worker in the process to exit immediately rather than make more calls in that state, so no worker hands anything back. That holds even when the error arrives after a graceful stop has begun. One that strikes a handback itself, in the call to the engine or in `on_job_not_executed`, then propagates, crashing the process.
 
+A stop the `busybee` command ends because it outlived [`shutdown_wait_timeout`](operating.md#what-a-stop-waits-for) skips whatever it hadn't reached yet, hooks included.
+
 Whenever a job is buffered (the default on streaming and hybrid workers), the two fire on **different threads**. `on_job_activated` runs on the pump thread pulling jobs off the stream; every later hook runs on the thread that picks that job back out of the buffer. Anything thread-affine (a thread-local, an open span you meant to close, a connection checked out of a pool) will not survive the crossing. Hang it on [`job.context`](#reading-the-job) instead, which travels with the job. (Polling workers, and streaming workers configured `buffer: false`, activate and execute on one thread; `job.buffered?` tells you which case you're in.)
 
 **The same caution applies to fibers, and more quietly.** busybee tracks which job and worker a client call belongs to in fiber-local storage, which is what makes `call.job` work without you passing anything. Under a fiber scheduler, such as `async` or `falcon`, work that hops between fibers leaves that behind, and nothing raises: calls simply stop being correlated to the job that made them. If you run workers that way, treat `job.context` as the carrier and don't rely on ambient correlation.
@@ -468,7 +470,7 @@ A worker process run has four observable moments, in order:
 | Hook | Fires when |
 |------|-----------|
 | `on_worker_started` | the run began; the worker is about to start fetching jobs |
-| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash; fires once per run, on the thread that began the stop; `on_worker_stopping` waits for it, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout). A stop that lands as the worker is starting may be announced before `on_worker_started` fires |
+| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash; fires once per run, on the thread that began the stop; `on_worker_stopping` waits for it, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout). A stop that lands as the worker is starting may be announced before `on_worker_started` fires. In a multi-worker process, a worker still waiting for its turn when that has passed skips it (see [Keep Hook Bodies Fast](#keep-hook-bodies-fast)) |
 | `on_worker_stopping` | the worker began its shutdown drain: intake is closed and the job in flight has finished; jobs still buffered go back next |
 | `on_worker_shutdown` | the run is over; the closing snapshot carries the final counters, `reason`, and `error` |
 
@@ -502,7 +504,7 @@ sequenceDiagram
     R->>H: on_worker_shutdown
 ```
 
-After a forced `kill!` or an error the process can't recover from, busybee may skip any of them, or let them overlap, to get out fast.
+After a forced `kill!` or an error the process can't recover from, busybee may skip any of them, or let them overlap, to get out fast. A stop that outlives `shutdown_wait_timeout` may skip the ones it hadn't reached (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
 
 Lifecycle hooks, these and the job hooks alike, are no substitute for logging and operational monitoring, and they aren't guaranteed to fire in every terminal situation.
 
@@ -750,8 +752,8 @@ Every hook runs synchronously, in the middle of something. A body that takes *t*
 - **Perform hooks** spend *t* inside the job's lock. Enough of it and the job outlives its `job_timeout`, the engine decides the worker is gone, and the same job gets handed to somebody else while your worker is still busy with it. This is the one that costs correctness rather than throughput.
 - **Call hooks** pay *t* on every one of busybee's client calls, including the long-poll that fetches work, and `around_call` pays it **per attempt**, so a retried call pays twice.
 - **Job hooks** pay *t* per job. `on_job_activated` is worse than it looks on a buffered worker: it fires on the pump thread, so a slow one throttles everything coming off the stream, not just its own job.
-- **Worker hooks** are once per worker per run, except under [`Multi`](workers.md#multiple-workers-in-one-process). There, a stop signal closes every worker's intake at once, then fires each worker's `on_worker_stop_requested` in turn, on one thread, so with *N* workers the last one fires after about *(N−1)·t*. **If you have slow teardown work, put it in `on_worker_stopping` instead**, which runs on each worker's own thread and so runs concurrently across children. A worker waits for its `on_worker_stop_requested` before `on_worker_stopping` for no longer than [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (5 seconds by default); one that runs longer overlaps the moments after it, and one still waiting its turn then is skipped.
-- **The handback shares that window.** Between `on_worker_stopping` and `on_worker_shutdown`, a worker hands each job it never started back to the engine, one call at a time, and those calls carry no deadline: a gateway that is slow to answer stretches the shutdown call by call. Time your teardown hooks spend comes out of the same budget.
+- **Worker hooks** are once per worker per run, except under [`Multi`](workers.md#multiple-workers-in-one-process). There, a stop signal closes every worker's intake at once, then fires each worker's `on_worker_stop_requested` in turn, on one thread, so with *N* workers the last one fires after about *(N−1)·t*. **If you have slow teardown work, put it in `on_worker_stopping` instead**, which runs on each worker's own thread and so runs concurrently across children. A worker waits for its `on_worker_stop_requested` before `on_worker_stopping` for no longer than [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default); one that runs longer overlaps the moments after it, and one still waiting its turn then is skipped. All of a worker's teardown hooks share that one `shutdown_wait_timeout`, and the `busybee` command ends a stop still running past it.
+- **The handback shares your orchestrator's window, not that budget.** Between `on_worker_stopping` and `on_worker_shutdown`, a worker hands each job it never started back to the engine, one call at a time, and those calls carry no deadline: a gateway that is slow to answer stretches the shutdown call by call. Their time doesn't count toward `shutdown_wait_timeout`.
 
 ## Hooks and Threads: Own What You Spawn
 

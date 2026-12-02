@@ -369,12 +369,12 @@ Busybee.worker_name = "worker-#{Process.pid}"
 
 #### `shutdown_wait_timeout`
 
-How long a stopping worker waits for its other threads to finish their part of the shutdown before carrying on without them: for `on_worker_stop_requested` to finish where another thread is running it (a signal handler, say), and on a streaming or hybrid worker for the thread reading the job stream, before buffered jobs are handed back. It also bounds how long a second termination signal waits for the forced stop before the process exits, and how long the `busybee` command waits, once the run is over, for a stop announcement still running on a signal's thread. One value serves every worker in the process: set it to the longest wait any of them needs, counting the time your own teardown hooks take. A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
+How long a worker's stop may take once the `perform` in progress has finished: your teardown hooks (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and, on a streaming or hybrid worker, the thread reading the job stream, all within this one deadline. Handing back the jobs a worker never started doesn't count toward it. A worker waiting on another thread's part of the stop carries on without it at the deadline, and the `busybee` command ends a stop still running then (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)). One value serves every worker in the process: size it for your own teardown hooks, the slowest worker's. A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
 
 | | |
 |--|--|
 | **Type** | A [duration](#how-busybee-reads-durations) |
-| **Default** | `5_000` (5 seconds) |
+| **Default** | `20_000` (20 seconds) |
 
 ```ruby
 Busybee.shutdown_wait_timeout = 10_000

@@ -2,7 +2,8 @@
 
 # Spawned by spec/busybee/cli/stop_claims_spec.rb. Runs the real CLI once, in
 # the scenario named by its argument, against the in-process gateway, logging
-# to stdout. "STATUS reason=" lines report what on_worker_shutdown received.
+# to stdout. "STATUS reason=" lines report what on_worker_shutdown received;
+# "AT_EXIT" says the process ran its at_exit handlers.
 require "logger"
 
 require "busybee"
@@ -10,17 +11,21 @@ require "busybee/cli"
 require_relative "../support/fault_injection_gateway"
 
 scenario = ARGV.fetch(0)
+multi = scenario.start_with?("multi_")
 gateway = FaultInjectionGateway.new.start
-feed = Queue.new # :end closes the job stream; :unavailable fails it
+feeds = Hash.new { |all, type| all[type] = Queue.new } # per job type; :end closes a stream, :unavailable fails it
+feed = feeds["stop_claims"]
+feeds["other"] if multi
 gateway.on(:complete_job) { Busybee::GRPC::CompleteJobResponse.new }
 gateway.on(:fail_job) do
   sleep 1.0 if scenario == "slow_handback"
   Busybee::GRPC::FailJobResponse.new
 end
-gateway.on(:stream_activated_jobs) do
+gateway.on(:stream_activated_jobs) do |request|
+  mine = feeds[request.type]
   Enumerator.new do |yielder|
     loop do
-      item = feed.pop
+      item = mine.pop
       break if item == :end
       raise GRPC::Unavailable, "gateway went away" if item == :unavailable
 
@@ -42,22 +47,32 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     case scenario
     when "slow_perform", "second_signal_kill", "slow_handback", "sighup_busy" then sleep 1.0
     when "error_after_term" then sleep(1.0) && raise(NotImplementedError, "not here")
-    when "unhealthy" then raise Busybee::Worker::Shutdown, "replica lag"
+    when "unhealthy", "shutdown_hang" then raise Busybee::Worker::Shutdown, "replica lag"
     when "crash" then raise NotImplementedError, "poison"
     end
     {}
   end
 end)
+Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
+  job_type "other"
+  worker_mode :streaming
+  def perform = {}
+end)
 
 case scenario
-when "gateway_error" then feed << :unavailable
-when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll" then nil
+when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
+when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
+     "stop_requested_hang", "multi_stop_requested_hang" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
 Busybee.on_worker_shutdown { |status| Busybee.logger.info("STATUS reason=#{status.reason}") }
-Busybee.on_worker_stop_requested { sleep 30 } if scenario == "second_signal"
-if scenario == "filter_crash" # a bug in busybee's own matching, standing in for one
+case scenario
+when "second_signal", "stop_requested_hang", "multi_stop_requested_hang"
+  Busybee.on_worker_stop_requested { sleep 30 }
+when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sleep 30 }
+when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
+when "filter_crash" # a bug in busybee's own matching, standing in for one
   broken = proc { |_job| }
   Busybee.on_job_executed(&broken)
   Busybee::Hooks::Filters.singleton_class.prepend(Module.new do
@@ -68,14 +83,16 @@ if scenario == "filter_crash" # a bug in busybee's own matching, standing in for
     end
   end)
 end
+at_exit { $stdout.puts "AT_EXIT" }
 
 Busybee.credential_type = :insecure
 Busybee.shutdown_wait_timeout = 1000
 Busybee.logger = Logger.new($stdout)
-worker = scenario == "no_such_worker" ? "NoSuchWorker" : "StopClaimsWorker"
+workers = multi ? %w[StopClaimsWorker OtherWorker] : %w[StopClaimsWorker]
+workers = %w[NoSuchWorker] if scenario == "no_such_worker"
 begin
-  Busybee::CLI.new(["-a", gateway.address, worker]).run
+  Busybee::CLI.new(["-a", gateway.address, *workers]).run
 ensure
-  feed << :end
+  feeds.each_value { |queue| queue << :end }
   gateway.stop # a gRPC server still serving at exit segfaults the interpreter's teardown
 end

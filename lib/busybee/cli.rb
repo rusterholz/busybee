@@ -7,9 +7,10 @@ require "optparse"
 
 require "busybee/cli/load_environment"
 require "busybee/cli/log_formatter"
+require "busybee/cli/stopping"
+require "busybee/cli/watchdog"
 require "busybee/client"
 require "busybee/configure"
-require "busybee/durations"
 require "busybee/error"
 require "busybee/logging"
 require "busybee/runner"
@@ -19,10 +20,18 @@ require "busybee/worker"
 
 module Busybee
   class CLI
+    include Stopping
+
     attr_reader :runtime_config, :worker_class_names, :worker_classes
 
     # Signals we trap to begin a graceful stop.
     STOP_SIGNALS = %w[INT QUIT TERM].freeze
+    # Stop reasons that exit 0; every other exits 1.
+    CLEAN_EXIT_REASONS = %i[sigint sigterm sigquit gateway_closed].freeze
+    # How long a forced exit waits: on a second signal's kill, or on the run's
+    # thread after the watchdog has told it to exit.
+    FORCED_EXIT_WAIT_SECONDS = 5
+    private_constant :CLEAN_EXIT_REASONS, :FORCED_EXIT_WAIT_SECONDS
 
     delegate :exit_immediately?, :exit_immediately_reason, to: :"Busybee::Runner", private: true
 
@@ -30,6 +39,8 @@ module Busybee
 
     def initialize(args)
       @signalled = Concurrent::AtomicBoolean.new(false) # before any trap can fire
+      @exiting = Concurrent::AtomicBoolean.new(false) # whoever sets it ends the process
+      @run_left = Concurrent::Event.new # the run's thread is out of run_to_exit
       @worker_class_names = []
       @parsed_options = {}
       parse_options!(args.dup)
@@ -43,14 +54,17 @@ module Busybee
     end
 
     # Exits 1 once the run has returned if the process must exit immediately, an
-    # error having struck somewhere that raised nothing here, so it says so.
+    # error having struck somewhere that raised nothing here, so it says so. A
+    # watchdog ends a stop still running past its teardown deadline.
     def run
+      @run_thread = Thread.current
       @runner = Runner.for(*@worker_classes, runtime_config: @runtime_config, client: client)
       setup_signal_handlers!
+      @watchdog = Watchdog.new(watched_runners) { abandon_stop }.arm!
       begin
-        @runner.run!
+        run_to_exit
       ensure
-        join_signal_threads
+        @run_left.set
       end
       return unless exit_immediately?
 
@@ -61,41 +75,6 @@ module Busybee
     private
 
     def client = @client ||= Busybee::Client.new
-
-    # The first signal stops; any later one forces. The CLI's own set-once flag
-    # decides, since a runner's stopping? can lag a stop still under way.
-    def handle_signal(signal)
-      return @runner.stop!(reason: :"sig#{signal.downcase}") if @signalled.make_true
-
-      force_exit
-    end
-
-    # A kill's own stop can reach a worker not yet stopped and hang or fail in its
-    # on_worker_stop_requested, so it gets a bounded wait, then the exit regardless.
-    def force_exit
-      Thread.new { @runner.kill! }.join(Busybee::Durations.seconds_from(Busybee.shutdown_wait_timeout))
-    ensure
-      exit!(1)
-    end
-
-    # The trap runs on the main thread, on top of whatever it interrupted, a
-    # write holding the logger's lock included; so the handling happens on a
-    # thread of its own, and the trap returns without waiting for it.
-    def setup_signal_handlers!
-      @signal_threads = []
-      STOP_SIGNALS.each do |signal|
-        trap(signal) { @signal_threads << Thread.new { handle_signal(signal) } }
-      end
-    end
-
-    # Ruby kills unjoined threads at exit, so a stop announcement still running
-    # on a signal's thread is waited for, up to shutdown_wait_timeout, or not at
-    # all once the process must exit immediately. Either way, joining re-raises
-    # the error a thread already died of.
-    def join_signal_threads
-      wait = exit_immediately? ? 0 : Busybee::Durations.seconds_from(Busybee.shutdown_wait_timeout)
-      @signal_threads&.each { |thread| thread.join(wait) }
-    end
 
     # The process's logger until one is configured, Rails' included. stdout is
     # synced, or a pipe holds every line until exit.

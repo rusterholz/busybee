@@ -14,21 +14,40 @@ module Busybee
         @lock = Mutex.new
         @started = Concurrent::Event.new
         @pauses = 0
+        @watchers = []
       end
 
       # Starts the clock with this many seconds; false if it was already running.
       def start!(seconds) # rubocop:disable Naming/PredicateMethod
-        @lock.synchronize do
-          return false if @started_at
+        watchers = @lock.synchronize do
+          return false if @started_at || @cancelled
 
           @started_at = now
           @expires_at = @started_at + seconds
+          @watchers.dup
         end
         @started.set
+        watchers.each(&:set)
         true
       end
 
+      # A run refused before it began has no teardown, so its clock never starts.
+      def cancel!
+        @lock.synchronize do
+          @cancelled = true unless @started_at
+          @watchers.dup
+        end.each(&:set)
+        nil
+      end
+
       def started? = @started.set?
+      def decided? = started? || @lock.synchronize { @cancelled } || false
+
+      # Sets event once the clock starts or is canceled, at once if it has been.
+      def notify(event)
+        @lock.synchronize { @watchers << event }
+        event.set if decided?
+      end
 
       # Blocks until the clock starts, or for timeout seconds; true once started.
       def wait_until_started(timeout = nil) = @started.wait(timeout)

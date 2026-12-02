@@ -25,12 +25,25 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       polling_long_poll: ["polling_long_poll", started, [[0.5, "TERM"]]],
       hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
       slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
+    }.merge(overrun_scenarios(started))
+  end
+
+  # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout.
+  def self.overrun_scenarios(started)
+    {
+      shutdown_hang: ["shutdown_hang", nil, []],
+      term_shutdown_hang: ["term_shutdown_hang", started, [[0, "TERM"]]],
+      stop_requested_hang: ["stop_requested_hang", started, [[0, "TERM"]]],
+      multi_stop_requested_hang: ["multi_stop_requested_hang", /Started OtherWorker/, [[0.2, "TERM"]]],
+      multi_stop_requested_hang_self: ["multi_stop_requested_hang_self", nil, []]
     }
   end
 
-  # One process per scenario, all at once on first use: booting each costs more than its scenario.
+  # One process per scenario, all at once on first use: booting each costs more
+  # than its scenario. A hang is killed after 8 seconds, not the default 15.
   def self.runs
-    @runs ||= scenarios.transform_values { |args| Thread.new { CliStopClaims.run(*args) } }.transform_values(&:value)
+    @runs ||= scenarios.transform_values { |args| Thread.new { CliStopClaims.run(*args, timeout: 8) } }.
+              transform_values(&:value)
   end
 
   top = self # not self.class: each nested group would boot its own set
@@ -133,6 +146,39 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
 
       expect([run.exit_status, run.busybee_lines.grep(/Handed back/).size, run.seconds]).to match([0, 2, be > 2.5]),
                                                                                             run.output
+    end
+  end
+
+  # shutdown_wait_timeout is 1 second in the fixture; each hung hook sleeps 30.
+  describe "a stop that outlives its deadline" do
+    def abandoned(run) = run.lines(/Abandoning \w+'s stop \(\w+\) after \d+ ms(, still in [\w ]+)?$/)
+
+    {
+      shutdown_hang: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
+      term_shutdown_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_shutdown"],
+      stop_requested_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_stop_requested"],
+      multi_stop_requested_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_stop_requested"],
+      multi_stop_requested_hang_self: [1, "OtherWorker", "gateway_error", "on_worker_stop_requested"]
+    }.each do |name, (status, worker, reason, moment)|
+      it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
+        run = run_of(name)
+
+        aggregate_failures do
+          expect([run.exit_status, run.seconds]).to match([status, be < 3]), run.output
+          line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
+          expect(abandoned(run)).to include(line), run.output
+          expect(run.output).to include("AT_EXIT")
+          expect(run.output).not_to include("Exiting process immediately")
+        end
+      end
+    end
+
+    it "keeps the error the stop was ending on, with its backtrace, on stderr" do
+      expect(run_of(:shutdown_hang).output).to match(/^\S+:\d+:in .*replica lag \(Busybee::Worker::Shutdown\)$/)
+    end
+
+    it "doesn't count the time handbacks take" do
+      expect(abandoned(run_of(:slow_handback))).to eq([])
     end
   end
 
