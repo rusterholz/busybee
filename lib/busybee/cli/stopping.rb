@@ -56,7 +56,8 @@ module Busybee
       end
 
       def exit_status_after_abandoning
-        exit_immediately? || !CLEAN_EXIT_REASONS.include?(@runner.stop_reason) ? 1 : 0
+        reason = @runner.stop_reason || watched_runners.filter_map(&:stop_reason).first
+        exit_immediately? || !CLEAN_EXIT_REASONS.include?(reason) ? 1 : 0
       end
 
       # One line per worker whose stop is still running, or, always:, for the last

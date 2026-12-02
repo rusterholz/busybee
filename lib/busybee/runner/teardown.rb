@@ -48,7 +48,7 @@ module Busybee
       # has, or a stop_intake! left it to its stopper; let that finish, so T1
       # precedes T2.
       def begin_teardown(exception)
-        @teardown_clock.start!(shutdown_wait_seconds)
+        start_teardown_clock
         exit_immediately!(reason: reason_for(exception)) if exception && pulls_fire_alarm?(exception) # calls would fail
         @stop_reason.compare_and_set(nil, exception ? reason_for(exception) : ending_reason)
         announce_stop unless announcement_owed?
@@ -109,6 +109,8 @@ module Busybee
 
       # Process-wide: read where the validating setter put it, never off a runtime config.
       def shutdown_wait_seconds = Busybee::Durations.seconds_from(Busybee.shutdown_wait_timeout)
+
+      def start_teardown_clock = @teardown_clock.start!(shutdown_wait_seconds)
       def teardown_seconds_left = @teardown_clock.remaining || shutdown_wait_seconds
 
       # A Shutdown from a T1/T2/T3 hook stays here, as does a recoverable error

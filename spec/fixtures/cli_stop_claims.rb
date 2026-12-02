@@ -2,7 +2,7 @@
 
 # Spawned by spec/busybee/cli/stop_claims_spec.rb. Runs the real CLI once, in
 # the scenario named by its argument, against the in-process gateway, logging
-# to stdout. "STATUS reason=" lines report what on_worker_shutdown received;
+# to stdout. "STATUS <Worker> reason=" lines report what on_worker_shutdown received;
 # "AT_EXIT" says the process ran its at_exit handlers.
 require "logger"
 
@@ -34,11 +34,14 @@ gateway.on(:stream_activated_jobs) do |request|
   end
 end
 gateway.on(:activate_jobs) do |request|
+  raise GRPC::Unavailable, "gateway went away" if scenario == "polling_gateway_stop_requested_hang"
+
   sleep 3 if request.requestTimeout.positive? # a long poll waits; hybrid's drain asks for none
   []
 end
 
-mode = { "polling_long_poll" => :polling, "hybrid_long_poll" => :hybrid }.fetch(scenario, :streaming)
+mode = { "polling_long_poll" => :polling, "hybrid_long_poll" => :hybrid,
+         "polling_gateway_stop_requested_hang" => :polling }.fetch(scenario, :streaming)
 Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
   job_type "stop_claims"
   worker_mode mode
@@ -47,7 +50,8 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     case scenario
     when "slow_perform", "second_signal_kill", "slow_handback", "sighup_busy" then sleep 1.0
     when "error_after_term" then sleep(1.0) && raise(NotImplementedError, "not here")
-    when "unhealthy", "shutdown_hang" then raise Busybee::Worker::Shutdown, "replica lag"
+    when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self"
+      raise Busybee::Worker::Shutdown, "replica lag"
     when "crash" then raise NotImplementedError, "poison"
     end
     {}
@@ -62,14 +66,18 @@ end)
 case scenario
 when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
-     "stop_requested_hang", "multi_stop_requested_hang" then nil
+     "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
-Busybee.on_worker_shutdown { |status| Busybee.logger.info("STATUS reason=#{status.reason}") }
+Busybee.on_worker_shutdown do |status|
+  Busybee.logger.info("STATUS #{status.worker_class.name} reason=#{status.reason}")
+end
 case scenario
-when "second_signal", "stop_requested_hang", "multi_stop_requested_hang"
+when "second_signal", "stop_requested_hang", "multi_stop_requested_hang", "unhealthy_stop_requested_hang",
+     "polling_gateway_stop_requested_hang"
   Busybee.on_worker_stop_requested { sleep 30 }
+when "multi_shutdown_hang_self" then Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
 when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sleep 30 }
 when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
 when "filter_crash" # a bug in busybee's own matching, standing in for one

@@ -672,7 +672,7 @@ RSpec.describe Busybee::CLI do
         trapped_signals = []
         allow(cli).to receive(:trap) { |sig, &_block| trapped_signals << sig }
 
-        runner = instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil,
+        runner = instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil, running?: false,
                                                            teardown_clock: Busybee::Runner::TeardownClock.new)
         allow(Busybee::Runner).to receive(:for).and_return(runner)
 
@@ -683,7 +683,7 @@ RSpec.describe Busybee::CLI do
 
     context "with runner wiring" do
       let(:runner) do
-        instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil,
+        instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil, running?: false,
                                                   teardown_clock: Busybee::Runner::TeardownClock.new)
       end
       let(:cli) { described_class.new(["TestCLIWorker"]) }

@@ -136,7 +136,7 @@ Once the `perform` in progress has finished, the rest of the stop gets `shutdown
 W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20003 ms, still in on_worker_shutdown
 ```
 
-A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, so a slow one delays the next, and a worker still waiting for its turn at its deadline finishes its stop without it.
+A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, so a slow one delays the next, and a worker still waiting for its turn at its deadline finishes its stop without it. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that worker's jobs come back once their `job_timeout` lapses.
 
 ### Sizing the Grace Period
 

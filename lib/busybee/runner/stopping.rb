@@ -43,11 +43,14 @@ module Busybee
 
       # A stop's effects, once per run on whichever thread gets here first:
       # intake ceases *before* T1 fires (close-before-fire), and the teardown
-      # waits on @stop_announced, so T1 also comes before T2.
+      # waits on @stop_announced, so T1 also comes before T2. Announced on the
+      # run's own thread, no perform is in progress, so the teardown's deadline
+      # starts here.
       def announce_stop
         return unless @announcing.make_true
 
         begin
+          start_teardown_clock if Thread.current.equal?(@run_thread)
           @worker_timestamps.stamp!(:stop_requested_at)
           Logging.info("Stopping #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
           cease_intake
@@ -76,6 +79,7 @@ module Busybee
           next false unless @run_state.get.nil?
 
           @worker_timestamps.stamp!(:started_at)
+          @run_thread = Thread.current
           @run_state.set(:accepted)
           true
         end

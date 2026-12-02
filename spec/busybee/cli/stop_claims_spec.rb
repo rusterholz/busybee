@@ -28,14 +28,19 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     }.merge(overrun_scenarios(started))
   end
 
-  # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout.
+  # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout. A
+  # stop nobody signaled is timed from its Stopping line, not the spawn.
   def self.overrun_scenarios(started)
+    stopping = /Stopping StopClaimsWorker/
     {
-      shutdown_hang: ["shutdown_hang", nil, []],
+      shutdown_hang: ["shutdown_hang", stopping, []],
       term_shutdown_hang: ["term_shutdown_hang", started, [[0, "TERM"]]],
       stop_requested_hang: ["stop_requested_hang", started, [[0, "TERM"]]],
       multi_stop_requested_hang: ["multi_stop_requested_hang", /Started OtherWorker/, [[0.2, "TERM"]]],
-      multi_stop_requested_hang_self: ["multi_stop_requested_hang_self", nil, []]
+      multi_stop_requested_hang_self: ["multi_stop_requested_hang_self", stopping, []],
+      unhealthy_stop_requested_hang: ["unhealthy_stop_requested_hang", stopping, []],
+      polling_gateway_stop_requested_hang: ["polling_gateway_stop_requested_hang", stopping, []],
+      multi_shutdown_hang_self: ["multi_shutdown_hang_self", stopping, []]
     }
   end
 
@@ -158,13 +163,17 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       term_shutdown_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_shutdown"],
       stop_requested_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_stop_requested"],
       multi_stop_requested_hang: [0, "StopClaimsWorker", "sigterm", "on_worker_stop_requested"],
-      multi_stop_requested_hang_self: [1, "OtherWorker", "gateway_error", "on_worker_stop_requested"]
+      multi_stop_requested_hang_self: [1, "OtherWorker", "gateway_error", "on_worker_stop_requested"],
+      unhealthy_stop_requested_hang: [1, "StopClaimsWorker", "unhealthy", "on_worker_stop_requested"],
+      polling_gateway_stop_requested_hang: [1, "StopClaimsWorker", "gateway_error", "on_worker_stop_requested"],
+      multi_shutdown_hang_self: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"]
     }.each do |name, (status, worker, reason, moment)|
       it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
         run = run_of(name)
 
         aggregate_failures do
-          expect([run.exit_status, run.seconds]).to match([status, be < 3]), run.output
+          expect([run.exit_status, run.seconds_between(/Stopping/, /Abandoning/)]).to match([status, be < 1.6]),
+                                                                                      run.output
           line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
           expect(abandoned(run)).to include(line), run.output
           expect(run.output).to include("AT_EXIT")
