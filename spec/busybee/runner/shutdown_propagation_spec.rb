@@ -49,6 +49,42 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
     end
   end
 
+  describe "unwinding past an after_perform that raises" do
+    def performed_and_stopped(klass)
+      performed = []
+      klass.prepend(Module.new { define_method(:perform) { (performed << job.key) && super() } })
+      outcome = nil
+      log = capture_busybee_log { outcome = run_three(klass) }
+      [outcome, performed, log]
+    end
+
+    it "still stops the worker on a shutdown_on match, logging the after_perform error" do
+      Busybee.after_perform { raise "metrics backend down" }
+      outcome, performed, log = performed_and_stopped(worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" })
+
+      aggregate_failures do
+        expect([outcome[:reason], performed]).to eq([:unhealthy, [1]])
+        expect(outcome[:raised].cause).to be_a(IOError)
+        expect(log.grep(/Ignoring error raised by a hook.*RuntimeError: metrics backend down/).size).to eq(1)
+      end
+    end
+
+    it "still stops the worker on perform's own Shutdown" do
+      Busybee.after_perform { raise "metrics backend down" }
+      klass = worker_class { raise Busybee::Worker::Shutdown, "replica lag too high" }
+      outcome, performed, = performed_and_stopped(klass)
+
+      expect([outcome[:reason], outcome[:raised]&.message, performed]).to eq([:unhealthy, "replica lag too high", [1]])
+    end
+
+    it "keeps the Shutdown already unwinding over one after_perform raises" do
+      Busybee.after_perform { raise Busybee::Worker::Shutdown, "after_perform's" }
+      outcome, performed, = performed_and_stopped(worker_class { raise Busybee::Worker::Shutdown, "perform's" })
+
+      expect([outcome[:raised]&.message, performed]).to eq(["perform's", [1]])
+    end
+  end
+
   describe "raised outright by a perform hook" do
     it "fails that job, spending a retry, and stops the worker" do
       Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag too high" }

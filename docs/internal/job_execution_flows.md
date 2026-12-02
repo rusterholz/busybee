@@ -363,7 +363,7 @@ HOOK: on_job_executed (safe)
       - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed`.
     - Explicit `raise if exception.is_a?(Shutdown)` re-raises past `perform_job`.
   - `perform_job`'s ensure block:
-    - HOOK: `after_perform` via `Hooks.run(:after_perform, job)` (propagating; fires whether or not autofail succeeded). The Job carries the early-captured error either way. The in-flight Shutdown resumes propagating once the hooks return, and `perform_job`'s outer rescue lets it past untouched.
+    - HOOK: `after_perform` via `fire_after_perform` (fires whether or not autofail succeeded; contained here, since a Shutdown is unwinding: its error or its own Shutdown is logged, never replacing this one). The Job carries the early-captured error either way. The in-flight Shutdown resumes propagating once the hooks return, and `perform_job`'s outer rescue lets it past untouched.
   - MIDDLEWARE: `around_job_execution` finish (safe: a Shutdown arriving from below is re-raised untouched, so middleware post-yield does NOT run).
   - `execute_job`'s ensure block:
     - TIMESTAMP: `executed_at`.
@@ -710,4 +710,4 @@ Interactions across E/F/G/H that belong to no one category and need no trace of 
 
 **`Busybee::Worker::Shutdown` in `shutdown_on` is refused, as H4.** It is outside `StandardError`, so both setters reject it at configure time. A Shutdown needs no entry: it stops the worker wherever it is raised.
 
-**A hook raising during an ensure-block tail replaces the in-flight non-`StandardError`.** Ruby's `raise`-in-`ensure` semantics: when an exception is already unwinding and an ensure-block raises a new one, the new one *replaces* the in-flight exception, which survives only down the new one's `cause` chain. On the H1 tail, `on_job_executed` no longer fires (the fire alarm is up by then), so the hook left to do this is `after_perform` (see H1's walkthrough). The Job's error axis was never populated on the H1 path (no early capture without C10), so that `cause` chain is the original's only record: worth knowing when reading a backtrace that ends somewhere you didn't expect.
+**A hook raising during an ensure-block tail replaces the in-flight non-`StandardError`.** Ruby's `raise`-in-`ensure` semantics: when an exception is already unwinding and an ensure-block raises a new one, the new one *replaces* the in-flight exception, which survives only down the new one's `cause` chain. On the H1 tail, `on_job_executed` no longer fires (the fire alarm is up by then), so the hook left to do this is `after_perform` (see H1's walkthrough). An unwinding `Shutdown` is the exception: `after_perform` runs contained behind it (E1). The Job's error axis was never populated on the H1 path (no early capture without C10), so that `cause` chain is the original's only record: worth knowing when reading a backtrace that ends somewhere you didn't expect.

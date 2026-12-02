@@ -232,7 +232,7 @@ Steps:
 3. Call `instance.perform`
 4. **On success:** if `complete_job_on_success` and `job.ready?`, validate required outputs (`MissingOutput`), validate no undeclared outputs when `strict_outputs` is enabled (`UndeclaredOutput`), then call `job.complete!`. GRPC errors logged and swallowed.
 5. **On error:** if `job.ready?`, call `job.fail!`; otherwise log that the error arrived after the job was already resolved. Then check `shutdown_on`: if matched, wrap as `Shutdown` and re-raise.
-6. **Always, if `perform` was attempted:** run `after_perform`. It is propagating, so an error there leaves the envelope and meets an outer rescue that sends it back through step 5, failing the job if it is still unresolved, logging it against the job if it settled. A `Shutdown` passes that rescue untouched rather than being reported twice.
+6. **Always, if `perform` was attempted:** run `after_perform`. It is propagating, so an error there leaves the envelope and meets an outer rescue that sends it back through step 5, failing the job if it is still unresolved, logging it against the job if it settled. A `Shutdown` passes that rescue untouched rather than being reported twice. While a `Shutdown` is already unwinding, `after_perform` runs contained instead: its own error, or its own `Shutdown`, is logged as a swallowed hook error, and the worker stops on the first.
 
 The `job.ready?` guard on both auto-complete and auto-fail respects manual `complete!`/`fail!`/`throw_bpmn_error!` calls within `perform`, and is what makes step 6's second pass safe.
 

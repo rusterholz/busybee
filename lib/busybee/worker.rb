@@ -124,7 +124,17 @@ module Busybee
       rescue StandardError, Shutdown => e
         handle_perform_exception(job, e)
       ensure
-        Hooks.run(:after_perform, job) if job.timestamps.perform_started_at
+        fire_after_perform(job, unwinding: $!) if job.timestamps.perform_started_at
+      end
+
+      # Behind an unwinding Shutdown, after_perform's own error or Shutdown is
+      # logged, and the worker still stops on the first.
+      def fire_after_perform(job, unwinding:)
+        Hooks.run(:after_perform, job)
+      rescue StandardError, Shutdown => e
+        raise unless unwinding.is_a?(Shutdown)
+
+        Hooks.log_swallowed_error(e, job)
       end
 
       # Records the error first, so after_perform sees it on the job even when
