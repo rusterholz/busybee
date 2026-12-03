@@ -46,7 +46,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     {
       handback_slow_matching: ["handback_slow_matching", activated, [[0.1, "TERM"]]],
       handback_call_hook_hang: ["handback_call_hook_hang", activated, [[0.1, "TERM"]]],
-      term_pump_handback_mid_perform: ["term_pump_handback_mid_perform", /PERFORM START/, [[0, "TERM"]]],
+      term_pump_handback_mid_perform: ["term_pump_handback_mid_perform", /HOLDING #2/, [[0, "TERM"]]],
       polling_term_not_executed_hang: ["polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
       multi_polling_term_not_executed_hang: ["multi_polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
       hybrid_closed_not_executed_hang: ["hybrid_closed_not_executed_hang", /Stopping StopClaimsWorker/, []]
@@ -203,7 +203,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
         expect(run.exit_status).to eq(0), run.output
         expect(run.busybee_lines.grep(/Completed|Handed back|Abandoning/)).
           to eq(["[busybee] Handed back stop_claims job #2, StopClaimsWorker shutting down (sigterm)",
-                 "[busybee] Completed stop_claims job #1"])
+                 "[busybee] Completed stop_claims job #1"]), run.output
       end
     end
 

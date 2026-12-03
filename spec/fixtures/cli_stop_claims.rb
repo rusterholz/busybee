@@ -165,10 +165,14 @@ when "handback_call_hook_hang"
   Busybee.before_perform { |_job| sleep 0.3 }
   Busybee.before_call(rpc: :fail_job) { |_call| sleep 30 }
 when "term_pump_handback_mid_perform" # the pump hands job #2 back while the signal's hook still runs
-  Busybee.before_perform { |_job| Busybee.logger.info("PERFORM START") && sleep(2) }
+  performing = Concurrent::Event.new
+  Busybee.before_perform { |_job| performing.set && Busybee.logger.info("PERFORM START") && sleep(2) }
   Busybee.on_worker_stop_requested { announced.set && sleep(0.5) }
   Busybee.on_job_activated do |job|
-    raise Busybee::Worker::Shutdown, "replica lag" if job.key == 2 && announced.wait(5)
+    next unless job.key == 2 && performing.wait(5)
+
+    Busybee.logger.info("HOLDING #2") # the signal's trigger: #1 in perform, #2 in hand
+    raise Busybee::Worker::Shutdown, "replica lag" if announced.wait(5)
   end
 when "multi_claim_closes_starting_streaming_sibling", "multi_claim_closes_starting_hybrid_sibling"
   # the sibling is still starting as this worker's stop begins, and a job for it
