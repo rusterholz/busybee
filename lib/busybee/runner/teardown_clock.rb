@@ -4,13 +4,14 @@ module Busybee
   class Runner
     # One deadline per teardown, set once as it begins: every bounded wait after
     # that takes what is left, and the busybee command's watchdog ends the process
-    # once nothing is. It stands still while a job is handed back, a call with no
-    # deadline of its own, unless asked to run through the pause (the fire alarm).
-    # Thread-safe: the runner starts and pauses it, other threads read it.
+    # once nothing is. It stands still while jobs are handed back, except while
+    # user code runs there (counting), unless asked to run through the pause (the
+    # fire alarm). Thread-safe: the runner starts and pauses it, others read it.
     class TeardownClock
       def initialize
         @lock = Mutex.new
         @pauses = 0
+        @counting = 0
         @watchers = []
       end
 
@@ -21,6 +22,7 @@ module Busybee
 
           @started_at = now
           @expires_at = @started_at + seconds
+          @paused_at = @started_at if standing_still?
           @watchers.dup
         end
         watchers.each(&:set)
@@ -62,25 +64,42 @@ module Busybee
       end
 
       # Runs the block with the clock standing still, the deadline moving out by
-      # however long it took; nested and concurrent pauses count once. Before the
-      # start there is nothing to pause.
-      def pause
-        return yield unless started?
+      # however long it stood; nested and concurrent pauses count once.
+      def pause(&) = adjusting(:@pauses, &)
 
-        @lock.synchronize { @paused_at = now if (@pauses += 1) == 1 }
+      # Runs the block with the clock running, even inside a pause, while any
+      # thread counts; not_counting undoes one count for a block nested in it.
+      def counting(&) = adjusting(:@counting, &)
+      def not_counting(&) = adjusting(:@counting, -1, &)
+
+      private
+
+      def standing_still? = @pauses.positive? && @counting.zero?
+
+      def adjusting(counter, step = 1)
+        adjust(counter, step)
         begin
           yield
         ensure
-          @lock.synchronize do
-            if (@pauses -= 1).zero?
-              @expires_at += now - @paused_at
-              @paused_at = nil
-            end
-          end
+          adjust(counter, -step)
         end
       end
 
-      private
+      # Moves the deadline out by a standstill as it ends; nothing before the start.
+      def adjust(counter, step)
+        @lock.synchronize do
+          was = standing_still?
+          instance_variable_set(counter, instance_variable_get(counter) + step)
+          next unless @started_at && was != standing_still?
+
+          if was
+            @expires_at += now - @paused_at
+            @paused_at = nil
+          else
+            @paused_at = now
+          end
+        end
+      end
 
       def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end

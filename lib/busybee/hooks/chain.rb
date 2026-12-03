@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "busybee/hooks/metering"
 require "busybee/logging"
 
 module Busybee
@@ -40,7 +41,7 @@ module Busybee
             lambda do
               descent = Descent.new(false)
               continuation = continuation(next_link, hook, target, descent)
-              hook[:callback].call(target, continuation)
+              Metering.as_user_code { hook[:callback].call(target, continuation) }
               force_continuation(hook, continuation, target) unless descent.called
               descent.value
             end
@@ -62,7 +63,7 @@ module Busybee
             descent = Descent.new(false)
             continuation = continuation(next_link, hook, target, descent)
             begin
-              hook[:callback].call(target, continuation)
+              Metering.as_user_code { hook[:callback].call(target, continuation) }
               force_continuation(hook, continuation, target) unless descent.called
             rescue StandardError => e
               raise if e.equal?(descent.error) # identity, not class: a hook's own error after a good descent is its own
@@ -81,7 +82,7 @@ module Busybee
             return repeated_continuation(hook, target, descent) if descent.called
 
             descent.called = true
-            descent.value = next_link.call
+            descent.value = Metering.as_busybee_code { next_link.call }
           rescue Exception => e # rubocop:disable Lint/RescueException
             descent.error ||= e
             raise

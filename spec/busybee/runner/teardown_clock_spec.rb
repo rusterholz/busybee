@@ -85,5 +85,35 @@ RSpec.describe Busybee::Runner::TeardownClock do
       expect(clock.pause { :done }).to eq(:done)
       expect(clock.remaining).to be_nil
     end
+
+    it "stands still from a start inside it" do
+      clock.pause do
+        clock.start!(0.1)
+        sleep 0.05
+        expect(clock.remaining).to be_within(0.01).of(0.1)
+      end
+    end
+  end
+
+  describe "#counting" do
+    it "runs the clock inside a pause, and not_counting stands it still again" do
+      clock.start!(0.2)
+      clock.pause do
+        sleep 0.05
+        clock.counting do
+          sleep 0.05
+          clock.not_counting { sleep 0.05 }
+        end
+      end
+
+      expect(clock.remaining).to be_within(0.03).of(0.15)
+    end
+
+    it "changes nothing outside a pause" do
+      clock.start!(0.1)
+      clock.counting { sleep 0.05 }
+
+      expect(clock.remaining).to be_within(0.03).of(0.05)
+    end
   end
 end

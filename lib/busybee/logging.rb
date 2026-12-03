@@ -3,6 +3,7 @@
 require "json"
 require "time"
 
+require "busybee/hooks/metering"
 require "busybee/runner/exit_immediately"
 
 module Busybee
@@ -40,8 +41,11 @@ module Busybee
 
       private
 
+      # Busybee's own time, even from inside a metered hook.
       def log(level, message, carrier, error, context)
-        Thread.handle_interrupt(DEFER_INTERRUPTS) { contained_log(level, message, carrier, error, context) }
+        Thread.handle_interrupt(DEFER_INTERRUPTS) do
+          Hooks::Metering.as_busybee_code { contained_log(level, message, carrier, error, context) }
+        end
       end
 
       def contained_log(level, message, carrier, error, context)

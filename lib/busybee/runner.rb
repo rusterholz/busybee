@@ -172,8 +172,10 @@ module Busybee
       return if job_hooks_skipped?
 
       await_stop_before_handback
-      error = hand_back(job)
-      with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
+      timing_hooks_alone do
+        error = hand_back(job)
+        with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
+      end
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e) # a stop is already under way: post-stop, and the handbacks carry on
     rescue Exception => e # rubocop:disable Lint/RescueException
@@ -181,11 +183,11 @@ module Busybee
       raise
     end
 
-    # The wire call, with no deadline of its own, so the teardown's clock stands
-    # still for it; a failure it can recover from, or a call hook's Shutdown in a
-    # stop already under way, is the handback's error to report.
+    # The wire call, with no deadline of its own; a failure it can recover from,
+    # or a call hook's Shutdown in a stop already under way, is the handback's
+    # error to report.
     def hand_back(job)
-      @teardown_clock.pause { with_fresh_worker_status(job) { return_job_unworked(job) } }
+      with_fresh_worker_status(job) { return_job_unworked(job) }
       Logging.info("Handed back #{job.type} job ##{job.key}, #{logged_worker_name} shutting down " \
                    "(#{@stop_reason.get})", job)
       nil

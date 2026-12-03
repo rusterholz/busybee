@@ -2,6 +2,7 @@
 
 require "busybee/hooks/chain"
 require "busybee/hooks/filters"
+require "busybee/hooks/metering"
 require "busybee/logging"
 require "busybee/worker/shutdown"
 
@@ -70,7 +71,7 @@ module Busybee
       # safe: true, shutdown signals excepted) live in protect_allowing_shutdowns.
       def run(type, target, safe: false)
         matching_hooks(type, target).each do |hook|
-          protect_allowing_shutdowns(target, safe: safe) { hook[:callback].call(target) }
+          protect_allowing_shutdowns(target, safe: safe) { Metering.as_user_code { hook[:callback].call(target) } }
         end
       end
 

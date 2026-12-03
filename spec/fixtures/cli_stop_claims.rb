@@ -151,6 +151,19 @@ when "polling_term_not_executed_hang", "multi_polling_term_not_executed_hang", "
   end
   Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { announced.set }
   Busybee.on_job_not_executed(worker_class: "StopClaimsWorker") { sleep 30 }
+when "handback_slow_matching" # busybee's own work per handback outlasts the deadline; the hook is fast
+  Busybee.before_perform { |_job| sleep 0.3 }
+  not_executed = proc { |job| Busybee.logger.info("NOT EXECUTED ##{job.key}") }
+  Busybee.on_job_not_executed(&not_executed)
+  Busybee::Hooks::Filters.singleton_class.prepend(Module.new do
+    define_method(:matches?) do |hook, target|
+      sleep 0.7 if hook[:callback].equal?(not_executed)
+      super(hook, target)
+    end
+  end)
+when "handback_call_hook_hang"
+  Busybee.before_perform { |_job| sleep 0.3 }
+  Busybee.before_call(rpc: :fail_job) { |_call| sleep 30 }
 when "term_pump_handback_mid_perform" # the pump hands job #2 back while the signal's hook still runs
   Busybee.before_perform { |_job| Busybee.logger.info("PERFORM START") && sleep(2) }
   Busybee.on_worker_stop_requested { announced.set && sleep(0.5) }

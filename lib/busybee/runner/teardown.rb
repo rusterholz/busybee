@@ -77,6 +77,10 @@ module Busybee
         @stop_announced.wait(teardown_seconds_left)
       end
 
+      # A handback's deadline runs only while its hooks do (on_job_not_executed,
+      # the call hooks), not for the engine call or busybee's work around it.
+      def timing_hooks_alone(&) = @teardown_clock.pause { Hooks::Metering.metered_by(@teardown_clock, &) }
+
       # T0, outside run!'s ensure: an escalation from it aborts the start, so the
       # closing moments run here before it propagates. A Shutdown meeting a stop
       # under way is post-stop, the start aborted all the same: false.

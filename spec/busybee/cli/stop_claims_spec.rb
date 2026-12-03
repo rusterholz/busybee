@@ -39,10 +39,13 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     end)
   end
 
-  # Handbacks while a stop runs; the last three hang on_job_not_executed.
+  # Handbacks while a stop runs; those ending _hang hang a hook in one.
   def self.handback_scenarios
     first_job = /Activated stop_claims job #1/
+    activated = /Activated stop_claims job #3/
     {
+      handback_slow_matching: ["handback_slow_matching", activated, [[0.1, "TERM"]]],
+      handback_call_hook_hang: ["handback_call_hook_hang", activated, [[0.1, "TERM"]]],
       term_pump_handback_mid_perform: ["term_pump_handback_mid_perform", /PERFORM START/, [[0, "TERM"]]],
       polling_term_not_executed_hang: ["polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
       multi_polling_term_not_executed_hang: ["multi_polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
@@ -287,7 +290,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       stopping_hang_swallowed: [0, "StopClaimsWorker", "sigterm", "on_worker_stopping"],
       polling_term_not_executed_hang: [0, "StopClaimsWorker", "sigterm", "handing back jobs"],
       multi_polling_term_not_executed_hang: [0, "StopClaimsWorker", "sigterm", "handing back jobs"],
-      hybrid_closed_not_executed_hang: [0, "StopClaimsWorker", "gateway_closed", "handing back jobs"]
+      hybrid_closed_not_executed_hang: [0, "StopClaimsWorker", "gateway_closed", "handing back jobs"],
+      handback_call_hook_hang: [0, "StopClaimsWorker", "sigterm", "handing back jobs"]
     }.each do |name, (status, worker, reason, moment)|
       it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
         run = run_of(name)
@@ -325,6 +329,16 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
 
     it "doesn't count the time handbacks take" do
       expect(abandoned(run_of(:slow_handback))).to eq([])
+    end
+
+    it "doesn't count busybee's own work handing jobs back, only the hooks'" do
+      run = run_of(:handback_slow_matching)
+
+      aggregate_failures do
+        expect([run.exit_status, abandoned(run)]).to eq([0, []]), run.output
+        expect(run.lines(/NOT EXECUTED #\d/)).to eq(["NOT EXECUTED #2", "NOT EXECUTED #3"])
+        expect(run.busybee_lines).to include("[busybee] Stopped StopClaimsWorker (sigterm)")
+      end
     end
   end
 
