@@ -2,11 +2,11 @@
 
 require "concurrent"
 
+require "busybee/cli/abort_stop"
 require "busybee/cli/watchdog"
 require "busybee/durations"
 require "busybee/logging"
 require "busybee/runner"
-require "busybee/runner/stop_abandoned"
 
 module Busybee
   class CLI
@@ -39,11 +39,11 @@ module Busybee
       end
 
       # The winner here names any hook its stop leaves running. The loser, unless
-      # already unwinding with the watchdog's StopAbandoned, raises it (again,
+      # already unwinding with the watchdog's AbortStop, raises it (again,
       # if a hook swallowed it), or waits for a forced exit's.
       def claim_exit(unwinding)
         unless @exiting.make_true
-          return if unwinding.is_a?(Runner::StopAbandoned)
+          return if unwinding.is_a?(AbortStop)
 
           abandoned = @abandoned.value(FORCED_EXIT_WAIT_SECONDS)
           abandoned ? raise(abandoned) : sleep
@@ -53,7 +53,7 @@ module Busybee
         report_abandoned_stops
       end
 
-      # The watchdog's expiry: no runner runs more of its stop, then StopAbandoned,
+      # The watchdog's expiry: no runner runs more of its stop, then AbortStop,
       # with the stop reason's status, into the run's own thread, for CLI.main to
       # exit with, running at_exit handlers; under CLI.main, exit! regardless once
       # that thread has had its wait. Raised before it is published, so the run's
@@ -66,7 +66,7 @@ module Busybee
         report_abandoned_stops(always: true)
         print_stop_error
         Logging.error("Exiting process immediately due to #{alarm}") if alarm
-        abandoned = Runner::StopAbandoned.new(exit_status_after_abandoning(alarm))
+        abandoned = AbortStop.new(exit_status_after_abandoning(alarm))
         @run_thread.raise(abandoned)
         @abandoned.set(abandoned)
         exit!(abandoned.status) if @owns_process && !@run_left.wait(FORCED_EXIT_WAIT_SECONDS)

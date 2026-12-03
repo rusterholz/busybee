@@ -907,13 +907,13 @@ RSpec.describe Busybee::CLI do
 
       after { release.set }
 
-      it "raises StopAbandoned with the stop reason's status out of run, and nothing ends the process" do
+      it "raises AbortStop with the stop reason's status out of run, and nothing ends the process" do
         Thread.new do
           started.wait(5)
           traps.fetch("TERM").call
         end
 
-        expect { cli.run }.to raise_error(Busybee::Runner::StopAbandoned) { |error| expect(error.status).to eq(0) }
+        expect { cli.run }.to raise_error(Busybee::CLI::AbortStop) { |error| expect(error.status).to eq(0) }
         expect(Busybee::Runner.exit_immediately?).to be(false)
       end
 
@@ -934,7 +934,7 @@ RSpec.describe Busybee::CLI do
           caught = swallowed
           proc do |_status|
             sleep 5
-          rescue Busybee::Runner::StopAbandoned
+          rescue Busybee::CLI::AbortStop
             caught.set
             sleep 0.6
           end
@@ -950,7 +950,7 @@ RSpec.describe Busybee::CLI do
         end
 
         it "never ends an in-process caller's process" do
-          expect { cli.run }.to raise_error(Busybee::Runner::StopAbandoned)
+          expect { cli.run }.to raise_error(Busybee::CLI::AbortStop)
           expect(swallowed).to be_set
           expect(cli).not_to have_received(:exit!)
         end

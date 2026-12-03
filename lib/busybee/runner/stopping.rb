@@ -236,8 +236,11 @@ module Busybee
       end
 
       # The fire alarm (ExitImmediately) is the class's; raising it claims no runner's stop.
-      delegate :exit_immediately?, :exit_immediately!, :exit_immediately_reason, :pulls_fire_alarm?,
-               to: :class, private: true
+      delegate :exit_immediately?, :exit_immediately!, :exit_immediately_reason, to: :class, private: true
+
+      # Never once the busybee command has abandoned this stop: what unwinds then
+      # is the command's own exit, already decided.
+      def pulls_fire_alarm?(error) = !stop_abandoned? && self.class.pulls_fire_alarm?(error)
 
       # The reason a runner claims for its own stop on the way out: the fire's,
       # once the process must exit immediately.

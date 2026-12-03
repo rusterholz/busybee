@@ -5,6 +5,7 @@ require "concurrent"
 require "logger"
 require "optparse"
 
+require "busybee/cli/abort_stop"
 require "busybee/cli/load_environment"
 require "busybee/cli/log_formatter"
 require "busybee/cli/stopping"
@@ -14,7 +15,6 @@ require "busybee/configure"
 require "busybee/error"
 require "busybee/logging"
 require "busybee/runner"
-require "busybee/runner/stop_abandoned"
 require "busybee/runtime_config"
 require "busybee/version"
 require "busybee/worker"
@@ -33,7 +33,7 @@ module Busybee
     # and the one run that owns the process.
     def self.main(args)
       new(args).run(owns_process: true)
-    rescue Runner::StopAbandoned => e
+    rescue AbortStop => e
       exit(e.status)
     end
 
@@ -41,7 +41,7 @@ module Busybee
       @signalled = Concurrent::AtomicBoolean.new(false) # before any trap can fire
       @exiting = Concurrent::AtomicBoolean.new(false) # whoever sets it ends the process
       @run_left = Concurrent::Event.new # the run's thread is out of run_to_exit
-      @abandoned = Concurrent::IVar.new # the watchdog's StopAbandoned, once it has one
+      @abandoned = Concurrent::IVar.new # the watchdog's AbortStop, once it has one
       @worker_class_names = []
       @parsed_options = {}
       parse_options!(args.dup)
