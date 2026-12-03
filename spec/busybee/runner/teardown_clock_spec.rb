@@ -3,28 +3,37 @@
 require "concurrent"
 
 RSpec.describe Busybee::Runner::TeardownClock do
-  subject(:clock) { described_class.new }
+  subject(:clock) { described_class.new(now: time) }
+
+  let(:time) { SteppedClock.new }
 
   it "has no deadline before it starts" do
     expect([clock.started?, clock.decided?, clock.remaining, clock.elapsed_ms]).to eq([false, false, nil, nil])
   end
 
   it "counts down from its start, and starts once" do
-    clock.start!(0.2)
-    sleep 0.05
+    clock.start!(10)
+    time.advance(3)
 
-    aggregate_failures do
-      expect(clock.start!(10)).to be(false)
-      expect(clock.remaining).to be_between(0.1, 0.16)
-      expect(clock.elapsed_ms).to be_between(45, 100)
-    end
+    expect([clock.start!(99), clock.remaining, clock.elapsed_ms]).to eq([false, 7, 3000])
   end
 
   it "expires, never going below zero" do
-    clock.start!(0.02)
-    sleep 0.04
+    clock.start!(1)
+    time.advance(2)
 
     expect(clock.remaining).to eq(0)
+  end
+
+  it "reads the system's monotonic clock by default" do
+    real = described_class.new
+    before = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    real.start!(10)
+    sleep 0.01
+    elapsed = real.elapsed_ms
+    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - before
+
+    expect([elapsed, real.remaining]).to match([be_between(10, (waited * 1000).ceil), be < 10])
   end
 
   it "tells a watcher once it starts, or at once if it has" do
@@ -47,38 +56,40 @@ RSpec.describe Busybee::Runner::TeardownClock do
 
   describe "#pause" do
     it "stands still while paused, then moves the deadline out by the pause" do
-      clock.start!(0.1)
+      clock.start!(10)
+      time.advance(1)
       during = clock.pause do
-        sleep 0.15
+        time.advance(4)
         clock.remaining
       end
 
-      aggregate_failures do
-        expect(during).to be > 0.09
-        expect(clock.remaining).to be_within(0.03).of(0.09)
-        expect(clock.elapsed_ms).to be >= 150
-      end
+      expect([during, clock.remaining, clock.elapsed_ms]).to eq([9, 9, 5000])
     end
 
     it "runs through the pause when asked to" do
-      clock.start!(0.1)
-      clock.pause do
-        sleep 0.15
-        expect(clock.remaining(through_pauses: true)).to eq(0)
+      clock.start!(10)
+      read = clock.pause do
+        time.advance(4)
+        [clock.remaining(through_pauses: true), clock.remaining]
       end
+
+      expect(read).to eq([6, 10])
     end
 
     it "counts overlapping pauses on two threads once" do
-      clock.start!(0.1)
+      clock.start!(10)
+      entered = Concurrent::Event.new
       inner = Concurrent::Event.new
-      other = Thread.new { clock.pause { inner.wait(1) } }
-      sleep 0.02
-      clock.pause { sleep 0.1 }
-      sleep 0.05
+      other = Thread.new { clock.pause { entered.set && inner.wait(5) } }
+      entered.wait(5)
+      time.advance(1)
+      clock.pause { time.advance(2) }
+      time.advance(3)
       inner.set
-      other.join
+      other.join(5)
+      time.advance(4)
 
-      expect(clock.remaining).to be_within(0.03).of(0.09)
+      expect(clock.remaining).to eq(6)
     end
 
     it "does nothing before the start" do
@@ -87,33 +98,35 @@ RSpec.describe Busybee::Runner::TeardownClock do
     end
 
     it "stands still from a start inside it" do
-      clock.pause do
-        clock.start!(0.1)
-        sleep 0.05
-        expect(clock.remaining).to be_within(0.01).of(0.1)
+      during = clock.pause do
+        clock.start!(10)
+        time.advance(5)
+        clock.remaining
       end
+
+      expect([during, clock.remaining]).to eq([10, 10])
     end
   end
 
   describe "#counting" do
     it "runs the clock inside a pause, and not_counting stands it still again" do
-      clock.start!(0.2)
+      clock.start!(20)
       clock.pause do
-        sleep 0.05
+        time.advance(1)
         clock.counting do
-          sleep 0.05
-          clock.not_counting { sleep 0.05 }
+          time.advance(2)
+          clock.not_counting { time.advance(4) }
         end
       end
 
-      expect(clock.remaining).to be_within(0.03).of(0.15)
+      expect(clock.remaining).to eq(18)
     end
 
     it "changes nothing outside a pause" do
-      clock.start!(0.1)
-      clock.counting { sleep 0.05 }
+      clock.start!(10)
+      clock.counting { time.advance(3) }
 
-      expect(clock.remaining).to be_within(0.03).of(0.05)
+      expect(clock.remaining).to eq(7)
     end
   end
 end
