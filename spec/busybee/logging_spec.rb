@@ -4,7 +4,9 @@ require "concurrent"
 require "logger"
 require "stringio"
 
+require "busybee/hooks/metering"
 require "busybee/logging"
+require "busybee/runner/teardown_clock"
 
 RSpec.describe Busybee::Logging do
   let(:log_output) { StringIO.new }
@@ -515,6 +517,15 @@ RSpec.describe Busybee::Logging do
       holder.join(5)
 
       expect([raised, logger.output.lines]).to eq([nil, ["[busybee] trapped\n", "[busybee] holder\n"]])
+    end
+
+    # The trap runs on this thread, interrupting a hook that a stop's handback meters.
+    it "logs from a signal trap that interrupts a metered hook" do
+      raised = Busybee::Hooks::Metering.metered_by(Busybee::Runner::TeardownClock.new) do
+        Busybee::Hooks::Metering.as_user_code { trap_logging("trapped") }
+      end
+
+      expect([raised, logger.output]).to eq([nil, "[busybee] trapped\n"])
     end
 
     # A thread waiting its turn is killed only once it has written its line, so

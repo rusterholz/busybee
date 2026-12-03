@@ -142,7 +142,9 @@ A stop that busybee ends this way may skip the rest of your teardown hooks and i
 
 Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
 
-Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, outside `shutdown_wait_timeout`.
+Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and while busybee's own work handing it back doesn't count toward `shutdown_wait_timeout`, your hooks' time there does.
+
+A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until your orchestrator's SIGKILL ends it.
 
 If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
 

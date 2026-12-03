@@ -2,7 +2,7 @@
 
 require "busybee/testing"
 
-# Hooks.metered_by, with the teardown clock a stop's handbacks meter.
+# Hooks::Metering.metered_by, with the teardown clock a stop's handbacks meter.
 RSpec.describe "a metered hook run" do # rubocop:disable RSpec/DescribeClass
   let(:clock) { Busybee::Runner::TeardownClock.new }
   let(:target) { build_test_job(type: "metered") }
@@ -48,6 +48,18 @@ RSpec.describe "a metered hook run" do # rubocop:disable RSpec/DescribeClass
     clock.pause { Busybee::Hooks::Metering.metered_by(clock) { Busybee::Hooks.run(:on_job_not_executed, target) } }
 
     expect(clock.remaining).to be_within(0.03).of(0.25)
+  end
+
+  it "keeps a meter nested in a counted hook from losing a count it never took" do
+    Busybee.logger = Logger.new(StringIO.new).tap { |logger| logger.formatter = proc { sleep(0.15) && "" } }
+    inner = Busybee::Runner::TeardownClock.new
+    Busybee.on_job_not_executed do |_job|
+      inner.start!(0.3)
+      inner.pause { Busybee::Hooks::Metering.metered_by(inner) { Busybee::Logging.info("nested") } }
+    end
+    clock.pause { Busybee::Hooks::Metering.metered_by(clock) { Busybee::Hooks.run(:on_job_not_executed, target) } }
+
+    expect(inner.remaining).to be_within(0.03).of(0.3)
   end
 
   it "meters nothing outside the block" do

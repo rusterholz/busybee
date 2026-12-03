@@ -12,7 +12,7 @@ module Busybee
     # teardown has begun (or its run was refused), or sooner, when one worker's
     # stop is still running past its own deadline while another's has yet to
     # begin; that other worker, a perform included, then ends with the process.
-    # Each clock stands still while a handback pauses it, unless the fire alarm
+    # Each clock stands still for a handback's own work, unless the fire alarm
     # is up. It never touches a hook or the thread a hook runs on.
     class Watchdog
       GRACE_SECONDS = 0.1

@@ -13,12 +13,14 @@ module Busybee
       private_constant :METER, :COUNTED
 
       class << self
+        # Uncounted within: a count taken on an outer meter is never undone on this one.
         def metered_by(meter)
-          previous = Thread.current[METER]
+          previous = [Thread.current[METER], Thread.current[COUNTED]]
           Thread.current[METER] = meter
+          Thread.current[COUNTED] = false
           yield
         ensure
-          Thread.current[METER] = previous
+          Thread.current[METER], Thread.current[COUNTED] = previous
         end
 
         def as_user_code(&)

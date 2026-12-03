@@ -41,11 +41,20 @@ module Busybee
 
       private
 
-      # Busybee's own time, even from inside a metered hook.
+      # Busybee's own time, even from inside a metered hook. contained_log never
+      # raises, so what does here is the metering (a trap can't take the meter's
+      # lock): the line is then written unmetered.
       def log(level, message, carrier, error, context)
         Thread.handle_interrupt(DEFER_INTERRUPTS) do
-          Hooks::Metering.as_busybee_code { contained_log(level, message, carrier, error, context) }
+          written = false
+          Hooks::Metering.as_busybee_code do
+            contained_log(level, message, carrier, error, context)
+            written = true
+          end
+        rescue Exception # rubocop:disable Lint/RescueException
+          contained_log(level, message, carrier, error, context) unless written
         end
+        nil
       end
 
       def contained_log(level, message, carrier, error, context)

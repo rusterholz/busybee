@@ -67,6 +67,10 @@ module Busybee
       # however long it stood; nested and concurrent pauses count once.
       def pause(&) = adjusting(:@pauses, &)
 
+      # pause, for a stretch no one block spans: each pause! ends with one resume!.
+      def pause! = adjust(:@pauses, 1)
+      def resume! = adjust(:@pauses, -1)
+
       # Runs the block with the clock running, even inside a pause, while any
       # thread counts; not_counting undoes one count for a block nested in it.
       def counting(&) = adjusting(:@counting, &)
