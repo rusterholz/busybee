@@ -25,7 +25,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       polling_long_poll: ["polling_long_poll", started, [[0.5, "TERM"]]],
       hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
       slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
-    }.merge(multi_scenarios, overrun_scenarios(started))
+    }.merge(multi_scenarios, overrun_scenarios(started), handback_scenarios)
   end
 
   def self.multi_scenarios
@@ -33,7 +33,21 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       [name, [name.to_s, /Started OtherWorker/, []]]
     end.merge(%i[multi_term_polling_sibling multi_term_polling_sibling_hung_t1].to_h do |name|
       [name, [name.to_s, /OTHER PERFORM START/, [[0.1, "TERM"]]]]
+    end).merge(%w[streaming hybrid].to_h do |mode|
+      name = "multi_claim_closes_starting_#{mode}_sibling"
+      [name.to_sym, [name, /Started StopClaimsWorker/, []]]
     end)
+  end
+
+  # Handbacks while a stop runs; the last three hang on_job_not_executed.
+  def self.handback_scenarios
+    first_job = /Activated stop_claims job #1/
+    {
+      term_pump_handback_mid_perform: ["term_pump_handback_mid_perform", /PERFORM START/, [[0, "TERM"]]],
+      polling_term_not_executed_hang: ["polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
+      multi_polling_term_not_executed_hang: ["multi_polling_term_not_executed_hang", first_job, [[0, "TERM"]]],
+      hybrid_closed_not_executed_hang: ["hybrid_closed_not_executed_hang", /Stopping StopClaimsWorker/, []]
+    }
   end
 
   # Each hangs a hook past the fixture's 1-second shutdown_wait_timeout. A
@@ -179,6 +193,17 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       end
     end
 
+    it "finishes the perform in progress past the deadline when a job activated beside it stops the worker" do
+      run = run_of(:term_pump_handback_mid_perform)
+
+      aggregate_failures do
+        expect(run.exit_status).to eq(0), run.output
+        expect(run.busybee_lines.grep(/Completed|Handed back|Abandoning/)).
+          to eq(["[busybee] Handed back stop_claims job #2, StopClaimsWorker shutting down (sigterm)",
+                 "[busybee] Completed stop_claims job #1"])
+      end
+    end
+
     it "is lengthened by each handback the gateway is slow to answer" do
       run = run_of(:slow_handback)
 
@@ -218,6 +243,18 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       end
     end
 
+    %w[streaming hybrid].each do |mode|
+      it "closes a #{mode} worker's job stream that opens after another worker's own stop has begun" do
+        run = run_of(:"multi_claim_closes_starting_#{mode}_sibling")
+
+        aggregate_failures do
+          expect(run.exit_status).to eq(1), run.output
+          expect(run.output).not_to include("STREAMED other #50")
+          expect(run.busybee_lines).to include("[busybee] Stopped OtherWorker (unhealthy)")
+        end
+      end
+    end
+
     it "lets a polling worker finish its perform, then hand back the rest of its batch with the stop's reason" do
       run = run_of(:multi_claim_closes_polling_sibling_intake)
 
@@ -247,7 +284,10 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       multi_stop_requested_hang_then_stopping: [1, "StopClaimsWorker", "unhealthy", "on_worker_stop_requested"],
       multi_shutdown_hang_self_busy_sibling: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
       multi_shutdown_hang_self_sibling_closed: [1, "StopClaimsWorker", "unhealthy", "on_worker_shutdown"],
-      stopping_hang_swallowed: [0, "StopClaimsWorker", "sigterm", "on_worker_stopping"]
+      stopping_hang_swallowed: [0, "StopClaimsWorker", "sigterm", "on_worker_stopping"],
+      polling_term_not_executed_hang: [0, "StopClaimsWorker", "sigterm", "handing back jobs"],
+      multi_polling_term_not_executed_hang: [0, "StopClaimsWorker", "sigterm", "handing back jobs"],
+      hybrid_closed_not_executed_hang: [0, "StopClaimsWorker", "gateway_closed", "handing back jobs"]
     }.each do |name, (status, worker, reason, moment)|
       it "ends within it (#{name}), exiting #{status} by its reason, running at_exit, and saying what it left" do
         run = run_of(name)
@@ -270,7 +310,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     end
 
     %i[multi_stop_requested_hang_then_stopping multi_shutdown_hang_self_busy_sibling
-       stopping_hang_swallowed].each do |name|
+       stopping_hang_swallowed polling_term_not_executed_hang].each do |name|
       it "runs no more of any worker's stop, nor job hooks, once it gives up (#{name})" do
         run = run_of(name)
         after = run.output.lines.drop_while { |line| !line.include?("Abandoning") }

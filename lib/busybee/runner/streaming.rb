@@ -65,14 +65,14 @@ module Busybee
       # pump + buffer, or inline). Raises a worker Shutdown to signal an error exit.
       # The worker snapshot attributing the stream-open fetch goes stale over the
       # stream's life; execute-time re-seeding keeps the per-job worker current.
-      # A stop sets its reason before cease_intake takes the lock, so a stop whose
-      # close found no stream shows at the check, and a later one closes it unread.
+      # A stop or a sibling's close is flagged before cease_intake takes the lock,
+      # so one that found no stream shows at the check, which closes it unread.
       def run_loop
         stream = Client::Call.with_worker_status(worker_status) do
           @client.open_job_stream(job_type, job_timeout: @runtime_config.job_timeout)
         end
         @stop_lock.synchronize { @stream = stream }
-        return if intake_closed? # a stop as it opened found no stream: the teardown's cease_intake closes it
+        return cease_intake if intake_closed?
 
         if buffer?
           run_with_buffer

@@ -12,6 +12,9 @@ require_relative "../support/fault_injection_gateway"
 
 scenario = ARGV.fetch(0)
 multi = scenario.start_with?("multi_")
+batch_hang = scenario.end_with?("not_executed_hang") # a polled batch, its first job outlasting the announcement
+batch_given = Concurrent::AtomicBoolean.new(false)
+announced = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun
 gateway = FaultInjectionGateway.new.start
 feeds = Hash.new { |all, type| all[type] = Queue.new } # per job type; :end closes a stream, :unavailable fails it
 feed = feeds["stop_claims"]
@@ -30,11 +33,17 @@ gateway.on(:stream_activated_jobs) do |request|
       raise GRPC::Unavailable, "gateway went away" if item == :unavailable
 
       yielder << item
+      Busybee.logger.info("STREAMED #{request.type} ##{item.key}") # onto a stream still open
     end
   end
 end
 gateway.on(:activate_jobs) do |request|
   raise GRPC::Unavailable, "gateway went away" if scenario == "polling_gateway_stop_requested_hang"
+  if batch_hang && request.type == "stop_claims" && batch_given.make_true
+    next [Busybee::GRPC::ActivateJobsResponse.new(
+      jobs: [1, 2, 3].map { |key| FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
+    )]
+  end
 
   if request.type == "other" # whatever is queued as the request arrives, else nothing after the wait
     queued = []
@@ -46,7 +55,9 @@ gateway.on(:activate_jobs) do |request|
 end
 
 mode = { "polling_long_poll" => :polling, "hybrid_long_poll" => :hybrid,
-         "polling_gateway_stop_requested_hang" => :polling }.fetch(scenario, :streaming)
+         "polling_gateway_stop_requested_hang" => :polling, "polling_term_not_executed_hang" => :polling,
+         "multi_polling_term_not_executed_hang" => :polling,
+         "hybrid_closed_not_executed_hang" => :hybrid }.fetch(scenario, :streaming)
 Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
   job_type "stop_claims"
   worker_mode mode
@@ -57,7 +68,8 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     when "error_after_term" then sleep(1.0) && raise(NotImplementedError, "not here")
     when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self",
          "multi_stop_requested_hang_then_stopping", "multi_shutdown_hang_self_busy_sibling",
-         "multi_claim_closes_sibling_intake"
+         "multi_claim_closes_sibling_intake", "multi_claim_closes_starting_streaming_sibling",
+         "multi_claim_closes_starting_hybrid_sibling"
       raise Busybee::Worker::Shutdown, "replica lag"
     when "multi_shutdown_hang_self_sibling_closed", "multi_claim_closes_polling_sibling_intake"
       sleep 0.3
@@ -69,9 +81,10 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
 end)
 polling_sibling = %w[multi_claim_closes_polling_sibling_intake multi_term_polling_sibling
                      multi_term_polling_sibling_hung_t1].include?(scenario)
+other_mode = scenario.include?("hybrid_sibling") ? :hybrid : :streaming
 Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
   job_type "other"
-  worker_mode polling_sibling ? :polling : :streaming
+  worker_mode polling_sibling ? :polling : other_mode
   polling(request_timeout: 200) if polling_sibling
   define_method(:perform) do
     Busybee.logger.info("OTHER PERFORM START")
@@ -92,7 +105,8 @@ when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
      "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang",
      "stopping_hang_swallowed", "multi_stop_requested_hang_slow_sibling", "multi_term_polling_sibling",
-     "multi_term_polling_sibling_hung_t1" then nil
+     "multi_term_polling_sibling_hung_t1", "polling_term_not_executed_hang", "multi_polling_term_not_executed_hang",
+     "hybrid_closed_not_executed_hang" then nil
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
@@ -128,6 +142,30 @@ when "shutdown_hang", "term_shutdown_hang" then Busybee.on_worker_shutdown { sle
 when "multi_stop_requested_hang_self" then Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sleep 30 }
 when "multi_stop_requested_hang_slow_sibling"
   Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { sleep 30 }
+when "polling_term_not_executed_hang", "multi_polling_term_not_executed_hang", "hybrid_closed_not_executed_hang"
+  Busybee.before_perform(worker_class: "StopClaimsWorker") do |job|
+    next unless job.key == 1
+
+    feed << :end if mode == :hybrid # the gateway closes the stream as the first job runs
+    announced.wait(5)
+  end
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { announced.set }
+  Busybee.on_job_not_executed(worker_class: "StopClaimsWorker") { sleep 30 }
+when "term_pump_handback_mid_perform" # the pump hands job #2 back while the signal's hook still runs
+  Busybee.before_perform { |_job| Busybee.logger.info("PERFORM START") && sleep(2) }
+  Busybee.on_worker_stop_requested { announced.set && sleep(0.5) }
+  Busybee.on_job_activated do |job|
+    raise Busybee::Worker::Shutdown, "replica lag" if job.key == 2 && announced.wait(5)
+  end
+when "multi_claim_closes_starting_streaming_sibling", "multi_claim_closes_starting_hybrid_sibling"
+  # the sibling is still starting as this worker's stop begins, and a job for it
+  # arrives while that stop is still running
+  Busybee.on_worker_started(worker_class: "OtherWorker") { announced.wait(5) }
+  Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { announced.set && sleep(0.3) }
+  Busybee.on_worker_stopping(worker_class: "StopClaimsWorker") do
+    feeds["other"] << FaultInjectionGateway.activated_job(type: "other", key: 50)
+    sleep 0.3
+  end
 when "multi_stop_requested_hang_then_stopping" # the hook that hangs once hangs again
   Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { sleep 30 }
   Busybee.on_worker_stopping(worker_class: "StopClaimsWorker") { Busybee.logger.info("LATE HOOK") && sleep(30) }

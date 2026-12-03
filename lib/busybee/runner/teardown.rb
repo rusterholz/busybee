@@ -63,15 +63,18 @@ module Busybee
         @stop_announced.wait(teardown_seconds_left)
       end
 
-      # A handback comes after this stop's reason and its T1, as T2 does.
+      # A handback comes after this stop's reason and its T1, as T2 does. On the
+      # run's own thread no perform is in progress, nor will be, so the deadline
+      # starts here, whoever announced; a pump's handback only waits. The
+      # teardown names its own moments from here on.
       def await_stop_before_handback
         await_stop_claim
         announce_stop_here
-        return if @stop_announced.set?
-
-        start_teardown_clock
-        await_announcement
-        @teardown_moment.set(nil) # back in the loop, not yet tearing down
+        if Thread.current.equal?(@run_thread)
+          start_teardown_clock
+          @teardown_moment.set("handing back jobs")
+        end
+        @stop_announced.wait(teardown_seconds_left)
       end
 
       # T0, outside run!'s ensure: an escalation from it aborts the start, so the

@@ -470,7 +470,7 @@ A worker process run has four observable moments, in order:
 | Hook | Fires when |
 |------|-----------|
 | `on_worker_started` | the run began; the worker is about to start fetching jobs |
-| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash; fires once per run, on the thread that began the stop, or, in a multi-worker process, on the worker's own thread if it is ready to stop first (see [Keep Hook Bodies Fast](#keep-hook-bodies-fast)); `on_worker_stopping`, and any job the worker hands back with its `on_job_not_executed`, wait for it, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout). A stop that lands as the worker is starting may be announced before `on_worker_started` fires |
+| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash; fires once per run, on the thread that began the stop, or on the worker's own thread if it is ready to stop first (see [Keep Hook Bodies Fast](#keep-hook-bodies-fast)); `on_worker_stopping`, and any job the worker hands back with its `on_job_not_executed`, wait for it, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout). A stop that lands as the worker is starting may be announced before `on_worker_started` fires |
 | `on_worker_stopping` | the worker began its shutdown drain: intake is closed and the job in flight has finished; jobs still buffered go back next |
 | `on_worker_shutdown` | the run is over; the closing snapshot carries the final counters, `reason`, and `error` |
 
@@ -489,13 +489,13 @@ sequenceDiagram
     end
     S->>R: stop (a signal, a health trigger, your code, the gateway, a crash)
     Note over R: intake closes
-    S->>H: on_worker_stop_requested, on the thread that began the stop
+    S->>H: on_worker_stop_requested, on the thread that began the stop or the worker's own
     Note over R: the job in flight finishes
+    Note over R: on_worker_stop_requested finishes<br/>(waited up to shutdown_wait_timeout)
     loop each other job already in hand (such as the rest of a poll's batch)
         R->>E: hand the job back
         R->>H: on_job_not_executed
     end
-    Note over R: on_worker_stop_requested finishes<br/>(waited up to shutdown_wait_timeout)
     R->>H: on_worker_stopping
     loop each job still in the buffer (buffered streaming and hybrid workers)
         R->>E: hand the job back
@@ -504,7 +504,7 @@ sequenceDiagram
     R->>H: on_worker_shutdown
 ```
 
-After a forced `kill!` or an error the process can't recover from, busybee may skip any of them, or let them overlap, to get out fast. Otherwise each fires exactly once, in order, unless the stop is abandoned at `shutdown_wait_timeout`, which skips the ones it hadn't reached (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
+After a forced `kill!` or an error the process can't recover from, busybee may skip any of them, or let them overlap, to get out fast. Otherwise each fires exactly once, unless the stop is abandoned at `shutdown_wait_timeout`, which skips the ones it hadn't reached (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)). They fire in the order above, except that a stop landing as the worker is starting may fire `on_worker_stop_requested` before `on_worker_started`.
 
 Lifecycle hooks, these and the job hooks alike, are no substitute for logging and operational monitoring, and they aren't guaranteed to fire in every terminal situation.
 
