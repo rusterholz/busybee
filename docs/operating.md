@@ -144,7 +144,7 @@ Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kuberne
 
 Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and while busybee's own work handing it back doesn't count toward `shutdown_wait_timeout`, your hooks' time there does.
 
-A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until your orchestrator's SIGKILL ends it.
+A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator's SIGKILL.
 
 If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
 
