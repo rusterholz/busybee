@@ -15,7 +15,7 @@ module Busybee
     # Each clock stands still for a handback's own work, unless the fire alarm
     # is up. It never touches a hook or the thread a hook runs on.
     class Watchdog
-      GRACE_SECONDS = 0.1
+      GRACE_SECONDS = 0.5
       private_constant :GRACE_SECONDS
 
       def initialize(runners, &on_expiry)

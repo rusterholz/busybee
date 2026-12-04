@@ -877,6 +877,24 @@ RSpec.describe Busybee::CLI do
           expect(release).not_to be_set
         end
       end
+
+      # The run's wait for the announcement ends at the deadline, but its thread
+      # resumes 0.2 s late, as a loaded machine's can.
+      it "exits on its own when its thread resumes late from that wait" do
+        allow(Busybee::Runner).to receive(:for).and_wrap_original do |original, *args, **kwargs|
+          original.call(*args, **kwargs).tap do |runner|
+            allow(runner).to receive(:await_announcement).and_wrap_original do |wait|
+              wait.call.tap { sleep 0.2 }
+            end
+          end
+        end
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { cli.run }.not_to raise_error
+      end
     end
 
     # The watchdog ending a run in this very process: what reaches the caller is

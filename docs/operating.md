@@ -133,7 +133,7 @@ A graceful stop waits for:
 Once the `perform` in progress has finished, the rest of the stop gets `shutdown_wait_timeout`, not counting busybee's own work handing jobs back. A stop still running when that has passed, a hook that never returns, say, is ended by the `busybee` command: it logs which worker it gave up on, and where, then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers. If one of your hooks catches that exit and is still running 5 seconds later, the process ends without them:
 
 ```
-W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20003 ms, still in on_worker_shutdown
+W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20512 ms, still in on_worker_shutdown
 ```
 
 A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, unless that worker is ready to stop first and fires its own, so a slow one delays no other worker's stop. There, every worker stops taking jobs as soon as any worker's stop begins, so each is left with only the `perform` it has in progress. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that `perform` is cut short, and its job comes back once its `job_timeout` lapses. [Sizing](#sizing-the-grace-period) `shutdown_wait_timeout` to your code keeps that from happening.
