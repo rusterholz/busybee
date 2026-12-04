@@ -39,6 +39,7 @@ module CliStopClaims
       started = start(waiter.pid, lines, trigger, signals, timeout)
       status = finish(waiter, timeout)
       reader.join(5)
+      collected << "(no output)\n" if collected.empty? # an empty failure message crashes RSpec's report
       Run.new(collected, status, now - started)
     end
   end

@@ -46,6 +46,26 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
 
   def polls(type) = gateway.received(:activate_jobs).count { |request| request.type == type }
 
+  # Until the condition holds, for up to seconds: a handshake with threads the spec can't signal.
+  def await(seconds = 3)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+    sleep 0.005 until yield || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+  end
+
+  # The first worker stays in a perform until the example releases it, so only
+  # the stopping thread can run its on_worker_stop_requested, and it never
+  # finishes its run to cascade a stop to the next worker.
+  def keep_alpha_performing(performing)
+    held = release
+    gateway.on(:stream_activated_jobs) do
+      Enumerator.new do |yielder|
+        yielder << FaultInjectionGateway.activated_job(type: "alpha", key: 1)
+        held.wait(5)
+      end
+    end
+    Busybee.before_perform(worker_class: "AlphaWorker") { |_job| performing.set && held.wait(5) }
+  end
+
   # Past the deadline, whichever thread runs it: the cascade's, or the worker's own.
   context "when one worker's stream ends and its sibling's on_worker_stop_requested is slow" do
     before do
@@ -68,13 +88,17 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
 
   context "when the first worker's on_worker_stop_requested is slow" do
     let(:moments) { Concurrent::Array.new }
+    let(:alpha_performing) { Concurrent::Event.new }
 
     before do
-      gateway.on(:stream_activated_jobs) do
-        Enumerator.new { |_yielder| release.wait(5) }
-      end
+      keep_alpha_performing(alpha_performing)
       log = moments
-      Busybee.on_worker_stop_requested(worker_class: "AlphaWorker") { |_status| sleep hook_seconds }
+      # Slow, and still running when the next worker is ready to stop: it ends
+      # only once that worker has fired its own.
+      Busybee.on_worker_stop_requested(worker_class: "AlphaWorker") do |_status|
+        sleep hook_seconds
+        await { log.any? }
+      end
       %i[on_worker_stop_requested on_worker_stopping on_worker_shutdown].each do |moment|
         Busybee.public_send(moment, worker_class: "BetaWorker") { |_status| log << [moment, Thread.current] }
       end
@@ -83,15 +107,16 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
     # Returns how many times the polling worker asked for jobs while the slow
     # hook ran.
     def stop_during_polling
-      threads = [Thread.new { runner.run! }]
-      sleep 0.01 until polls("beta") >= 2
+      threads = [start_run]
       threads << Thread.new { runner.stop!(reason: :sigterm) }
-      polls_during_hook = polls_between(0.05, 0.15)
-      threads.each { |thread| thread.join(3) }
-      polls_during_hook
+      polls_between(0.05, 0.15).tap { await { moments.size >= 3 } }
     ensure
       release.set
+      threads&.each { |thread| thread.join(3) }
     end
+
+    # Once the polling worker is asking for jobs and the first worker is in its perform.
+    def start_run = Thread.new { runner.run! }.tap { await { polls("beta") >= 2 && alpha_performing.set? } }
 
     def polls_between(from, to)
       sleep from
@@ -119,9 +144,11 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
   context "when the first worker's on_worker_stop_requested hangs" do
     let(:moments) { Concurrent::Array.new }
     let(:performing) { Concurrent::Event.new }
+    let(:alpha_performing) { Concurrent::Event.new }
+    let(:beta_thread) { Concurrent::AtomicReference.new }
 
     before do
-      gateway.on(:stream_activated_jobs) { Enumerator.new { |_yielder| release.wait(5) } }
+      keep_alpha_performing(alpha_performing)
       gateway.on(:fail_job) { Busybee::GRPC::FailJobResponse.new }
       batch = [1, 2].map { |key| FaultInjectionGateway.activated_job(type: "beta", key: key) }
       gateway.on(:activate_jobs) do |request|
@@ -131,8 +158,15 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
       end
       held = release
       started = performing
+      beta = runner.runners.last
+      own = beta_thread
       Busybee.on_worker_stop_requested(worker_class: "AlphaWorker") { |_status| held.wait(5) }
-      Busybee.before_perform(worker_class: "BetaWorker") { |_job| started.set && sleep(0.2) }
+      # The first job is in perform until the stop is claimed, so the second is left to hand back.
+      Busybee.before_perform(worker_class: "BetaWorker") do |_job|
+        own.set(Thread.current)
+        started.set
+        await { beta.stopping? }
+      end
       log = moments
       %i[on_worker_stop_requested on_worker_stopping on_worker_shutdown on_job_not_executed].each do |moment|
         Busybee.public_send(moment, worker_class: "BetaWorker") { |_target| log << [moment, Thread.current] }
@@ -141,14 +175,16 @@ RSpec.describe Busybee::Runner::Multi, "#stop!", :gateway do
 
     it "lets the next worker fire its own moments on its own thread, in order, once each" do
       run_thread = Thread.new { runner.run! }
-      performing.wait(3)
+      await { performing.set? && alpha_performing.set? }
       stopper = Thread.new { runner.stop!(reason: :sigterm) }
-      run_thread.join(3)
+      await { moments.size >= 4 }
 
-      expect([moments.map(&:first), moments.map(&:last).uniq.size, stopper.alive?]).
-        to eq([%i[on_worker_stop_requested on_job_not_executed on_worker_stopping on_worker_shutdown], 1, true])
+      expect([moments.map(&:first), moments.map(&:last).uniq, stopper.alive?]).
+        to eq([%i[on_worker_stop_requested on_job_not_executed on_worker_stopping on_worker_shutdown],
+               [beta_thread.get], true])
     ensure
       release.set
+      [run_thread, stopper].compact.each { |thread| thread.join(3) }
     end
   end
 end

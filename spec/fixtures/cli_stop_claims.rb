@@ -16,6 +16,9 @@ batch_hang = scenario.end_with?("not_executed_hang") # a polled batch, its first
 batch_given = Concurrent::AtomicBoolean.new(false)
 announced = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun
 sibling_stopping = Concurrent::Event.new # OtherWorker's on_worker_stop_requested has begun
+stop_begun = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun, every intake closed
+other_performing = Concurrent::Event.new # OtherWorker is in a perform
+claimer_performing = Concurrent::Event.new # StopClaimsWorker is in a perform
 gateway = FaultInjectionGateway.new.start
 feeds = Hash.new { |all, type| all[type] = Queue.new } # per job type; :end closes a stream, :unavailable fails it
 feed = feeds["stop_claims"]
@@ -51,7 +54,11 @@ gateway.on(:activate_jobs) do |request|
     queued << feeds["other"].pop until feeds["other"].empty?
     next [Busybee::GRPC::ActivateJobsResponse.new(jobs: queued)] if queued.any?
   end
-  sleep(request.type == "other" ? 0.2 : 3) if request.requestTimeout.positive? # hybrid's drain asks for none
+  next [] unless request.requestTimeout.positive? # hybrid's drain asks for none
+  next sleep(0.2) && [] if request.type == "other"
+
+  Busybee.logger.info("LONG POLL OPEN") # a trigger: the request is open for 3 s
+  sleep 3
   []
 end
 
@@ -59,21 +66,28 @@ mode = { "polling_long_poll" => :polling, "hybrid_long_poll" => :hybrid,
          "polling_gateway_stop_requested_hang" => :polling, "polling_term_not_executed_hang" => :polling,
          "multi_polling_term_not_executed_hang" => :polling,
          "hybrid_closed_not_executed_hang" => :hybrid }.fetch(scenario, :streaming)
+# StopClaimsWorker's perform, in progress as the stop begins, then this long; the
+# kill or the signal ends the 5-second ones.
+in_perform_at_stop = %w[slow_perform slow_handback multi_stop_requested_hang_slow_sibling error_after_term]
+perform_seconds = { "slow_perform" => 0.5, "slow_handback" => 0.5, "multi_stop_requested_hang_slow_sibling" => 0.5,
+                    "second_signal_kill" => 5, "sighup_busy" => 5 }
 Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
   job_type "stop_claims"
   worker_mode mode
   polling(request_timeout: 3000) if mode == :polling
   define_method(:perform) do
+    claimer_performing.set
+    stop_begun.wait(5) if in_perform_at_stop.include?(scenario)
+    sleep(perform_seconds.fetch(scenario, 0))
     case scenario
-    when "slow_perform", "second_signal_kill", "slow_handback", "sighup_busy" then sleep 1.0
-    when "error_after_term" then sleep(1.0) && raise(NotImplementedError, "not here")
+    when "error_after_term" then raise NotImplementedError, "not here"
     when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self",
          "multi_stop_requested_hang_then_stopping", "multi_shutdown_hang_self_busy_sibling",
          "multi_claim_closes_sibling_intake", "multi_claim_closes_starting_streaming_sibling",
          "multi_claim_closes_starting_hybrid_sibling", "multi_shutdown_hang_self_sibling_closed"
       raise Busybee::Worker::Shutdown, "replica lag"
     when "multi_claim_closes_polling_sibling_intake"
-      sleep 0.3
+      other_performing.wait(5)
       raise Busybee::Worker::Shutdown, "replica lag"
     when "crash" then raise NotImplementedError, "poison"
     end
@@ -82,15 +96,19 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
 end)
 polling_sibling = %w[multi_claim_closes_polling_sibling_intake multi_term_polling_sibling
                      multi_term_polling_sibling_hung_t1].include?(scenario)
+slow_sibling = scenario == "multi_stop_requested_hang_slow_sibling"
 other_mode = scenario.include?("hybrid_sibling") ? :hybrid : :streaming
 Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
   job_type "other"
   worker_mode polling_sibling ? :polling : other_mode
   polling(request_timeout: 200) if polling_sibling
   define_method(:perform) do
+    claimer_performing.wait(5) if slow_sibling # both in perform by this one's START line
     Busybee.logger.info("OTHER PERFORM START")
+    other_performing.set
+    stop_begun.wait(5) if polling_sibling || slow_sibling # in perform as the stop begins
     sleep({ "multi_shutdown_hang_self_busy_sibling" => 30,
-            "multi_stop_requested_hang_slow_sibling" => 2 }.fetch(scenario) { polling_sibling ? 0.5 : 0 })
+            "multi_stop_requested_hang_slow_sibling" => 1.5 }.fetch(scenario, 0))
     {}
   end
 end)
@@ -105,15 +123,19 @@ case scenario
 when "gateway_error", "multi_stop_requested_hang_self" then feed << :unavailable
 when "idle", "second_signal", "polling_long_poll", "hybrid_long_poll", "term_shutdown_hang",
      "stop_requested_hang", "multi_stop_requested_hang", "polling_gateway_stop_requested_hang",
-     "stopping_hang_swallowed", "multi_stop_requested_hang_slow_sibling", "multi_term_polling_sibling",
+     "stopping_hang_swallowed", "multi_term_polling_sibling",
      "multi_term_polling_sibling_hung_t1", "polling_term_not_executed_hang", "multi_polling_term_not_executed_hang",
      "hybrid_closed_not_executed_hang" then nil
+when "multi_stop_requested_hang_slow_sibling"
+  feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: 1)
 else [1, 2, 3].each { |key| feed << FaultInjectionGateway.activated_job(type: "stop_claims", key: key) }
 end
 
 Busybee.on_worker_shutdown do |status|
   Busybee.logger.info("STATUS #{status.worker_class.name} reason=#{status.reason}")
 end
+# First of its kind, so it fires ahead of any scenario's slow or hung one.
+Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { stop_begun.set }
 case scenario
 when "second_signal", "stop_requested_hang", "multi_stop_requested_hang", "unhealthy_stop_requested_hang",
      "polling_gateway_stop_requested_hang"
@@ -157,7 +179,7 @@ when "polling_term_not_executed_hang", "multi_polling_term_not_executed_hang", "
   Busybee.on_worker_stop_requested(worker_class: "StopClaimsWorker") { announced.set }
   Busybee.on_job_not_executed(worker_class: "StopClaimsWorker") { sleep 30 }
 when "handback_slow_matching" # busybee's own work per handback outlasts the deadline; the hook is fast
-  Busybee.before_perform { |_job| sleep 0.3 }
+  Busybee.before_perform { |_job| stop_begun.wait(5) } # #1 in perform as the stop begins, #2 and #3 go back
   not_executed = proc { |job| Busybee.logger.info("NOT EXECUTED ##{job.key}") }
   Busybee.on_job_not_executed(&not_executed)
   Busybee::Hooks::Filters.singleton_class.prepend(Module.new do
@@ -167,11 +189,14 @@ when "handback_slow_matching" # busybee's own work per handback outlasts the dea
     end
   end)
 when "handback_call_hook_hang"
-  Busybee.before_perform { |_job| sleep 0.3 }
+  Busybee.before_perform { |_job| stop_begun.wait(5) }
   Busybee.before_call(rpc: :fail_job) { |_call| sleep 30 }
 when "term_pump_handback_mid_perform" # the pump hands job #2 back while the signal's hook still runs
   performing = Concurrent::Event.new
-  Busybee.before_perform { |_job| performing.set && Busybee.logger.info("PERFORM START") && sleep(2) }
+  Busybee.before_perform do |_job| # past the deadline from when the stop begins
+    performing.set && Busybee.logger.info("PERFORM START")
+    announced.wait(5) && sleep(1.5)
+  end
   Busybee.on_worker_stop_requested { announced.set && sleep(0.5) }
   Busybee.on_job_activated do |job|
     next unless job.key == 2 && performing.wait(5)

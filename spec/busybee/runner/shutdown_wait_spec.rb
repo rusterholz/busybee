@@ -36,10 +36,21 @@ RSpec.describe "a worker waiting out its shutdown", :gateway do # rubocop:disabl
 
   # The gateway closes the stream, so the pump announces the stop, and its
   # on_worker_stop_requested hook holds the pump for 5 s, or until the example ends.
+  # The stream ends only once the job is in perform, which lasts until that hook
+  # begins, so the pump is the thread announcing.
   describe "for a stream reader still busy when the worker drains" do
     before do
       held = release
-      Busybee.on_worker_stop_requested { |_status| held.wait(5) }
+      performing = Concurrent::Event.new
+      announcing = Concurrent::Event.new
+      gateway.on(:stream_activated_jobs) do
+        Enumerator.new do |yielder|
+          yielder << FaultInjectionGateway.activated_job(type: "shutdown_wait", key: 1)
+          performing.wait(5)
+        end
+      end
+      Busybee.before_perform { |_job| performing.set && announcing.wait(5) }
+      Busybee.on_worker_stop_requested { |_status| announcing.set && held.wait(5) }
     end
 
     it "stops waiting after shutdown_wait_timeout" do

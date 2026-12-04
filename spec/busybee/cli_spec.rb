@@ -538,17 +538,18 @@ RSpec.describe Busybee::CLI do
 
     it "can be ended at exit, even when its trap interrupted a log write" do
       held = release
+      stopping = Concurrent::Event.new
       runner = instance_double(Busybee::Runner::Polling)
-      allow(runner).to receive(:stop!) { held.wait(5) }
+      allow(runner).to receive(:stop!) { stopping.set && held.wait(10) } # past the join below
       allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
       cli.instance_variable_set(:@runner, runner)
       cli.send(:setup_signal_handlers!)
       Thread.handle_interrupt(Object => :never) { traps.fetch("TERM").call }
       thread = cli.instance_variable_get(:@signal_threads).first
-      sleep 0.05
+      stopping.wait(5)
       thread.kill
 
-      expect(thread.join(1)).to eq(thread)
+      expect(thread.join(3)).to eq(thread)
     end
   end
 
@@ -928,21 +929,25 @@ RSpec.describe Busybee::CLI do
       end
 
       # A hook that catches the exit and keeps going past the forced-exit wait.
+      # It holds on until the forced exit comes, or for 2 s, ten times that wait.
       context "when a hook holds on to the command's thread" do
         let(:swallowed) { Concurrent::Event.new }
+        let(:forced) { Concurrent::Event.new }
         let(:stopping_hook) do
           caught = swallowed
+          exited = forced
           proc do |_status|
             sleep 5
           rescue Busybee::CLI::AbortStop
             caught.set
-            sleep 0.6
+            exited.wait(2)
           end
         end
 
         before do
           stub_const("Busybee::CLI::Stopping::FORCED_EXIT_WAIT_SECONDS", 0.2)
-          allow(cli).to receive(:exit!)
+          exited = forced
+          allow(cli).to receive(:exit!) { exited.set }
           Thread.new do
             started.wait(5)
             traps.fetch("TERM").call

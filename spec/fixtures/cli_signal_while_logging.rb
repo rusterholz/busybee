@@ -40,7 +40,7 @@ def register_hooks(scenario)
     Busybee.logger.info("#{scenario} started")
   end
   Busybee.on_worker_stop_requested do |status|
-    sleep({ "slow_stop_requested" => 0.6, "hung_stop_requested" => 30 }.fetch(scenario, 0))
+    sleep({ "slow_stop_requested" => 0.3, "hung_stop_requested" => 30 }.fetch(scenario, 0))
     Busybee.logger.info("#{scenario} stop requested: #{status.reason}")
   end
   Busybee.on_worker_stopping { |_status| raise NoMemoryError, "out of memory" } if scenario == "hung_stop_requested"

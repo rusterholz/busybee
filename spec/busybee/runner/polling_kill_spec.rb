@@ -8,6 +8,9 @@ RSpec.describe "a forced stop mid-way through a polled batch", :gateway do # rub
   around { |example| isolate_busybee_hooks { example.run } }
 
   let(:started) { Queue.new }
+  let(:release) { Concurrent::Event.new }
+
+  after { release.set }
 
   before do
     jobs = [1, 2, 3].map { |key| FaultInjectionGateway.activated_job(type: "polling_kill", key: key) }
@@ -19,12 +22,13 @@ RSpec.describe "a forced stop mid-way through a polled batch", :gateway do # rub
 
   def runner_for(mode)
     started = self.started
+    held = release
     klass = Class.new(Busybee::Worker) do
       job_type "polling_kill"
       worker_mode mode
-      define_method(:perform) do
+      define_method(:perform) do # the batch's first job, still in perform as the kill lands
         started << job.key
-        sleep 0.5
+        held.wait(5)
         {}
       end
     end
@@ -39,6 +43,7 @@ RSpec.describe "a forced stop mid-way through a polled batch", :gateway do # rub
         started.pop
         runner.stop!(reason: :sigterm)
         runner.kill!
+        release.set
         thread.join(5)
       end
 

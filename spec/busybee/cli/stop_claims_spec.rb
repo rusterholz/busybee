@@ -22,7 +22,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       no_such_worker: ["no_such_worker", nil, []],
       second_signal: ["second_signal", started, [[0, "TERM"], [0.5, "TERM"]]],
       second_signal_kill: ["second_signal_kill", activated, [[0.1, "TERM"], [0.2, "TERM"]]],
-      polling_long_poll: ["polling_long_poll", started, [[0.5, "TERM"]]],
+      polling_long_poll: ["polling_long_poll", /LONG POLL OPEN/, [[0, "TERM"]]],
       hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
       slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
     }.merge(multi_scenarios, overrun_scenarios(started), handback_scenarios)
@@ -210,7 +210,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
     it "is lengthened by each handback the gateway is slow to answer" do
       run = run_of(:slow_handback)
 
-      expect([run.exit_status, run.busybee_lines.grep(/Handed back/).size, run.seconds]).to match([0, 2, be > 2.5]),
+      expect([run.exit_status, run.busybee_lines.grep(/Handed back/).size, run.seconds]).to match([0, 2, be > 2]),
                                                                                             run.output
     end
   end
