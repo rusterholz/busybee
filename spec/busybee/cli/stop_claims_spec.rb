@@ -297,8 +297,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
         run = run_of(name)
 
         aggregate_failures do
-          expect([run.exit_status, run.seconds_between(/Stopping/, /Abandoning/)]).to match([status, be < 1.6]),
-                                                                                      run.output
+          own_stop = run.seconds_between(/Stopping #{worker} /, /Abandoning/) # a deadline is 1.1 s with grace
+          expect([run.exit_status, own_stop]).to match([status, be < 1.9]), run.output
           expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 0.5, be < 4]), run.output
           line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
           expect(abandoned(run)).to include(line), run.output

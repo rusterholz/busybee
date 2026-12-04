@@ -15,6 +15,7 @@ multi = scenario.start_with?("multi_")
 batch_hang = scenario.end_with?("not_executed_hang") # a polled batch, its first job outlasting the announcement
 batch_given = Concurrent::AtomicBoolean.new(false)
 announced = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun
+sibling_stopping = Concurrent::Event.new # OtherWorker's on_worker_stop_requested has begun
 gateway = FaultInjectionGateway.new.start
 feeds = Hash.new { |all, type| all[type] = Queue.new } # per job type; :end closes a stream, :unavailable fails it
 feed = feeds["stop_claims"]
@@ -69,9 +70,9 @@ Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
     when "unhealthy", "shutdown_hang", "unhealthy_stop_requested_hang", "multi_shutdown_hang_self",
          "multi_stop_requested_hang_then_stopping", "multi_shutdown_hang_self_busy_sibling",
          "multi_claim_closes_sibling_intake", "multi_claim_closes_starting_streaming_sibling",
-         "multi_claim_closes_starting_hybrid_sibling"
+         "multi_claim_closes_starting_hybrid_sibling", "multi_shutdown_hang_self_sibling_closed"
       raise Busybee::Worker::Shutdown, "replica lag"
-    when "multi_shutdown_hang_self_sibling_closed", "multi_claim_closes_polling_sibling_intake"
+    when "multi_claim_closes_polling_sibling_intake"
       sleep 0.3
       raise Busybee::Worker::Shutdown, "replica lag"
     when "crash" then raise NotImplementedError, "poison"
@@ -125,7 +126,11 @@ when "stopping_hang_swallowed" # a hook whose own rescue catches the command's e
   end
 when "multi_shutdown_hang_self" then Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
 when "multi_shutdown_hang_self_sibling_closed" # the sibling stops first, this one before its cascade
-  Busybee.on_job_activated(worker_class: "StopClaimsWorker") { |_job| feeds["other"] << :end }
+  Busybee.before_perform(worker_class: "StopClaimsWorker") do |_job| # perform then raises a Shutdown
+    feeds["other"] << :end
+    sibling_stopping.wait(5)
+  end
+  Busybee.on_worker_stop_requested(worker_class: "OtherWorker") { sibling_stopping.set }
   Busybee.on_worker_stopping(worker_class: "OtherWorker") { sleep 0.6 }
   Busybee.on_worker_shutdown(worker_class: "StopClaimsWorker") { sleep 30 }
 when "multi_claim_closes_sibling_intake", "multi_claim_closes_polling_sibling_intake"
