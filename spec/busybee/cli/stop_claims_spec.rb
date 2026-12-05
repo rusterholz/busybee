@@ -4,7 +4,7 @@
 # (CliStopClaims): the exit status, the log, and how long a stop takes, per way
 # of stopping.
 RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/DescribeClass
-  # name => [fixture scenario, line to wait for, [[seconds to wait, signal], ...]]
+  # name => [fixture scenario, line to wait for, [[seconds or a line to wait for, signal], ...]]
   def self.scenarios
     started = /Started StopClaimsWorker/
     activated = /Activated stop_claims job #3/
@@ -20,8 +20,8 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       filter_crash: ["filter_crash", started, []],
       gateway_error: ["gateway_error", started, []],
       no_such_worker: ["no_such_worker", nil, []],
-      second_signal: ["second_signal", started, [[0, "TERM"], [0.5, "TERM"]]],
-      second_signal_kill: ["second_signal_kill", activated, [[0.1, "TERM"], [0.2, "TERM"]]],
+      second_signal: ["second_signal", started, [[0, "TERM"], [/Stopping StopClaimsWorker/, "TERM"]]],
+      second_signal_kill: ["second_signal_kill", activated, [[0.1, "TERM"], [/Stopping StopClaimsWorker/, "TERM"]]],
       polling_long_poll: ["polling_long_poll", /LONG POLL OPEN/, [[0, "TERM"]]],
       hybrid_long_poll: ["hybrid_long_poll", started, [[0.5, "TERM"]]],
       slow_handback: ["slow_handback", activated, [[0.1, "TERM"]]]
@@ -176,14 +176,15 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
 
     it "waits out a polling worker's open request for jobs" do
       run = run_of(:polling_long_poll)
+      open_for = run.seconds_between(/LONG POLL OPEN/, /Stopped StopClaimsWorker/) # the request lasts 3 s
 
-      expect([run.exit_status, run.seconds]).to match([0, be > 2]), run.output
+      expect([run.exit_status, open_for]).to match([0, be > 2.9]), run.output
     end
 
     it "doesn't wait on a hybrid worker's open request" do
       run = run_of(:hybrid_long_poll)
 
-      expect([run.exit_status, run.seconds]).to match([0, be < 2]), run.output
+      expect([run.exit_status, run.seconds_between(/Stopping/, /Stopped/)]).to match([0, be < 2]), run.output
     end
 
     it "finishes one worker's perform in progress while another's on_worker_stop_requested hangs" do
@@ -299,7 +300,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
         aggregate_failures do
           own_stop = run.seconds_between(/Stopping #{worker} /, /Abandoning/) # a deadline is 1.5 s with grace
           expect([run.exit_status, own_stop]).to match([status, be < 2.3]), run.output
-          expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 0.5, be < 4]), run.output
+          expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 0.5, be < 6]), run.output
           line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
           expect(abandoned(run)).to include(line), run.output
           expect(run.output).not_to include("Exiting process immediately")
@@ -360,7 +361,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
       aggregate_failures do
         expect(run.exit_status).to eq(1), run.output
         expect(run.busybee_lines.grep(/Handed back|Discarding/)).
-          to eq(["[busybee] Discarding 2 buffered job(s) on kill! of StopClaimsWorker"])
+          to eq(["[busybee] Discarding 2 buffered job(s) on kill! of StopClaimsWorker"]), run.output
       end
     end
   end

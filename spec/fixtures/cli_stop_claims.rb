@@ -67,17 +67,17 @@ mode = { "polling_long_poll" => :polling, "hybrid_long_poll" => :hybrid,
          "multi_polling_term_not_executed_hang" => :polling,
          "hybrid_closed_not_executed_hang" => :hybrid }.fetch(scenario, :streaming)
 # StopClaimsWorker's perform, in progress as the stop begins, then this long; the
-# kill or the signal ends the 5-second ones.
+# kill or the signal ends the 30-second ones.
 in_perform_at_stop = %w[slow_perform slow_handback multi_stop_requested_hang_slow_sibling error_after_term]
 perform_seconds = { "slow_perform" => 0.5, "slow_handback" => 0.5, "multi_stop_requested_hang_slow_sibling" => 0.5,
-                    "second_signal_kill" => 5, "sighup_busy" => 5 }
+                    "second_signal_kill" => 30, "sighup_busy" => 30 }
 Object.const_set(:StopClaimsWorker, Class.new(Busybee::Worker) do
   job_type "stop_claims"
   worker_mode mode
   polling(request_timeout: 3000) if mode == :polling
   define_method(:perform) do
     claimer_performing.set
-    stop_begun.wait(5) if in_perform_at_stop.include?(scenario)
+    stop_begun.wait(30) if in_perform_at_stop.include?(scenario) # the run's own budget ends a signal never sent
     sleep(perform_seconds.fetch(scenario, 0))
     case scenario
     when "error_after_term" then raise NotImplementedError, "not here"
@@ -246,7 +246,7 @@ end
 at_exit { Busybee.logger.info("AT_EXIT") }
 
 Busybee.credential_type = :insecure
-Busybee.shutdown_wait_timeout = 1000
+Busybee.shutdown_wait_timeout = scenario == "second_signal" ? 10_000 : 1000 # a late second signal still meets the stop
 Busybee.logger = Logger.new($stdout)
 workers = multi ? %w[StopClaimsWorker OtherWorker] : %w[StopClaimsWorker]
 workers = %w[NoSuchWorker] if scenario == "no_such_worker"

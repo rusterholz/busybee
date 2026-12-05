@@ -31,7 +31,8 @@ module CliStopClaims
 
   module_function
 
-  # @param signals [Array<Array(Numeric, String)>] [seconds to wait, signal] pairs, sent in order
+  # @param signals [Array<Array(Numeric, String)>, Array<Array(Regexp, String)>] [seconds to wait, or a line to
+  #   wait for, signal] pairs, sent in order
   def run(scenario, trigger, signals, timeout: 15)
     Open3.popen2e({ "BUSYBEE_SKIP_RAILS" => "1" }, RbConfig.ruby, FIXTURE, scenario) do |stdin, output, waiter|
       stdin.close
@@ -48,7 +49,7 @@ module CliStopClaims
   def start(pid, lines, trigger, signals, timeout)
     return now unless trigger.nil? || await(lines, trigger, timeout)
 
-    signals.any? ? signal(pid, signals) : now
+    signals.any? ? signal(pid, signals, lines, timeout) : now
   end
 
   # Everything the process prints, and each line as it arrives, for await.
@@ -66,14 +67,17 @@ module CliStopClaims
     end
   end
 
-  # Returns the moment of the first signal.
-  def signal(pid, signals)
+  # Returns the moment of the first signal. A process already gone gets no more,
+  # and its run reports what it printed.
+  def signal(pid, signals, lines, timeout)
     first = nil
     signals.each do |delay, name|
-      sleep delay
+      delay.is_a?(Regexp) ? await(lines, delay, timeout) : sleep(delay)
       first ||= now
       Process.kill(name, pid)
     end
+    first
+  rescue Errno::ESRCH
     first
   end
 
@@ -81,6 +85,8 @@ module CliStopClaims
     status = waiter.join(timeout)&.value
     Process.kill("KILL", waiter.pid) unless status
     status
+  rescue Errno::ESRCH # it exited just past the timeout
+    waiter.value
   end
 
   def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
