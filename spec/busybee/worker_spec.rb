@@ -1062,7 +1062,7 @@ RSpec.describe Busybee::Worker do
         expect(received_worker).to be_a(performing_worker)
       end
 
-      it "propagates errors to perform_job rescue (triggers autofail)" do
+      it "propagates errors to perform_and_resolve's rescue (triggers autofail)" do
         Busybee.before_perform { raise "hook boom" }
 
         performing_worker.perform_job(job)

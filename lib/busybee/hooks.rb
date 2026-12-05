@@ -76,7 +76,7 @@ module Busybee
       end
 
       # Catch-and-classify for a firing hook. Propagating chains (around_perform)
-      # bypass it: their errors classify later, at perform_job's rescue, so
+      # bypass it: their errors classify later, at perform_and_resolve's rescue, so
       # autofail runs before the Shutdown wrap.
       def protect_allowing_shutdowns(target, safe:)
         yield

@@ -68,8 +68,8 @@ module Busybee
       # @return [Hash, nil] job.result as it stood before auto-complete (perform's
       #   Hash or complete!'s vars, from perform or a hook, a frozen
       #   HashWithIndifferentAccess). nil when no Hash was recorded by then, or when
-      #   an error reached perform_job's rescue; a failed auto-complete call is
-      #   logged, not raised
+      #   an error reached perform_and_resolve's rescue or after_perform's; a failed
+      #   auto-complete call is logged, not raised
       # @raise [Busybee::Worker::Shutdown] if a shutdown_on exception is caught
       def perform_job(job)
         Client::Call.with_job(job) do # job window spans the whole chain: hooks, perform, autofail all fold it
