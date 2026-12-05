@@ -526,6 +526,33 @@ RSpec.describe Busybee::CLI do
     end
   end
 
+  # A trap can land while the main thread is inside a log write, which holds off
+  # interrupts; the signal's thread must not inherit that, or a hook hung on it
+  # outlives the process's own exit.
+  describe "a signal's thread" do
+    let(:cli) { described_class.new(["TestCLIWorker"]) }
+    let(:release) { Concurrent::Event.new }
+    let(:traps) { {} }
+
+    after { release.set }
+
+    it "can be ended at exit, even when its trap interrupted a log write" do
+      held = release
+      stopping = Concurrent::Event.new
+      runner = instance_double(Busybee::Runner::Polling)
+      allow(runner).to receive(:stop!) { stopping.set && held.wait(10) } # past the join below
+      allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
+      cli.instance_variable_set(:@runner, runner)
+      cli.send(:setup_signal_handlers!)
+      Thread.handle_interrupt(Object => :never) { traps.fetch("TERM").call }
+      thread = cli.instance_variable_get(:@signal_threads).first
+      stopping.wait(5)
+      thread.kill
+
+      expect(thread.join(3)).to eq(thread)
+    end
+  end
+
   describe "#handle_signal" do
     let(:runner) { instance_double(Busybee::Runner::Polling, stopping?: false, stop!: nil, kill!: nil) }
     let(:cli) { described_class.new(["TestCLIWorker"]) }
@@ -573,30 +600,47 @@ RSpec.describe Busybee::CLI do
     # A real multi-worker runner whose on_worker_stop_requested hangs: the first
     # signal's stop is stuck inside it for the first worker when the second signal
     # arrives, and the kill's own stop reaches the second worker's.
-    context "when the second signal arrives while the first's stop is still under way" do
+    context "when the second signal arrives while the first's stop is still under way", :gateway do
       let(:release) { Concurrent::Event.new }
       let(:announcing) { Concurrent::Event.new }
+      let(:started) { Concurrent::CountDownLatch.new(2) }
       let(:runner) do
         workers = %w[FirstSignalledWorker SecondSignalledWorker].map do |name|
-          stub_const(name, Class.new(Busybee::Worker) { job_type name })
+          stub_const(name, Class.new(Busybee::Worker) do
+            job_type name
+            worker_mode :polling
+          end)
         end
-        Busybee::Runner::Multi.new(workers, client: instance_double(Busybee::Client))
+        Busybee::Runner::Multi.new(workers, client: gateway.client)
       end
+
+      let(:run_thread) { Thread.new { runner.run! rescue nil } } # rubocop:disable Style/RescueModifier
 
       around { |example| isolate_busybee_hooks { example.run } }
 
       before do
+        gateway.on(:activate_jobs) do
+          sleep 0.02
+          [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
+        end
         busy = announcing
         held = release
+        latch = started
+        Busybee.on_worker_started { |_status| latch.count_down }
         Busybee.on_worker_stop_requested do |_status|
           busy.set
           held.wait(3)
         end
-        Busybee.instance_variable_set(:@shutdown_wait_timeout, 200) # restored by the file's around
+        stub_const("Busybee::CLI::Stopping::FORCED_EXIT_WAIT_SECONDS", 0.2)
         allow(cli).to receive(:exit!)
+        run_thread
+        started.wait(5)
       end
 
-      after { release.set }
+      after do
+        release.set
+        run_thread.join(5)
+      end
 
       def elapsed
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -604,9 +648,9 @@ RSpec.describe Busybee::CLI do
         Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       end
 
-      it "forces the shutdown within shutdown_wait_timeout, however long the hooks hang" do
+      it "forces the shutdown within its fixed wait, however long the hooks hang" do
         first = Thread.new { cli.send(:handle_signal, "TERM") }
-        announcing.wait(2)
+        expect(announcing.wait(2)).to be(true)
         took = elapsed { cli.send(:handle_signal, "TERM") }
         release.set
         first.join(3)
@@ -655,7 +699,8 @@ RSpec.describe Busybee::CLI do
         trapped_signals = []
         allow(cli).to receive(:trap) { |sig, &_block| trapped_signals << sig }
 
-        runner = instance_double(Busybee::Runner::Polling, run!: nil)
+        runner = instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil, running?: false,
+                                                           teardown_clock: Busybee::Runner::TeardownClock.new)
         allow(Busybee::Runner).to receive(:for).and_return(runner)
 
         cli.run
@@ -664,7 +709,10 @@ RSpec.describe Busybee::CLI do
     end
 
     context "with runner wiring" do
-      let(:runner) { instance_double(Busybee::Runner::Polling, run!: nil) }
+      let(:runner) do
+        instance_double(Busybee::Runner::Polling, run!: nil, stop_moment: nil, running?: false,
+                                                  teardown_clock: Busybee::Runner::TeardownClock.new)
+      end
       let(:cli) { described_class.new(["TestCLIWorker"]) }
 
       before do
@@ -827,6 +875,114 @@ RSpec.describe Busybee::CLI do
           expect(running.join(5)).to be_truthy # bounded, so the hang costs seconds
           expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - began).to be < 2
           expect(release).not_to be_set
+        end
+      end
+
+      # The run's wait for the announcement ends at the deadline, but its thread
+      # resumes 0.2 s late, as a loaded machine's can.
+      it "exits on its own when its thread resumes late from that wait" do
+        allow(Busybee::Runner).to receive(:for).and_wrap_original do |original, *args, **kwargs|
+          original.call(*args, **kwargs).tap do |runner|
+            allow(runner).to receive(:await_announcement).and_wrap_original do |wait|
+              wait.call.tap { sleep 0.2 }
+            end
+          end
+        end
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { cli.run }.not_to raise_error
+      end
+    end
+
+    # The watchdog ending a run in this very process: what reaches the caller is
+    # an error naming the status, never an exit that would end the caller too.
+    context "when a stop outlives its deadline in-process", :gateway do
+      let(:cli) { described_class.new(["--worker-mode", "polling", "TestCLIWorker"]) }
+      let(:traps) { {} }
+      let(:started) { Concurrent::Event.new }
+      let(:release) { Concurrent::Event.new }
+      let(:stopping_hook) do
+        held = release
+        proc { |_status| held.wait(5) }
+      end
+
+      around { |example| isolate_busybee_hooks { example.run } }
+
+      before do
+        gateway.on(:activate_jobs) do
+          sleep 0.05
+          [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
+        end
+        allow(cli).to receive(:client).and_return(gateway.client)
+        allow(cli).to receive(:trap) { |signal, &handler| traps[signal] = handler }
+        Busybee.instance_variable_set(:@shutdown_wait_timeout, 200) # restored by the file's around
+        on_start = started
+        Busybee.on_worker_started { |_status| on_start.set }
+        Busybee.on_worker_stopping(&stopping_hook)
+      end
+
+      after { release.set }
+
+      it "raises AbortStop with the stop reason's status out of run, and nothing ends the process" do
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { cli.run }.to raise_error(Busybee::CLI::AbortStop) { |error| expect(error.status).to eq(0) }
+        expect(Busybee::Runner.exit_immediately?).to be(false)
+      end
+
+      it "exits with that status from main" do
+        allow(described_class).to receive(:new).and_return(cli)
+        Thread.new do
+          started.wait(5)
+          traps.fetch("TERM").call
+        end
+
+        expect { described_class.main([]) }.to raise_error(SystemExit) { |exit| expect(exit.status).to eq(0) }
+      end
+
+      # A hook that catches the exit and keeps going past the forced-exit wait.
+      # It holds on until the forced exit comes, or for 2 s, ten times that wait.
+      context "when a hook holds on to the command's thread" do
+        let(:swallowed) { Concurrent::Event.new }
+        let(:forced) { Concurrent::Event.new }
+        let(:stopping_hook) do
+          caught = swallowed
+          exited = forced
+          proc do |_status|
+            sleep 5
+          rescue Busybee::CLI::AbortStop
+            caught.set
+            exited.wait(2)
+          end
+        end
+
+        before do
+          stub_const("Busybee::CLI::Stopping::FORCED_EXIT_WAIT_SECONDS", 0.2)
+          exited = forced
+          allow(cli).to receive(:exit!) { exited.set }
+          Thread.new do
+            started.wait(5)
+            traps.fetch("TERM").call
+          end
+        end
+
+        it "never ends an in-process caller's process" do
+          expect { cli.run }.to raise_error(Busybee::CLI::AbortStop)
+          expect(swallowed).to be_set
+          expect(cli).not_to have_received(:exit!)
+        end
+
+        it "ends the command's own process" do
+          allow(described_class).to receive(:new).and_return(cli)
+
+          expect { described_class.main([]) }.to raise_error(SystemExit)
+          expect(cli).to have_received(:exit!).with(0)
         end
       end
     end

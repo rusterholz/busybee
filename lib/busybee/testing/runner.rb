@@ -49,9 +49,12 @@ module Busybee
           @activating = true
           jobs.each { |job| intake(job) }
           raise_exit_error
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          exit_error = e # captured: $! would carry a caller's rescued error
+          raise
         ensure
           @activating = false
-          teardown($!) if running? && (stopping? || $!)
+          teardown(exit_error) if running? && (stopping? || exit_error)
         end
         jobs
       end

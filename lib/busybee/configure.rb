@@ -2,6 +2,7 @@
 
 require "busybee/credentials"
 require "busybee/durations"
+require "busybee/grpc/error"
 require "busybee/logging"
 
 module Busybee
@@ -12,6 +13,16 @@ module Busybee
     VALID_CREDENTIAL_TYPES = %i[insecure tls oauth camunda_cloud].freeze # one per credential class
     VALID_LOG_FORMATS = %i[text json].freeze
     VALID_WORKER_MODES = %i[polling streaming hybrid].freeze
+
+    # Why shutdown_on and shutdown_on_errors refuse a gateway error class, or nil
+    # for one they take. Ancestors (StandardError, Busybee::Error) still match one.
+    def self.gateway_error_refusal(klass, setting)
+      return unless klass.is_a?(Class) && klass <= Busybee::GRPC::Error
+
+      "#{setting} doesn't accept #{klass}: busybee already stops a worker whose job fetching fails, " \
+        "with reason :gateway_error, and its own calls raise Busybee::GRPC::Error in routine cases, " \
+        "such as completing a job whose process instance was canceled (NOT_FOUND)"
+    end
 
     # --- String configs ---
 
@@ -183,6 +194,8 @@ module Busybee
           raise ArgumentError,
                 "shutdown_on_errors expects StandardError subclasses, got #{klass.inspect} (#{klass.class})"
         end
+        refusal = Configure.gateway_error_refusal(klass, "shutdown_on_errors")
+        raise ArgumentError, refusal if refusal
       end
       @shutdown_on_errors = coerced
     end

@@ -2,6 +2,7 @@
 
 require "busybee/hooks/chain"
 require "busybee/hooks/filters"
+require "busybee/hooks/metering"
 require "busybee/logging"
 require "busybee/worker/shutdown"
 
@@ -70,12 +71,12 @@ module Busybee
       # safe: true, shutdown signals excepted) live in protect_allowing_shutdowns.
       def run(type, target, safe: false)
         matching_hooks(type, target).each do |hook|
-          protect_allowing_shutdowns(target, safe: safe) { hook[:callback].call(target) }
+          protect_allowing_shutdowns(target, safe: safe) { Metering.as_user_code { hook[:callback].call(target) } }
         end
       end
 
       # Catch-and-classify for a firing hook. Propagating chains (around_perform)
-      # bypass it: their errors classify later, at perform_job's rescue, so
+      # bypass it: their errors classify later, at perform_and_resolve's rescue, so
       # autofail runs before the Shutdown wrap.
       def protect_allowing_shutdowns(target, safe:)
         yield
@@ -84,13 +85,12 @@ module Busybee
       end
 
       # The one error policy, so it can't drift between invocation sites. MUST be
-      # called from within a rescue: it reads the in-flight exception from $!, which
-      # is what makes the bare raises re-raise it and the Shutdown wrap pick it up as
-      # .cause. Separate from the catch above for Chain, which must catch first.
+      # called from within a StandardError rescue (a Shutdown never gets here): it
+      # reads the in-flight exception from $!, which is what makes the bare raises
+      # re-raise it and the Shutdown wrap pick it up as .cause. Separate from the
+      # catch above for Chain, which must catch first.
       def classify_hook_error(target, safe:)
         error = $!
-        raise if error.is_a?(Busybee::Worker::Shutdown)
-
         worker_class = Filters.attribute(target, :worker_class)
         raise Busybee::Worker::Shutdown.new(worker_class: worker_class) if
           Busybee::Worker::Shutdown.triggered_by?(error, worker_class)

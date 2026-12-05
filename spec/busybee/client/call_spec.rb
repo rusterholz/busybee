@@ -458,6 +458,17 @@ RSpec.describe Busybee::Client::Call do
       expect(after_statuses).to eq([:errored])
     end
 
+    it "on a Shutdown from around_call: resolves to errored with it as the error, fires after_call once, re-raises" do
+      seen = []
+      Busybee.around_call { |_call, proceed| proceed.call && raise(Busybee::Worker::Shutdown, "replica lag too high") }
+      Busybee.after_call { |call| seen << [call.status, call.error&.message] }
+
+      expect do
+        described_class.with_hooks(:complete_job) { |call| call.attempt { "ok" } }
+      end.to raise_error(Busybee::Worker::Shutdown)
+      expect(seen).to eq([[:errored, "replica lag too high"]])
+    end
+
     it "treats after_call as observing: a raising after_call does not mask the result" do
       Busybee.after_call { raise "logging hook died" }
 

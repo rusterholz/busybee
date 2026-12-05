@@ -265,9 +265,11 @@ end
 
 You can also configure shutdown errors globally for all workers in your application via [`Busybee.shutdown_on_errors`](configuration.md).
 
-`shutdown_on` accepts only `StandardError` subclasses. Classes outside that hierarchy (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raise an error at class-definition time, because the per-job rescue that consults `shutdown_on` is `StandardError`-scoped: a non-`StandardError` would never reach the check at runtime. Signal-class errors are handled separately via the CLI's signal traps; there's nothing to configure here.
+`shutdown_on` accepts only `StandardError` subclasses. Classes outside that hierarchy (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raise an error at class-definition time, because the per-job rescue that consults `shutdown_on` is `StandardError`-scoped: a non-`StandardError` would never reach the check at runtime. Signal-class errors are handled separately via the CLI's signal traps; there's nothing to configure here. `Busybee::GRPC::Error` and its subclasses raise too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).
 
 When a shutdown is triggered, the job whose `perform` raised the error is reported as failed, spending a retry like any other failure. The worker process then stops requesting new jobs, hands back the jobs it received but hadn't started, with their retry counts untouched, so another worker picks them up, and exits. [Worker lifecycle hooks](hooks.md#worker-hooks) observe the whole sequence, with the closing snapshot reporting [`reason: :unhealthy`](hooks.md#stop-reasons).
+
+The exception that carries the stop is `Busybee::Worker::Shutdown`, which busybee raises for a `shutdown_on` match and which you can raise yourself to declare the worker unhealthy. An ordinary `rescue` in your `perform`, around a client call say, doesn't stop it.
 
 #### Direct Job Access
 
@@ -596,6 +598,26 @@ See [Worker Modes](#worker-modes) for what these options mean and when to use ea
 | `strict_outputs` | Boolean | `Busybee.default_strict_outputs` (`true`) | Raise [`UndeclaredOutput`](#strict-output-validation) on undeclared return keys |
 | `shutdown_on` | Exception class(es) | `[]` | Exceptions that trigger shutdown |
 
+**DSL settings belong to the class that declares them; a subclass doesn't inherit them.** To share settings across workers, declare them in a module's `included` block and include it in each worker:
+
+```ruby
+module DatabaseBacked
+  extend ActiveSupport::Concern
+
+  included do
+    shutdown_on PG::ConnectionBad
+    fail_job_backoff 30.seconds
+  end
+end
+
+class ChargeCardWorker < Busybee::Worker
+  include DatabaseBacked
+  job_type "charge-card"
+
+  def perform = { charged: true }
+end
+```
+
 ---
 
 ## Running Workers
@@ -676,7 +698,7 @@ The worker process responds to standard Unix signals:
 | `TERM` | Same as INT | Same as INT |
 | `QUIT` | Same as INT | Same as INT |
 
-During graceful shutdown, any jobs that were received from the workflow engine but not yet started are handed back to the workflow engine unworked, with their retry count preserved, so they'll be picked up by another worker. A streaming or hybrid worker first waits for the thread reading its job stream to finish, for up to `shutdown_wait_timeout` (5 seconds by default). Each handback is a call to the engine with no deadline of its own, so a gateway that is slow to answer lengthens the shutdown; keep [teardown hooks](hooks.md#keep-hook-bodies-fast) light to leave it room. Two cases leave them to come back when their activation times out instead: the forced second-signal shutdown, and any error outside `StandardError` (such as `NoMemoryError`), including one that arrives while the graceful shutdown is under way. An error that arrives once the shutdown is under way, such as the gateway failing a fetch, a worker declared unhealthy, or a failure on a streaming worker's thread reading the job stream, doesn't turn it into a crash: the shutdown finishes as the graceful stop it was, and the error reaches `on_worker_shutdown` (see [Stop Reasons](hooks.md#stop-reasons)). An error outside `StandardError` still leaves jobs to time out, and not only the struck worker's: in a [multi-worker process](#when-one-worker-fails), every worker leaves its jobs to time out.
+During graceful shutdown, any jobs that were received from the workflow engine but not yet started are handed back to the workflow engine unworked, with their retry count preserved, so they'll be picked up by another worker. A streaming or hybrid worker first waits for the thread reading its job stream to finish, within `shutdown_wait_timeout` (20 seconds by default), which your teardown hooks share. Each handback is a call to the engine with no deadline of its own, so a gateway that is slow to answer lengthens the shutdown, though not toward `shutdown_wait_timeout`; keep [teardown hooks](hooks.md#keep-hook-bodies-fast) light to leave your grace period room for it. Two cases leave them to come back when their activation times out instead: the forced second-signal shutdown, and any error other than a `StandardError` or a `Shutdown` (such as `NoMemoryError`), including one that arrives while the graceful shutdown is under way. An error that arrives once the shutdown is under way, such as the gateway failing a fetch, a worker declared unhealthy, or a failure on a streaming worker's thread reading the job stream, doesn't turn it into a crash: the shutdown finishes as the graceful stop it was, and the error reaches `on_worker_shutdown` (see [Stop Reasons](hooks.md#stop-reasons)). An error other than a `StandardError` or a `Shutdown` still leaves jobs to time out, and not only the struck worker's: in a [multi-worker process](#when-one-worker-fails), every worker leaves its jobs to time out.
 
 For how long a stop can take, and how to size your orchestrator's grace period around it, see [Operating Busybee: Shutting Down](operating.md#shutting-down).
 
@@ -802,9 +824,9 @@ Jobs of the *same* type are always processed sequentially. That is, only one ins
 
 #### When One Worker Fails
 
-**One worker's unhandled error stops all of them.** The failing worker is logged by name and class, its siblings are shut down, and the error is re-raised out of the process so your orchestrator sees a failed container and replaces it. A worker that stops on its own, say because the engine closed its job stream, takes the rest with it too, gracefully and under its own reason, so the process exits and is replaced rather than leaving that job type unworked. Every worker that had started fires its `on_worker_shutdown` with the crash's reason, so a container of five running workers produces five shutdown events, one of which carries the error. A worker stopped before it started fires none, and logs `Stopped <Worker> before it started (<reason>)` instead.
+**One worker's unhandled error stops all of them.** The failing worker is logged by name and class, its siblings are shut down, and the error is re-raised out of the process so your orchestrator sees a failed container and replaces it. A worker that stops on its own, say because the engine closed its job stream, takes the rest with it too, gracefully and under its own reason, so the process exits and is replaced rather than leaving that job type unworked. The others stop taking jobs as soon as that worker's stop begins, finish the `perform` in progress, and begin their own stops once its stop is over. Every worker that had started fires its `on_worker_shutdown` with the crash's reason, so a container of five running workers produces five shutdown events, one of which carries the error. A worker stopped before it started fires none, and logs `Stopped <Worker> before it started (<reason>)` instead.
 
-How hard the shutdown is depends on what went wrong. An ordinary error leaves the process healthy enough to be polite, so each worker drains: jobs in hand go back to the engine promptly and are picked up by whoever replaces you. Any error outside `StandardError`, such as a `NoMemoryError` or a `NotImplementedError`, skips the drain in every worker, so busybee makes no more calls from a process in that state, and it may skip hooks too, `on_worker_shutdown` included. Those jobs come back to the engine the slower way, when their activation times out. Such an error stops the other workers even when the worker it struck absorbed it on its way down, as a streaming worker's thread reading the job stream does during a shutdown already under way; the process then exits with status 1 without re-raising it.
+How hard the shutdown is depends on what went wrong. An ordinary error leaves the process healthy enough to be polite, so each worker drains: jobs in hand go back to the engine promptly and are picked up by whoever replaces you. Any error other than a `StandardError` or a `Shutdown`, such as a `NoMemoryError` or a `NotImplementedError`, skips the drain in every worker, so busybee makes no more calls from a process in that state, and it may skip hooks too, `on_worker_shutdown` included. Those jobs come back to the engine the slower way, when their activation times out. Such an error stops the other workers even when the worker it struck absorbed it on its way down, as a streaming worker's thread reading the job stream does during a shutdown already under way; the process then exits with status 1 without re-raising it.
 
 Worth knowing when planning capacity: with one poison worker class deployed across a hundred containers, that's a hundred containers churning, not one.
 
@@ -863,7 +885,7 @@ workers:
 | `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Retry backoff (ms) |
 | `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
-| `shutdown_wait_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | How long a stopping worker waits on its other threads (ms); for the whole process, so top level only |
+| `shutdown_wait_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
 | `buffer` | Boolean | Enable job buffering in streaming mode |
 | `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable |
 | `workers` | Array | Worker class names, with optional per-worker overrides |

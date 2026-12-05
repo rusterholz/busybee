@@ -190,13 +190,7 @@ RSpec.describe Busybee::Runner do
   end
 
   describe "#activate_job (private)" do
-    let(:worker_class) do
-      Class.new do
-        def self.name
-          "TestWorker"
-        end
-      end
-    end
+    let(:worker_class) { stub_const("TestWorker", Class.new) }
 
     around { |example| isolate_busybee_hooks { example.run } }
 

@@ -191,6 +191,14 @@ RSpec.describe Busybee::Runner::Multi do
     end
 
     context "when a runner raises an exception" do
+      # As a healthy child's would: its run! returns once its stop is claimed.
+      def returns_once_stopped(runner)
+        allow(runner).to receive(:run!) do
+          500.times { runner.stop_reason ? break : sleep(0.01) }
+          true
+        end
+      end
+
       it "stops all runners and re-raises after pool termination" do
         multi = described_class.new(worker_classes, client: client)
         first_runner, second_runner = multi.runners
@@ -207,24 +215,26 @@ RSpec.describe Busybee::Runner::Multi do
         multi = described_class.new(worker_classes, client: client)
         first_runner, second_runner = multi.runners
         multi.runners.each { |r| allow(r).to receive(:stop!) }
-        allow(first_runner).to receive(:run!).and_return(true)
+        returns_once_stopped(first_runner)
         allow(second_runner).to receive(:run!).and_raise(StandardError, "worker crashed")
 
         expect { multi.run! }.to raise_error(StandardError, "worker crashed")
 
-        expect(multi.runners).to all(have_received(:stop!).with(reason: :crash))
+        expect(multi.runners.map(&:stop_reason)).to eq(%i[crash crash])
+        expect(multi.runners).to all(have_received(:stop!).with(reason: :crash).at_least(:once))
       end
 
       it "cascades :unhealthy when a runner goes down via Worker::Shutdown" do
         multi = described_class.new(worker_classes, client: client)
         first_runner, second_runner = multi.runners
         multi.runners.each { |r| allow(r).to receive(:stop!) }
-        allow(first_runner).to receive(:run!).and_return(true)
+        returns_once_stopped(first_runner)
         allow(second_runner).to receive(:run!).and_raise(Busybee::Worker::Shutdown.new(worker_class: streaming_worker))
 
         expect { multi.run! }.to raise_error(Busybee::Worker::Shutdown)
 
-        expect(multi.runners).to all(have_received(:stop!).with(reason: :unhealthy))
+        expect(multi.runners.map(&:stop_reason)).to eq(%i[unhealthy unhealthy])
+        expect(multi.runners).to all(have_received(:stop!).with(reason: :unhealthy).at_least(:once))
       end
 
       it "logs the error with worker name" do
