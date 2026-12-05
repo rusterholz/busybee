@@ -1221,7 +1221,7 @@ RSpec.describe Busybee::Worker do
         expect(job).to be_completed
         # Set-once on the result axis: the chain's core already captured what
         # perform returned, so the late complete! transmits that rather than its
-        # own vars, and handle_success then finds the job resolved and declines
+        # own vars, and complete_automatically then finds the job resolved and declines
         # to complete it a second time.
         expect(client).to have_received(:complete_job).with(123456, vars: { "done" => true }).once
       end
