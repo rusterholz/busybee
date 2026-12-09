@@ -42,20 +42,21 @@ module Busybee
         @run_state.set(:finished)
       end
 
-      # Start the teardown's one deadline, once a sibling's cascade has given a
-      # reason to a run it closed. Claim for the exit exception, or for the
-      # fire a loop left on, before intake closes, or the stream reader's
-      # clean-close claim could take the reason; announce, unless another thread
-      # already is; let that finish, so T1 precedes T2.
+      # teardown's opening: starts its one deadline, settles the stop's reason,
+      # and sees T1 through, or waits it out until the deadline, so T1 precedes T2.
       def begin_teardown(exception)
-        await_stop_claim unless exception
+        await_stop_claim unless exception # a run a sibling closed takes its cascade's reason first
         start_teardown_clock
         exit_immediately!(reason: reason_for(exception)) if exception && pulls_fire_alarm?(exception) # calls would fail
-        claim_reason(exception ? reason_for(exception) : ending_reason)
+        claim_exit_reason(exception)
         announce_stop_here
         cease_intake # idempotent backstop for an announcement still under way elsewhere
         await_announcement unless exit_immediately?
       end
+
+      # The exit exception's reason, or the fire's a loop left on, claimed before
+      # intake closes, or the stream reader's clean-close claim could take it.
+      def claim_exit_reason(exception) = claim_reason(exception ? reason_for(exception) : ending_reason)
 
       # T1 running on another thread, waited for until the deadline.
       def await_announcement
@@ -63,16 +64,14 @@ module Busybee
         @stop_announced.wait(teardown_seconds_left)
       end
 
-      # A handback comes after this stop's reason and its T1, as T2 does. On the
-      # run's own thread no perform is in progress, nor will be, so the deadline
-      # starts here, whoever announced; a pump's handback only waits. The
-      # teardown names its own moments from here on.
+      # handle_shutdown_job's: holds a handback until this stop has its reason
+      # and its T1, as T2 is held, until the deadline.
       def await_stop_before_handback
         await_stop_claim
         announce_stop_here
-        if Thread.current.equal?(@run_thread)
-          start_teardown_clock
-          @teardown_moment.set("handing back jobs")
+        if Thread.current.equal?(@run_thread) # no perform in progress, nor will be; a pump's handback only waits
+          start_teardown_clock # whoever announced
+          @teardown_moment.set("handing back jobs") # the teardown names its own moments from here on
         end
         @stop_announced.wait(teardown_seconds_left)
       end
@@ -110,9 +109,9 @@ module Busybee
       end
 
       # The ensure's other door: a failing wire call would otherwise skip the
-      # rest. Skipped outright once the process must exit immediately; an
-      # unrecoverable error inside it says so and propagates, abandoning the
-      # rest of the teardown.
+      # rest. Skipped outright once the process must exit immediately or the
+      # stop is abandoned; an unrecoverable error inside it says so and
+      # propagates, taking the rest of the teardown with it.
       def drain_within_teardown
         return if exit_immediately? || stop_abandoned?
 

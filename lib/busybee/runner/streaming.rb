@@ -65,14 +65,12 @@ module Busybee
       # pump + buffer, or inline). Raises a worker Shutdown to signal an error exit.
       # The worker snapshot attributing the stream-open fetch goes stale over the
       # stream's life; execute-time re-seeding keeps the per-job worker current.
-      # A stop or a sibling's close is flagged before cease_intake takes the lock,
-      # so one that found no stream shows at the check, which closes it unread.
       def run_loop
         stream = Client::Call.with_worker_status(worker_status) do
           @client.open_job_stream(job_type, job_timeout: @runtime_config.job_timeout)
         end
         @stop_lock.synchronize { @stream = stream }
-        return cease_intake if intake_closed?
+        return cease_intake if intake_closed? # flagged before cease_intake locks: a close that missed the stream shows
 
         if buffer?
           run_with_buffer
@@ -169,7 +167,9 @@ module Busybee
         ending_pump_on_error { claim_clean_close }
       end
 
-      # Nothing once a stop is claimed, or a sibling closed the stream (its cascade gives the reason).
+      # The stream's clean end, for run_inline and the pump's backstop: claims the
+      # stop as :gateway_closed, or the fire's reason. Nothing once a stop is
+      # claimed, or a sibling closed the stream (its cascade gives the reason).
       def claim_clean_close
         stop!(reason: ending_reason(otherwise: :gateway_closed)) unless closed_by_sibling?
       end

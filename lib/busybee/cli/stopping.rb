@@ -23,8 +23,8 @@ module Busybee
 
       private
 
-      # The run's thread and the watchdog race to end the process, whichever
-      # claims @exiting first; a second signal's forced exit claims it too.
+      # CLI#run's core, on the run's thread: the runner's run, then claim_exit,
+      # racing the watchdog and any forced exit to end the process.
       def run_to_exit
         @runner.run!
       rescue Exception => e # rubocop:disable Lint/RescueException
@@ -38,37 +38,37 @@ module Busybee
         end
       end
 
-      # The winner here names any hook its stop leaves running. The loser, unless
-      # already unwinding with the watchdog's AbortStop, raises it (again,
-      # if a hook swallowed it), or waits for a forced exit's.
+      # The run's thread claims the exiting flag as its run ends. Winning, it
+      # disarms the watchdog; losing, it ends as the winner decided: with the
+      # watchdog's AbortStop, or in a forced exit.
       def claim_exit(unwinding)
         unless @exiting.make_true
-          return if unwinding.is_a?(AbortStop)
+          return if unwinding.is_a?(AbortStop) # already unwinding with it
 
           abandoned = @abandoned.value(FORCED_EXIT_WAIT_SECONDS)
-          abandoned ? raise(abandoned) : sleep
+          abandoned ? raise(abandoned) : sleep # again, if a hook swallowed it; or await the forced exit!
         end
 
         @watchdog.disarm!
-        report_abandoned_stops
+        report_abandoned_stops # any hook its stop leaves running
       end
 
-      # The watchdog's expiry: no runner runs more of its stop, then AbortStop,
-      # with the stop reason's status, into the run's own thread, for CLI.main to
-      # exit with, running at_exit handlers; under CLI.main, exit! regardless once
-      # that thread has had its wait. Raised before it is published, so the run's
-      # thread never raises it a second time.
+      # The watchdog's expiry, unless the run's thread claimed the exit first:
+      # gives up every runner's stop, says where each was, and raises AbortStop,
+      # with the stop reason's status, into the run's thread, for CLI.main to
+      # exit with, at_exit handlers included. Under CLI.main, exit! follows if
+      # that thread hasn't left within its wait.
       def abandon_stop
         return unless @exiting.make_true
 
-        @runner.abandon_stop!
+        @runner.abandon_stop! # no runner runs more of its stop
         alarm = exit_immediately_reason
         report_abandoned_stops(always: true)
         print_stop_error
         Logging.error("Exiting process immediately due to #{alarm}") if alarm
         abandoned = AbortStop.new(exit_status_after_abandoning(alarm))
-        @run_thread.raise(abandoned)
-        @abandoned.set(abandoned)
+        @run_thread.raise(abandoned) # must raise before publishing, or the thread could take it twice
+        @abandoned.set(abandoned) # for claim_exit to re-raise, if a hook swallowed it
         exit!(abandoned.status) if @owns_process && !@run_left.wait(FORCED_EXIT_WAIT_SECONDS)
       end
 
@@ -92,8 +92,8 @@ module Busybee
                      "after #{runner.teardown_clock.elapsed_ms} ms#{", still in #{moment}" if moment}")
       end
 
-      # The exit replaces the error a stop was ending on, which Ruby would have
-      # printed, so it goes to stderr here as an uncaught one would.
+      # abandon_stop's: the error the abandoned stop was ending on, to stderr as
+      # Ruby prints an uncaught one, since the exit replaces it.
       def print_stop_error
         error = watched_runners.filter_map(&:exit_error).first
         $stderr.write(error.full_message(highlight: false)) if error
@@ -109,32 +109,30 @@ module Busybee
         force_exit
       end
 
-      # A kill's own stop can reach a worker not yet stopped and hang or fail in its
-      # on_worker_stop_requested, so it gets a bounded wait, then the exit regardless.
+      # A later signal's: claims the exiting flag, kills the runner, and exits 1,
+      # whatever the kill does, within a bounded wait.
       def force_exit
         @exiting.make_true
-        Thread.new { @runner.kill! }.join(FORCED_EXIT_WAIT_SECONDS)
+        Thread.new { @runner.kill! }.join(FORCED_EXIT_WAIT_SECONDS) # can hang or fail in on_worker_stop_requested
       ensure
         exit!(1)
       end
 
-      # The trap runs on the main thread, on top of whatever it interrupted, a
-      # write holding the logger's lock included; so the handling happens on a
-      # thread of its own, and the trap returns without waiting for it. That
-      # thread takes interrupts as usual, not the interrupted write's deferral
-      # it would otherwise inherit, so the process's exit can still end it.
+      # Traps STOP_SIGNALS for handle_signal, each signal handled on a thread of
+      # its own while the trap returns at once; join_signal_threads waits on them.
       def setup_signal_handlers!
         @signal_threads = []
         STOP_SIGNALS.each do |signal|
-          trap(signal) do
+          trap(signal) do # on the main thread, atop whatever it interrupted, even a write holding the logger's lock
+            # takes interrupts as usual, not the write's inherited deferral, so the process's exit can end it
             @signal_threads << Thread.new { Thread.handle_interrupt(Object => :immediate) { handle_signal(signal) } }
           end
         end
       end
 
-      # Ruby kills unjoined threads at exit, so a stop announcement still running
-      # on a signal's thread is waited for, until the teardown deadline, or not at
-      # all once the process must exit immediately. Either way, joining re-raises
+      # Lets a stop announcement still running on a signal's thread finish
+      # before the exit, which would kill it: until the teardown deadline, or
+      # not at all once the process must exit immediately. Either way, re-raises
       # the error a thread already died of.
       def join_signal_threads
         @signal_threads&.each { |thread| thread.join(exit_immediately? ? 0 : stop_seconds_left) }

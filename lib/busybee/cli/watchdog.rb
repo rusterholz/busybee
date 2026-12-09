@@ -6,16 +6,12 @@ require "busybee/runner"
 
 module Busybee
   class CLI
-    # The busybee command's backstop for a stop that outlives its deadline.
-    # Armed for every run, its thread calls the block, once, unless disarmed
-    # first: when the latest teardown deadline has passed once every worker's
-    # teardown has begun (or its run was refused), or sooner, when one worker's
-    # stop is still running past its own deadline while another's has yet to
-    # begin; that other worker, a perform included, then ends with the process.
-    # Each clock stands still for a handback's own work, unless the fire alarm
-    # is up. It never touches a hook or the thread a hook runs on.
+    # The busybee command's backstop for a stop that outlives its teardown
+    # deadline. Armed for every run, its thread calls the block once the
+    # deadline expires (see seconds_left), unless disarmed first. It never
+    # touches a hook or the thread a hook runs on.
     class Watchdog
-      GRACE_SECONDS = 0.5
+      GRACE_SECONDS = 0.5 # lets a run whose own bounded waits end at the deadline exit by itself
       private_constant :GRACE_SECONDS
 
       def initialize(runners, &on_expiry)
@@ -38,8 +34,8 @@ module Busybee
 
       private
 
-      # The grace lets a run whose own bounded waits end at the deadline exit
-      # by itself.
+      # The watchdog thread's wait: true once the deadline has passed and stayed
+      # passed through the grace, false once disarmed.
       def expired?
         loop do
           @wake.reset
@@ -51,8 +47,10 @@ module Busybee
         end
       end
 
-      # Until every teardown has begun, only the runs still under way count, and
-      # the first to run out decides; nil while none has started.
+      # Seconds to expiry; nil while no teardown has started. Once every
+      # teardown has begun (or its run was refused), the latest deadline decides.
+      # Until then, the first to run out among runs still under way, so a
+      # worker whose stop has yet to begin, a perform included, ends with the process.
       def seconds_left
         all_begun = @runners.all? { |runner| runner.teardown_clock.decided? }
         return remaining(@runners).max || 0 if all_begun
@@ -61,7 +59,7 @@ module Busybee
       end
 
       def remaining(runners)
-        through_pauses = Runner.exit_immediately?
+        through_pauses = Runner.exit_immediately? # clocks stand still for a handback, unless the fire alarm is up
         runners.filter_map { |runner| runner.teardown_clock.remaining(through_pauses: through_pauses) }
       end
     end

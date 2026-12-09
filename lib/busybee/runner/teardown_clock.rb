@@ -7,13 +7,12 @@ module Busybee
     # once nothing is. It stands still while jobs are handed back, except while
     # user code runs there (counting), unless asked to run through the pause (the
     # fire alarm). Thread-safe: the runner starts and pauses it, others read it.
-    # Time comes from now:, a callable giving monotonic seconds (the system's by default).
     class TeardownClock
       MONOTONIC = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
       private_constant :MONOTONIC
 
       def initialize(now: MONOTONIC)
-        @now = now
+        @now = now # a callable giving monotonic seconds
         @lock = Mutex.new
         @pauses = 0
         @counting = 0
@@ -34,7 +33,8 @@ module Busybee
         true
       end
 
-      # A run refused before it began has no teardown, so its clock never starts.
+      # For a run refused before it began, which has no teardown: the clock
+      # never starts, and its watchers learn it's decided.
       def cancel!
         @lock.synchronize do
           @canceled = true unless @started_at

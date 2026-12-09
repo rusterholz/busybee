@@ -54,10 +54,11 @@ module Busybee
       load_workers!
     end
 
-    # Exits 1 once the run has returned if the process must exit immediately, an
-    # error having struck somewhere that raised nothing here, so it says so. A
-    # watchdog ends a stop still running past its teardown deadline; only a run
-    # that owns the process ends it outright when that stop won't let go.
+    # Runs the loaded workers until they stop, then, if the process must exit
+    # immediately, says why and exits 1: the error struck somewhere that raised
+    # nothing here. A stop past its teardown deadline is abandoned, raising
+    # AbortStop; with owns_process: (CLI.main's), a stop that won't let go
+    # ends the process outright.
     def run(owns_process: false)
       @owns_process = owns_process
       @run_thread = Thread.current

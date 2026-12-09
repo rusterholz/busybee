@@ -112,17 +112,15 @@ module Busybee
 
       private
 
-      # after_perform propagates like the rest of the triple. An ensure on
-      # perform-plus-auto-resolution: it fires here rather than around perform
-      # proper so the outcome is already on the carrier when it does. What is
-      # unwinding is captured, never read from $!, which an enclosing rescue fills.
-      # A thread being killed (the process exiting past an abandoned stop, or
-      # a forced stop) fires none.
+      # perform_job's body: perform plus its automatic resolution, then
+      # after_perform, which sees the outcome on the carrier and propagates like
+      # the rest of the triple. A thread being killed (the process exiting past
+      # an abandoned stop, or a forced stop) fires none.
       def run_perform_envelope(job)
         unwinding = nil
         perform_and_resolve(job)
       rescue Exception => e # rubocop:disable Lint/RescueException
-        unwinding = e
+        unwinding = e # captured: $! would carry an enclosing rescue's error
         raise
       ensure
         fire_after_perform(job, unwinding: unwinding) if job.timestamps.perform_started_at && !being_killed?
@@ -130,7 +128,8 @@ module Busybee
 
       def being_killed? = Thread.current.status == "aborting"
 
-      # Automatic completion sits outside perform's rescue, so its failure never fails the job.
+      # perform and its automatic resolution: auto-complete on success, or, on
+      # perform's error, handle_perform_exception's auto-fail and escalation.
       def perform_and_resolve(job)
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
@@ -140,13 +139,13 @@ module Busybee
       rescue StandardError, Shutdown => e
         handle_perform_exception(job, e)
       else
-        complete_automatically(job, result, configuration)
+        complete_automatically(job, result, configuration) # outside the rescue: its failure never fails the job
         result
       end
 
-      # Behind anything unwinding (a Shutdown, or an error that pulls the fire
-      # alarm), after_perform's own error or Shutdown is logged, and the first
-      # carries on.
+      # Fires after_perform, whose error or Shutdown propagates; behind anything
+      # already unwinding (a Shutdown, or an error that pulls the fire alarm),
+      # it is logged instead, and the first carries on.
       def fire_after_perform(job, unwinding:)
         Hooks.run(:after_perform, job)
       rescue StandardError, Shutdown => e
@@ -221,8 +220,8 @@ module Busybee
         Array(input.source).any? { |src| !instance.public_send(:"#{src}s")[input.name.to_s].nil? }
       end
 
-      # Inside perform's rescue, so a contract violation fails the job as
-      # perform's own error would.
+      # Auto-complete's output check, run inside perform's rescue, so a contract
+      # violation fails the job as perform's own error would.
       def validate_completion!(job, result, config)
         return unless auto_completes?(job, config)
 
@@ -230,15 +229,15 @@ module Busybee
         validate_undeclared_outputs!(completion_vars(result), config)
       end
 
-      # A failed complete! is recorded on the job's error axis, so after_perform
-      # and on_job_executed see why, and the job is left to time out: logged, or,
-      # for a Shutdown or a shutdown_on match, the worker stops.
+      # Auto-complete, for a job perform left ready. A failed complete! leaves
+      # the job to time out: logged, or, for a Shutdown or a shutdown_on match,
+      # the worker stops.
       def complete_automatically(job, result, config)
         return unless auto_completes?(job, config)
 
         job.complete!(completion_vars(result))
       rescue StandardError, Shutdown => e
-        job._record_error(Shutdown.unwrap(e))
+        job._record_error(Shutdown.unwrap(e)) # on the error axis, so after_perform and on_job_executed see why
         escalate_resolution_error(e)
         Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
@@ -246,7 +245,10 @@ module Busybee
       def auto_completes?(job, config) = config.complete_job_on_success && job.ready?
       def completion_vars(result) = result.is_a?(Hash) ? result : {}
 
-      # Called from a rescue, so a wrap takes the error as its cause.
+      # A failed resolution call's escalation (complete_automatically,
+      # attempt_auto_fail): a Shutdown re-raises, a shutdown_on match raises one,
+      # anything else returns. Call it from a rescue, so a wrap takes the error as
+      # its cause.
       def escalate_resolution_error(error)
         raise error if error.is_a?(Shutdown)
         raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(error, self)

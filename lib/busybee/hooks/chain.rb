@@ -33,9 +33,10 @@ module Busybee
         private
 
         # Propagating links (around_perform) hand errors raw to Worker's
-        # perform_and_resolve rescue, which must autofail before any Shutdown wrap, so they bypass
-        # protect_allowing_shutdowns. A raise aborts; a clean return without
-        # yielding is forced on, since resolving the job is the only short-circuit.
+        # perform_and_resolve rescue, which must autofail before any Shutdown
+        # wrap, so they bypass protect_allowing_shutdowns. A raise aborts; a clean
+        # return without yielding is forced on, since resolving the job is the
+        # only short-circuit.
         def build_propagating(hooks, target, core)
           hooks.reverse.inject(core) do |next_link, hook|
             lambda do

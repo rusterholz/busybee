@@ -79,23 +79,20 @@ module Busybee
         @stop_claimed.wait if closed_by_sibling? && @stop_reason.get.nil?
       end
 
-      # A stop's effects, once per run on whichever thread gets here first:
-      # intake ceases *before* T1 fires (close-before-fire), and the teardown
-      # waits on @stop_announced, so T1 also comes before T2. Announced on the
-      # run's own thread, no perform is in progress, so the teardown's deadline
-      # starts here.
+      # A stop's effects, once per run, on whichever thread gets here first:
+      # its log line, intake ceasing, and T1. None once the stop is abandoned.
       def announce_stop
         return if stop_abandoned? || !@announcing.make_true
 
         begin
-          start_teardown_clock if Thread.current.equal?(@run_thread)
+          start_teardown_clock if Thread.current.equal?(@run_thread) # no perform in progress there
           @worker_timestamps.stamp!(:stop_requested_at)
           Logging.info("Stopping #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
-          cease_intake
+          cease_intake # before T1 fires (close-before-fire)
           t1 = :on_worker_stop_requested
           contain_teardown_hooks(t1) { Hooks.run(t1, worker_status, safe: true) }
         ensure
-          @stop_announced.set
+          @stop_announced.set # the teardown waits on it, so T1 also comes before T2
         end
       end
 
@@ -132,12 +129,11 @@ module Busybee
 
       def cancel_teardown = @teardown_clock.cancel!
 
-      # Claims the stop as stop! does, under the run lock, deciding the run and the
-      # debt together: refuses a run not
-      # yet accepted, or leaves the accepted one owed its announcement. Returns
+      # stop_intake!'s claim: stop!'s, unannounced. Refuses a run not yet
+      # accepted, or leaves the accepted one owed its announcement. Returns
       # :refused, :owed, or nil when the claim was lost.
       def claim_stop_unannounced(reason)
-        @run_lock.synchronize do
+        @run_lock.synchronize do # deciding the run and the debt together
           next unless claim_reason(reason, report: false) # Multi's own: it has closed every intake
           next :refused if @run_state.compare_and_set(nil, :refused)
 
@@ -174,23 +170,22 @@ module Busybee
         end
       end
 
-      # Claim the stop for an error. A won claim caused the stop: its error is the
-      # exit error, raised at loop exit, recorded before the announcement wakes
-      # anyone. A lost one met a stop under way: a post-stop error, never raised,
-      # reported at T3 and logged, unless already the exit error (a re-raised claim).
-      # Both effects run after the lock; exit_immediately: first raises the fire
-      # alarm inside it, won or lost, so whatever sees the claim sees the alarm.
+      # Claim the stop for an error; true if won. A won claim caused the stop:
+      # its error is the exit error, raised at loop exit. A lost one met a stop
+      # under way: a post-stop error, never raised, reported at T3 and logged,
+      # unless already the exit error (a re-raised claim). exit_immediately:
+      # raises the fire alarm too, won or lost.
       def claim_stop(reason, error, exit_immediately: false) # rubocop:disable Naming/PredicateMethod
         outcome = synchronize_claim do
-          exit_immediately!(reason: reason) if exit_immediately
+          exit_immediately!(reason: reason) if exit_immediately # first: whatever sees the claim sees the alarm
           if claim_reason(reason, report: false)
-            record_shutdown_error(error)
+            record_shutdown_error(error) # before the announcement wakes anyone
             :won
           elsif record_post_stop_error(error)
             :post_stop
           end
         end
-        report_stop_claimed if outcome == :won
+        report_stop_claimed if outcome == :won # the effects, after the lock
         announce_stop if outcome == :won
         log_post_stop_error(error) if outcome == :post_stop
         outcome == :won
@@ -205,13 +200,13 @@ module Busybee
         @last_post_stop_error = error
       end
 
-      # The process may be out of memory, so an unrecoverable error's line takes
-      # no status snapshot.
+      # A post-stop error's line: the stop carries on, or, for an error that
+      # pulls the fire alarm, the process exits immediately.
       def log_post_stop_error(error)
         reason = @stop_reason.get
         if pulls_fire_alarm?(error)
           Logging.error("Exiting process immediately: unrecoverable error while #{logged_worker_name} " \
-                        "was stopping (#{reason})", error: error)
+                        "was stopping (#{reason})", error: error) # no snapshot: the process may be out of memory
         else
           Logging.warn("Finishing #{logged_worker_name}'s stop (#{reason}) despite an error",
                        worker_status, error: error)

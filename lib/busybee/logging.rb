@@ -41,9 +41,8 @@ module Busybee
 
       private
 
-      # Busybee's own time, even from inside a metered hook. contained_log never
-      # raises, so what does here is the metering (a trap can't take the meter's
-      # lock): the line is then written unmetered.
+      # The writer behind every level; its time is busybee's own, even from
+      # inside a metered hook.
       def log(level, message, carrier, error, context)
         Thread.handle_interrupt(DEFER_INTERRUPTS) do
           written = false
@@ -52,6 +51,7 @@ module Busybee
             written = true
           end
         rescue Exception # rubocop:disable Lint/RescueException
+          # contained_log never raises, so the metering did (a trap can't take the meter's lock)
           contained_log(level, message, carrier, error, context) unless written
         end
         nil
@@ -128,11 +128,10 @@ module Busybee
         fields.transform_keys { |key| key.is_a?(Symbol) ? key : key.to_s.to_sym }
       end
 
-      # No location for an error that pulls the fire alarm: materializing its
-      # backtrace is one more allocation the process may not survive.
+      # An error's log fields; no location for one that pulls the fire alarm.
       def error_fields(error)
         fields = { error_class: error.class.name, error_message: error.message }
-        location = error.backtrace&.first unless pulls_fire_alarm?(error)
+        location = error.backtrace&.first unless pulls_fire_alarm?(error) # an allocation the process may not survive
         location ? fields.merge(error_location: location) : fields
       end
 

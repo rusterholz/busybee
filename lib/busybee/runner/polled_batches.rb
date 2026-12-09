@@ -41,9 +41,9 @@ module Busybee
         end_batch_handback
       end
 
-      # Opened after the first handback's wait for the stop's announcement, which counts.
+      # Teardown's, also opening a batch's handback phase at its first handback.
       def timing_hooks_alone(&)
-        begin_batch_handback if @in_batch.true? && on_run_thread?
+        begin_batch_handback if @in_batch.true? && on_run_thread? # after its wait for the announcement, which counts
         super
       end
 

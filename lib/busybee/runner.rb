@@ -43,7 +43,6 @@ module Busybee
     # T2/T3 in the teardown, each with a fresh Worker::Status; T1 fires from
     # announce_stop. One-shot: start!'s compare-and-set reports whether this call
     # won, so any later run!, during the run or after it, is a no-op and fires nothing.
-    # The exit error is captured, never read off $!, which a caller's rescue fills.
     # A stop the busybee command abandoned has no teardown: the process is
     # exiting, and its exit kills this thread wherever it is.
     def run!
@@ -53,7 +52,7 @@ module Busybee
       begin
         run_loop
       rescue Exception => e # rubocop:disable Lint/RescueException
-        exit_error = e
+        exit_error = e # captured: $! would carry a caller's rescued error
         raise
       ensure
         teardown(exit_error) unless stop_abandoned?
@@ -164,10 +163,11 @@ module Busybee
     # join the pump and hand back jobs still sitting in the buffer.
     def drain_on_shutdown; end
 
-    # Hand a job back unworked, then say so however the handback went, unless the
-    # process must exit immediately. Worker-lifecycle work, so a failure rides the
-    # worker carrier; the job did nothing, reports nothing. An unrecoverable error
-    # says so, then propagates from wherever the handback runs.
+    # Hand a job back unworked, then say so however the handback went, unless job
+    # hooks are skipped (the fire alarm, an abandoned stop). Worker-lifecycle
+    # work, so a failure rides the worker carrier; the job did nothing, reports
+    # nothing. An unrecoverable error says so, then propagates from wherever
+    # the handback runs.
     def handle_shutdown_job(job)
       return if job_hooks_skipped?
 
@@ -230,12 +230,11 @@ module Busybee
       Client::Call.with_worker_status(job.worker_status, &)
     end
 
-    # perform_job inside the around_job_execution chain; the ensure then stamps
-    # executed_at and fires on_job_executed. The chain always descends, even for a
-    # job a hook already resolved: middleware brackets every activated job, and
-    # only the innermost gate decides whether work happens. The ensure runs even
-    # under run_chain's Shutdown re-raise, and re-stamps, so the final activation
-    # stays observable and its gauges read as of completion.
+    # Runs an activated job: perform_job inside the around_job_execution chain,
+    # then, whatever it raised (run_chain's Shutdown re-raise included), stamps
+    # executed_at and fires on_job_executed. The chain always descends, even for
+    # a job a hook already resolved: middleware brackets every activated job, and
+    # only the innermost gate decides whether work happens.
     def execute_job(job)
       with_fresh_worker_status(job) do
         Hooks.run_chain(:around_job_execution, job, safe: true) do
@@ -249,6 +248,7 @@ module Busybee
         job.timestamps.stamp!(:executed_at)
         @total_job_count.increment
         @failed_job_count.increment if job.failed?
+        # re-stamped, so the final activation stays observable and its gauges read as of completion
         with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
       end
     end

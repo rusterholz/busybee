@@ -52,11 +52,11 @@ module Busybee
         end
       end
 
-      # Transparent: no worker hooks of its own, so it wins the reason gate directly,
-      # not through super's T1. Every child's intake closes first; then each
-      # child's T1 runs in turn on this thread, under the same reason.
+      # Stops every child under one reason, transparently, with no worker hooks
+      # of its own: every child's intake closes first, then each child's T1 runs
+      # in turn, on this thread.
       def stop!(reason: :signal)
-        @stop_reason.compare_and_set(nil, reason)
+        @stop_reason.compare_and_set(nil, reason) # directly: super's would fire a T1
         @runners.each { |runner| runner.stop_intake!(reason: reason) }
         @thread_pool.shutdown
         @runners.each { |runner| runner.finish_stop!(reason: reason) }
@@ -79,13 +79,8 @@ module Busybee
 
       private
 
-      # Two layers, because how hard to tear down depends on what killed the
-      # child. A recoverable error or a Shutdown leaves the process well enough to drain, so
-      # the container stops gracefully. Below that line (NoMemoryError,
-      # SystemStackError) a graceful stop would spend its time on the very
-      # calls about to fail again, so the siblings are killed instead. Without
-      # the second layer the pool thread would die silently: nothing logged, no
-      # cascade, and wait_for_termination never returning.
+      # Starts each child on a pool thread of its own. A stop that shut the pool
+      # as the run began leaves the rest unposted, each counted as returned.
       def post_runners_to_pool
         posted = 0
         @runners.each do |runner|
@@ -98,9 +93,9 @@ module Busybee
         (@runners.length - posted).times { @children_returned.count_down }
       end
 
-      # A child's run, then the cascade it starts. The child counts as returned
-      # once its error is recorded, before the cascade, which may hang in a
-      # sibling's hook; an error escaping the cascade kills the rest.
+      # A child's pool thread: its run, then the cascade it starts, which may
+      # hang in a sibling's hook. An error escaping the cascade kills the rest,
+      # rather than the thread dying silently, nothing logged and no cascade.
       def run_child_then_cascade(runner)
         error = run_child(runner)
         error ? cascade_after_failure(error) : cascade_after_return(runner)
@@ -110,7 +105,9 @@ module Busybee
         kill_children(reason: ending_reason)
       end
 
-      # Returns the error the child's run ended on, recorded, or nil.
+      # Returns the error the child's run ended on, recorded, or nil. A
+      # recoverable error or a Shutdown leaves the process well enough for the
+      # siblings to stop gracefully.
       def run_child(runner)
         runner.run!
         nil
@@ -118,16 +115,16 @@ module Busybee
         record_child_failure(runner, e)
         e
       rescue Exception => e # rubocop:disable Lint/RescueException
-        exit_immediately!(reason: reason_for(e))
+        exit_immediately!(reason: reason_for(e)) # e.g. NoMemoryError: graceful stops' calls would only fail again
         record_child_failure(runner, e)
         e # the cascade then kills the siblings, under the first fire's reason
       ensure
-        @children_returned.count_down
+        @children_returned.count_down # once its error is recorded, before the cascade
       end
 
-      # Whichever child claims its own stop closes the others' intake on the
-      # spot, firing nothing; each keeps its in-flight perform and waits for the
-      # cascade's reason.
+      # Each child's when_stop_claimed: whichever child claims its own stop
+      # closes the others' intake on the spot, firing nothing; each keeps its
+      # in-flight perform and waits for the cascade's reason.
       def close_intake_beside(claimer)
         @runners.each { |runner| runner.close_intake! unless runner.equal?(claimer) }
       end

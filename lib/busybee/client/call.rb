@@ -52,8 +52,7 @@ module Busybee
 
       # Wrap a logical client call: build the carrier, fire the gating before_call,
       # run the operation, resolve, fire the observing after_call exactly once.
-      # before_call propagates (it can abort the call); after_call swallows. A
-      # Shutdown out of around_call is what the call ended on, so it is the error.
+      # before_call propagates (it can abort the call); after_call swallows.
       def self.with_hooks(rpc, request = nil)
         call = new(rpc, request)
         Busybee::Hooks.run(:before_call, call)
@@ -65,7 +64,7 @@ module Busybee
           call._resolve(status: :errored)
           raise
         rescue Busybee::Worker::Shutdown => e
-          call._record_error(e)
+          call._record_error(e) # around_call's: what the call ended on, so it is the error
           call._resolve(status: :errored)
           raise
         ensure

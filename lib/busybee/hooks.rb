@@ -84,13 +84,12 @@ module Busybee
         classify_hook_error(target, safe: safe)
       end
 
-      # The one error policy, so it can't drift between invocation sites. MUST be
-      # called from within a StandardError rescue (a Shutdown never gets here): it
-      # reads the in-flight exception from $!, which is what makes the bare raises
-      # re-raise it and the Shutdown wrap pick it up as .cause. Separate from the
-      # catch above for Chain, which must catch first.
+      # The one error policy for a firing hook's error, so it can't drift between
+      # invocation sites; separate from the catch above for Chain, which must
+      # catch first. MUST be called from within a StandardError rescue (a
+      # Shutdown never gets here).
       def classify_hook_error(target, safe:)
-        error = $!
+        error = $! # in flight: the bare raises re-raise it, the Shutdown wrap takes it as .cause
         worker_class = Filters.attribute(target, :worker_class)
         raise Busybee::Worker::Shutdown.new(worker_class: worker_class) if
           Busybee::Worker::Shutdown.triggered_by?(error, worker_class)
