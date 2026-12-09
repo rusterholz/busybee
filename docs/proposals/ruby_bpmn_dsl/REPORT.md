@@ -29,6 +29,8 @@ The main things I'd want your call on are in [Decisions for you](#decisions-for-
 11. [Decisions for you](#decisions-for-you)
 12. [Prior art](#prior-art)
 
+Appendix: [Testing, and the helpers to ship with the compiler](APPENDIX_TESTING.md)
+
 ---
 
 ## 1. What it looks like
@@ -656,7 +658,7 @@ Not executed, only accepted at deploy: timer, message and signal start events; u
 
 - **No BPMN-to-Ruby importer.** You confirmed Ruby as the single source of truth with an importer as a nice-to-have. The three demo conversions were done by hand. They took a few minutes each, which suggests an importer for structured diagrams is feasible; for unstructured ones it would have to fall back to `go_to`.
 - **No integration into the gem.** Nothing under `lib/` is touched. There is no rake task, no deployment hook, no Rails autoloading.
-- **No unit specs for the prototype's own classes.** It is tested end to end only: equivalence, engine behaviour, and validation messages.
+- **No unit specs for the prototype's own classes.** It is tested end to end only: equivalence, engine behaviour, and validation messages. What a real test suite and shipped test helpers should look like is the subject of [the testing appendix](APPENDIX_TESTING.md).
 - **No Operate.** The no-Docker engine runs without Elasticsearch, so I never saw a generated diagram in Operate itself. All renders are from bpmn-js, which is the library Operate and the Modeler draw with.
 - **No verification of the academic citations** in the prior-art section beyond what's noted there.
 
