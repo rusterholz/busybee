@@ -37,6 +37,7 @@ lib/busybee/
 │   └── tls.rb               # TLS with optional client cert
 ├── defaults.rb              # Default values (timeouts, retry delays, etc.)
 ├── durations.rb             # The one home for reading duration input + converting at consumption
+├── backoff.rb               # Backoff: capped geometric delays, computed, never slept
 ├── error.rb                 # Base error class and subclasses
 ├── grpc.rb                  # GRPC module entry point
 ├── grpc/                    # Generated protocol buffer classes
@@ -199,6 +200,10 @@ Consumers then convert for their own destination:
 A hand-rolled conversion at a sleep site goes wrong for some shape the config layer accepts: milliseconds taken as seconds, or an `ActiveSupport::Duration`, already in seconds, divided again. That bug lives at the *consumption* end, so a spec that exercises only the *input* end, or asserts the value it just passed in, cannot catch it.
 
 `IMPLAUSIBLE_BELOW_MS` maps knob names to the floor below which a configured value warns. Both spellings of a knob (`backpressure_delay`, `default_backpressure_delay`) are listed rather than derived, since `default_polling_request_timeout`/`request_timeout` do not share a stem. Zero and negatives are exempt as sentinels; `buffer_throttle` has no floor.
+
+## Backoff
+
+`Busybee::Backoff` is the one formula for a growing delay: `min(cap, initial × factor^n)`, in seconds, with `initial` 1 and `factor` 2 by default (`factor: 1` is a constant delay). It computes and never waits: the caller picks a wait a stop can cut short. `delay(n)` is the pure delay for zero-based step `n`; `next_delay` returns the current step's delay and advances, no further once capped; `reset` returns to step 0. It has no jitter.
 
 ## Worker Module
 
