@@ -56,6 +56,13 @@ module Busybee
               "#{name} accepts a number, ActiveSupport::Duration, or numeric String, got #{value.class}"
       end
 
+      # validate!, for a knob where zero and negatives mean nothing.
+      def validate_positive!(name, value)
+        validate!(name, value).tap do |valid|
+          raise ArgumentError, "#{name} must be positive, got #{value.inspect}" unless seconds_from(valid).positive?
+        end
+      end
+
       private
 
       # Advises, never rejects. Zero and negatives are sentinels ("no delay";

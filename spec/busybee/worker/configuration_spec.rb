@@ -240,9 +240,19 @@ RSpec.describe Busybee::Worker::Configuration do
     end
 
     it "raises on a max_poll_backoff: that is not a duration" do
-      expect { config.polling_config = { max_poll_backoff: "a minute" } }.to raise_error(
-        Busybee::InvalidWorkerDefinition, /max_poll_backoff.*non-numeric String/
-      )
+      [["a minute", /non-numeric String/], [false, /got FalseClass/]].each do |value, message|
+        expect { config.polling_config = { max_poll_backoff: value } }.to raise_error(
+          Busybee::InvalidWorkerDefinition, /max_poll_backoff.*#{message}/
+        )
+      end
+    end
+
+    it "raises on a zero or negative max_poll_backoff:" do
+      [0, -1_000].each do |value|
+        expect { config.polling_config = { max_poll_backoff: value } }.to raise_error(
+          Busybee::InvalidWorkerDefinition, /max_poll_backoff must be positive, got #{value}/
+        )
+      end
     end
 
     it "raises on a request_timeout: that is not a duration" do

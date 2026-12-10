@@ -3,6 +3,7 @@
 require "yaml"
 
 require "busybee/configure"
+require "busybee/durations"
 
 module Busybee
   # Operator-specified runtime configuration, typically from CLI flags or YAML.
@@ -43,7 +44,7 @@ module Busybee
         if sym_key == :workers
           result[:workers] = parse_workers(value)
         else
-          result[sym_key] = value
+          result[sym_key] = validate_yaml_value!(sym_key, value)
         end
       end
 
@@ -61,6 +62,12 @@ module Busybee
     end
     private_class_method :validate_yaml_key!
 
+    # Raw YAML types flow on to the constructor, except where a value can only be refused.
+    def self.validate_yaml_value!(key, value)
+      key == :max_poll_backoff ? Durations.validate_positive!(key, value) : value
+    end
+    private_class_method :validate_yaml_value!
+
     def self.parse_workers(workers_list)
       return {} unless workers_list
 
@@ -70,7 +77,7 @@ module Busybee
                           when Hash   then extract_worker_entry(entry)
                           end
         validate_worker_override_keys!(name, overrides)
-        acc[name.to_s] = overrides
+        acc[name.to_s] = overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] }
       end
     end
     private_class_method :parse_workers

@@ -421,6 +421,13 @@ RSpec.describe Busybee do
 
       expect(Busybee::Logging).to have_received(:warn).with(/default_max_poll_backoff.*500ms/)
     end
+
+    it "rejects zero and negatives, which would poll without pause" do
+      [0, -1, 0.seconds, "0"].each do |value|
+        expect { described_class.default_max_poll_backoff = value }.
+          to raise_error(ArgumentError, /default_max_poll_backoff must be positive/)
+      end
+    end
   end
 
   describe ".shutdown_wait_timeout" do

@@ -476,6 +476,14 @@ RSpec.describe Busybee::RuntimeConfig do
       )
     end
 
+    it "rejects a zero, negative or non-duration max_poll_backoff, top level or per worker" do
+      ["max_poll_backoff: 0\n", "max_poll_backoff: false\n",
+       "workers:\n  - OrderProcessor:\n      max_poll_backoff: -5\n"].each_with_index do |yaml, i|
+        path = write_yaml("poll_backoff_#{i}.yml", yaml)
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, /max_poll_backoff/)
+      end
+    end
+
     it "parses a top-level shutdown_wait_timeout" do
       path = write_yaml("shutdown_wait.yml", "shutdown_wait_timeout: 8000\n")
       expect(described_class.parse_yaml(path)).to eq(shutdown_wait_timeout: 8000)

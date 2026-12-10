@@ -117,7 +117,7 @@ module Busybee
     end
 
     def default_max_poll_backoff=(value)
-      @default_max_poll_backoff = value.nil? ? nil : validate_duration!(:default_max_poll_backoff, value)
+      @default_max_poll_backoff = value.nil? ? nil : Durations.validate_positive!(:default_max_poll_backoff, value)
     end
 
     def default_message_ttl=(value)
