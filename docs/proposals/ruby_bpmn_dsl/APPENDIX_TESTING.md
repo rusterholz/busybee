@@ -21,6 +21,7 @@ The main design finding: **the prototype's block tree forgets that a macro was u
 6. [Testing the compiler itself](#6-testing-the-compiler-itself)
 7. [Packaging](#7-packaging)
 8. [Decisions for you](#8-decisions-for-you)
+9. [Addendum: an RSpec-shaped engine API](#9-addendum-an-rspec-shaped-engine-api) (revises the grammar rule in sections 3 and 5)
 
 ---
 
@@ -187,6 +188,8 @@ Your example name joins two claims that I'd keep apart, because they belong to d
 
 If one name covers both, a reader can't tell whether a passing test touched an engine. I'd let grammar carry the distinction everywhere: **`have_` and `be_` matchers describe what is declared; verbs and `expect_` helpers describe what happens.** Section 5 comes back to this.
 
+> **Revised in [section 9](#9-addendum-an-rspec-shaped-engine-api).** The two claims still belong to different suites, but the rule in bold is replaced: the *subject* of `expect` marks the suite, and matchers are used for both.
+
 ### Construct records
 
 Every proposal above needs to know that `:bookings` is a saga, which steps it covers, and which task undoes which. In the prototype that knowledge exists only while the `saga` method runs. Afterwards there is a subprocess called `bookings`, an event subprocess called `bookings_rollback`, a script task, and a gateway called `bookings_rolled_back`, and the only link between them is a naming convention.
@@ -316,7 +319,7 @@ You said the relationship between the suites, functional and semantic, needs coo
 ### Semantically: one vocabulary, and grammar that says which suite you're in
 
 - **The same nouns everywhere.** A step is `:charge_card` in the DSL, in a pure-Ruby matcher, in an engine verb, in a validator error and in a failure message. A construct is `saga(:bookings)` in all of them. No suite gets its own names.
-- **Grammar marks the level.** Declared state uses `have_` and `be_` matchers on the workflow class. Run-time behaviour uses verbs and `expect_` helpers inside an instance. A reader should know from the sentence whether an engine was involved.
+- **Grammar marks the level.** Declared state uses `have_` and `be_` matchers on the workflow class. Run-time behaviour uses verbs and `expect_` helpers inside an instance. A reader should know from the sentence whether an engine was involved. *(Revised in [section 9](#9-addendum-an-rspec-shaped-engine-api), which also replaces the table below.)*
 
 | | Pure Ruby: what is declared | Engine: what happens |
 |---|---|---|
@@ -398,9 +401,147 @@ Separate from what ships to users: how busybee would test the thing. The prototy
 
 ## 8. Decisions for you
 
-1. **Is the grammar split right?** `have_`/`be_` for what is declared, verbs and `expect_` for what happens. It rules out a single `assert_has_saga` that runs an engine scenario.
+1. **Is the grammar split right?** `have_`/`be_` for what is declared, verbs and `expect_` for what happens. It rules out a single `assert_has_saga` that runs an engine scenario. *(Answered by your follow-up: see [section 9](#9-addendum-an-rspec-shaped-engine-api), which adopts a different split and raises three smaller decisions of its own.)*
 2. **Should the pure-Ruby layer simulate execution?** I recommend no. It is the most consequential call here, because saying yes commits busybee to tracking Zeebe's semantics by hand.
 3. **How much Layer 1 engine vocabulary?** I propose addressing only (steps, workflows, events), with no per-construct assertions. The alternative is a larger, more guided vocabulary.
 4. **Faithful or convenient test deployments?** Namespaced job types and shrunken timers make tests faster and parallel, and mean the test deploys something other than production's artifact. Clock control removes the need for the second. I'd keep the default faithful.
 5. **Is the conformance suite a public promise?** If busybee documents "every macro is verified on these Camunda versions", that is a strong claim and a standing CI cost.
 6. **Does engine-side tooling wait for REST?** Clock control, incident reporting, user tasks and exact coverage all need the REST API planned for v0.5. The step-addressed verbs, saga and retry drivers, and the whole pure-Ruby suite do not.
+
+---
+
+## 9. Addendum: an RSpec-shaped engine API
+
+After reading section 3, you proposed a different shape for the saga driver:
+
+```ruby
+# your proposal
+with_workflow(TripSaga) do |flow|
+  flow.saga(:bookings).fail_at(:charge_card)
+  expect(flow).to have_undone(:book_flight, :book_hotel)
+  flow.complete :apologise
+  expect(flow).to be_finished at: :trip_not_booked
+end
+```
+
+**I think this is the better shape and would adopt it.** It fixes two weaknesses in mine and forces one of my rules to be replaced with a better one. It also needs one thing to work well, a journal, which turns out to tie together three proposals I had made separately. This section adds to the appendix; where it overrides something earlier, it says so.
+
+As before, nothing here is built. I ran three probes for it:
+
+| Probe | Result |
+|---|---|
+| Your syntax against two plain predicates, `has_undone?(*steps)` and `finished?(at:)`, with RSpec's built-in predicate matchers | works exactly as written, including `be_finished at: :x` and `not_to` |
+| An empty `SetVariables` call on a process instance, on Zeebe 8.10.9 | succeeds while the instance runs and leaves it working; `NOT_FOUND` once it has finished |
+| A saga's undo tasks activated but left uncompleted, on Zeebe 8.10.9 | the step after the saga did not start for 2 s with both outstanding, nor with one outstanding; it arrived 20 ms after the last was completed |
+
+### What it gets right
+
+**Acting and asserting become separate sentences.** My `expect_undone` did both: it worked the undo tasks *and* asserted which ones there were. Yours puts the act on one line (`fail_at`) and the claim on the next (`expect ... to have_undone`). That is how RSpec users read a test, and it means a failed claim is reported through RSpec's own machinery.
+
+**An explicit receiver solves a problem I had glossed over.** I put `complete`, `throw_error`, `job` and `saga` straight into the example as bare methods. `docs/testing.md` is careful that busybee's helpers "never meet a helper of your own with the same name", and those four would be the most collision-prone names busybee had ever added. On a yielded object they are namespaced for free. It also makes two instances in one example unambiguous, which today takes a section of documentation ("Nested Blocks Sharing a Job Type") to explain.
+
+**It is just predicates.** Your syntax needs no matcher definitions at all. `have_undone(...)` calls `has_undone?(...)` and `be_finished at: ...` calls `finished?(at: ...)`, through matchers RSpec already has. That is the packaging principle from section 7 arriving unprompted: the logic lives in plain Ruby on the instance object, and Minitest users get `assert flow.finished?` with no extra work.
+
+The built-in matchers are not enough on their own, though. This is their failure message, from the probe:
+
+```
+expected `#<FakeRun:0x00007f994a69e0c0 @undone=[:book_flight, :book_hotel], ...>.has_undone?(:book_flight)`
+to be truthy, got false
+```
+
+So busybee should define real matchers over the same predicates, for the sake of the message. See below for what that message can say.
+
+### What it changes: the grammar rule
+
+Section 3 proposed that `have_` and `be_` matchers describe what is declared, and that verbs and `expect_` helpers describe what happens. Your `have_undone` and `be_finished` are matchers about what happened, and they read correctly. So that rule can't stand, and I think the replacement is stronger:
+
+> **The subject of `expect` says which suite you are in. Tense says it again.**
+
+| | What is declared | What happened |
+|---|---|---|
+| Subject of `expect` | the workflow class | the running instance the block yields |
+| Tense | present: `have_saga`, `have_task`, `run(:a).before(:b)` | past: `have_undone`, `have_completed`, `be_finished` |
+| Example | `expect(TripSaga).to have_saga(:bookings)` | `expect(flow).to have_undone(:book_flight)` |
+| Needs an engine | no | yes |
+
+The reason I wanted a rule at all still holds: a reader should be able to tell whether a passing test touched an engine. This rule can be *enforced*, which the old one couldn't. Each matcher checks what it was handed. `have_saga` given a running instance fails with "have_saga describes a declaration; pass the workflow class". `have_undone` given a class fails the other way. A naming convention relies on people following it; a type check doesn't.
+
+This replaces the bolded rule under "On the name `assert_has_saga`" in section 3, the "Grammar marks the level" bullet and its table in section 5, and decision 1 in section 8. The underlying point there is unchanged: "declares a saga" and "rolls back on this engine" are different claims for different suites.
+
+### What it needs: matchers that only look
+
+Here is the one thing in your shape I'd be careful about. On an engine with played workers, nothing is "undone" until something completes the undo jobs. So what does `have_undone` do?
+
+If it activates and completes those jobs itself, it is a matcher with side effects, and that goes wrong in several ways:
+
+- `expect(flow).not_to have_undone(:book_hotel)` would do work in order to deny that work happened.
+- A failing expectation would leave the instance in a different state from a passing one.
+- Evaluating it twice would give two different answers.
+
+`be_finished` has the same hazard, already present today. `assert_process_completed!` checks by trying to cancel the instance. That is harmless as the last line of a test. As a matcher under `not_to`, it would cancel a running instance to confirm that it was running.
+
+The fix is for the yielded object to keep a **journal**: every job it activated, for which step, how it was resolved, every message it published, every time it moved the clock. Then the division is clean:
+
+- **Verbs write the journal.** `fail_at(:charge_card)` completes the steps before it, throws, and works whatever undo jobs then arrive.
+- **Matchers read it.** `have_undone(:book_flight, :book_hotel)` compares a set against the journal. It costs nothing, changes nothing, and gives the same answer every time.
+
+It also gives the matcher something worth printing when it fails:
+
+```
+# proposed
+expected TripSaga instance 2251799813685300 to have undone :book_flight and :book_hotel
+     but it undid :book_flight only
+
+  what this instance did:
+    completed  :book_flight
+    completed  :book_hotel
+    threw      :charge_card   CARD_DECLINED
+    completed  :cancel_flight (undoing :book_flight)
+    waited 1.5 s; nothing else arrived
+```
+
+The journal is not a new idea so much as the same object I had asked for three times without noticing:
+
+- **the failure context** from section 3 ("expected step :apologise; it follows :bookings, whose last job you completed 1.2 s ago");
+- **the coverage record** from section 5 (what the engine suite's scenarios actually reached);
+- and now **what the matchers query**.
+
+One object serves all three. When a test runs real workers instead of playing them, the same journal can be fed by busybee's existing job hooks (`on_job_activated`, `on_job_executed`) instead of by the test's own verbs, and the matchers don't change.
+
+### Two engine facts that make it work
+
+**"Finished" can be checked without ending anything.** An empty `SetVariables` call against the instance key succeeds while the instance is running and returns `NOT_FOUND` once it has finished. In the probe the instance carried on normally after being probed three times. So `be_finished` can be a well-behaved matcher over gRPC today, with no cancel. One limit: this can't tell an instance that completed from one that was cancelled or terminated.
+
+**A rollback has a positive end, so "nothing else was undone" often needs no timeout.** The engine does not start the step after the saga until every undo task has completed. In the probe, `apologise` stayed away for two seconds while either undo job was outstanding and arrived 20 ms after the last one finished.
+
+That lets the driver do something better than I described. `fail_at` can work undo jobs *until the instance moves on*, which it recognizes because the model says what comes after the saga. The arrival of that next job closes the set: whatever was undone by then is everything that will be. No negative wait is needed.
+
+This corrects section 3, where I said of negative assertions that "nothing makes that faster". For this case they can be avoided. Two of the four absence-waits in the prototype's suite were of this kind.
+
+It has a cost in mechanism: the driver ends up holding a job it activated but hasn't resolved (`apologise`), which the next `flow.complete :apologise` must then resolve instead of activating a second time. So the instance object holds jobs as well as journaling them. When nothing job-bearing follows the saga, the positive signal is the instance finishing. Only when there is neither does the driver fall back to waiting out a timeout.
+
+### What it can't do yet: `at:`
+
+`be_finished at: :trip_not_booked` asks which end event the instance reached. **That is not observable over gRPC.** An end event creates no job, so nothing reports it. My own `expect_finished at:` in section 3 made the same promise, and I should have flagged it there.
+
+What is possible:
+
+- **Infer it, when the model allows.** The journal says the last step worked was `:apologise`, and the model says the only thing after `:apologise` is `:trip_not_booked`. That inference is sound, and it covers this example.
+- **Refuse, when it doesn't.** If a decision sits between the last worked step and two different end events, the matcher cannot know which was taken. It should say so and fail as inconclusive. It must not pass, and it should not claim the instance ended somewhere else.
+- **Know exactly, with REST.** The search API can report the element an instance ended at. That needs secondary storage, like the other REST-dependent items in decision 6.
+
+### Smaller points
+
+- **Exact by default.** I'd make `have_undone(:a, :b)` mean "these and no others", since "and nothing else" is the claim that matters for a rollback. RSpec users may expect the looser `include` reading, so there should be an explicit looser form, and the docs should state the default plainly.
+- **A saga as the subject.** `expect(flow.saga(:bookings)).to have_undone(...)` scopes "no others" to one saga. That matters once a workflow has two. With the instance as subject, the claim covers the whole instance.
+- **What to call the block argument.** `flow` is also the DSL's word for the declaration (`flow do ... end`). Since this whole section is about keeping "declared" and "happened" apart, the docs might prefer `instance`, which matches `with_process_instance`, or the domain's own noun (`trip`). It is the test author's variable, so there is nothing to enforce.
+- **What the block yields.** `with_process_instance` yields the integer instance key. `with_workflow` would yield the instance object, which should expose that key for anyone dropping down to the existing helpers.
+- **Whether to keep a fluent form too.** busybee's job API already offers both styles: `.expect_variables(...).and_complete` and `expect(job).to have_received_variables(...)`. A fluent `expect_undone` could sit beside the matcher in the same way. I'd ship the matcher form alone and add the fluent one only if it's missed, because two ways to say one thing doubles the documentation.
+
+### Decisions this adds
+
+1. **Is "subject and tense" the rule?** It replaces decision 1 in section 8.
+2. **Should matchers be exact by default?** I recommend yes for `have_undone`.
+3. **What should `be_finished at:` do when it can't tell?** I recommend failing as inconclusive, with a message that says REST would settle it.
+4. **Is the journal public?** If tests can read it directly, it becomes API that busybee has to keep stable. If it is private, matchers and failure messages are its only readers. I'd start private.
+
