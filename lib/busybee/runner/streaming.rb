@@ -33,6 +33,7 @@ module Busybee
         return unless buffer?
 
         @job_buffer = Queue.new
+        @streamed_job_count = Concurrent::AtomicFixnum.new(0) # every job the pump has read
         @buffered_job_count = Concurrent::AtomicFixnum.new(0)
         @peak_buffer_size = Concurrent::AtomicFixnum.new(0)
       end
@@ -184,6 +185,7 @@ module Busybee
         each_streamed_job do |job|
           break if intake_closed?
 
+          @streamed_job_count.increment
           activate_job(job, source: :stream, buffered: true)
           buffer_job(job)
           sleep(Busybee::Durations.seconds_from(delay)) if delay

@@ -174,6 +174,59 @@ RSpec.describe "a hybrid worker polling for the whole of its run", :gateway do #
     end
   end
 
+  # Polls after a pause alternate with the immediate empty poll a found job
+  # brings: odd polls past the first are the paused ones.
+  describe "the warning that polls find what the stream doesn't" do
+    let(:worker_class) do
+      stub_const("WatchedWorker", Class.new(Busybee::Worker) do
+        job_type "polling_hybrid"
+        worker_mode :hybrid
+
+        def perform; end
+      end)
+    end
+
+    def warnings_from(answers)
+      capture_busybee_log do
+        answer_polls(*answers)
+        run_to_completion(seconds: 5)
+      end.grep(/\AWARN.*job stream/)
+    end
+
+    # 1 drain, 2 the paused poll the drain's leftovers may answer, then pairs
+    def paused_answers(*finds) = [[], [1]] + finds.flat_map { |keys| [[], keys] }
+
+    it "warns at the second paused poll in a row to find jobs, and again at each doubling" do
+      warnings = warnings_from(paused_answers([2], [3, 4], [5], [6]))
+
+      readings = "it may be disconnected, or jobs are timing out or yielding"
+      expect(warnings).to eq(
+        [[3, 2], [5, 4]].map do |jobs, polls|
+          "WARN [busybee] Found #{jobs} polling_hybrid jobs over #{polls} polls " \
+            "with none from WatchedWorker's job stream: #{readings}"
+        end
+      )
+    end
+
+    it "starts counting again after a paused poll that finds nothing" do
+      expect(warnings_from(paused_answers([2], [], [3]))).to be_empty
+    end
+
+    it "starts counting again after a job from the stream" do
+      gateway.on(:activate_jobs) do
+        poll_times << now
+        stream_jobs << job(90) if poll_times.size == 5 # between the two paused polls that find jobs
+        answer = paused_answers([2], [3])[poll_times.size - 1]
+        runner.stop! if answer.nil?
+        [response(*answer)]
+      end
+
+      warnings = capture_busybee_log { run_to_completion(seconds: 5) }.grep(/\AWARN.*job stream/)
+
+      expect(warnings).to be_empty
+    end
+  end
+
   it "stops as a gateway event when a later poll fails outside backpressure" do
     answer_polls([], :raise)
     raised = nil

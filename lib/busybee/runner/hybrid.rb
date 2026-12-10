@@ -4,7 +4,9 @@ require "busybee/backoff"
 require "busybee/client/call"
 require "busybee/durations"
 require "busybee/grpc/error"
+require "busybee/logging"
 require "busybee/runner/polled_batches"
+require "busybee/runner/stream_watch"
 require "busybee/runner/streaming"
 require "busybee/worker/shutdown"
 
@@ -36,13 +38,24 @@ module Busybee
       # just such a run of answers), after a backed-off pause after an empty one.
       def poll_while_working_the_buffer
         backoff = Backoff.new(cap: Durations.seconds_from(@runtime_config.max_poll_backoff))
-        poll_due_at = monotonic_now
+        watch = StreamWatch.new
+        pause = 0
         loop do
-          process_buffered_jobs(wait_until: poll_due_at)
+          process_buffered_jobs(wait_until: monotonic_now + pause)
           break if intake_closed?
 
-          poll_due_at = monotonic_now + pause_after(poll_for_jobs, backoff)
+          found = poll_for_jobs
+          warn_of_stream(*watch.poll_answered(found, paused: pause.positive?, streamed: @streamed_job_count.value))
+          pause = pause_after(found, backoff)
         end
+      end
+
+      # The loop's line when StreamWatch finds the stream suspect: once per doubling, never a stop.
+      def warn_of_stream(jobs = nil, polls = nil)
+        return unless jobs
+
+        Logging.warn("Found #{jobs} #{job_type} jobs over #{polls} polls with none from #{logged_worker_name}'s " \
+                     "job stream: it may be disconnected, or jobs are timing out or yielding", worker_status)
       end
 
       # Only a poll's answer moves the backoff; a refused poll has waited already.
