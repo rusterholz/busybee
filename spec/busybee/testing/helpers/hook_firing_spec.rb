@@ -47,6 +47,27 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
       expect(seen).to be_empty
     end
 
+    it "skips the before_perform hooks after one that resolves the job, as a worker does" do
+      Busybee.before_perform do |job|
+        seen << :gate
+        job.fail!("declined")
+      end
+      Busybee.before_perform { seen << :later }
+
+      fire_busybee_hooks(:before_perform, build_test_job(type: "fired"))
+
+      expect(seen).to eq([:gate])
+    end
+
+    it "fires every before_perform hook at a job built already resolved" do
+      Busybee.before_perform { seen << :first }
+      Busybee.before_perform { seen << :second }
+
+      fire_busybee_hooks(:before_perform, failed_job)
+
+      expect(seen).to eq(%i[first second])
+    end
+
     it "returns the carrier it was given" do
       job = failed_job
 
