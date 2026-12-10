@@ -19,6 +19,8 @@ module Busybee
       job_timeout: 1_000,
       default_polling_request_timeout: 1_000,
       request_timeout: 1_000,
+      default_max_poll_backoff: 1_000,
+      max_poll_backoff: 1_000,
       grpc_keepalive_interval: 1_000,
       grpc_keepalive_timeout: 1_000,
       default_message_ttl: 100,

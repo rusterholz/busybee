@@ -14,7 +14,7 @@ module Busybee
     class Configuration # rubocop:disable Metrics/ClassLength
       VALID_TYPES = %w[string integer decimal boolean datetime duration uuid null].freeze
       VALID_SOURCES = %i[variable header].freeze
-      VALID_POLLING_KWARGS = %i[max_jobs request_timeout].freeze
+      VALID_POLLING_KWARGS = %i[max_jobs request_timeout max_poll_backoff].freeze
       VALID_STREAMING_KWARGS = %i[buffer buffer_throttle].freeze
 
       # Represents a declared input (from variable, header, or both).
@@ -73,9 +73,10 @@ module Busybee
                 "Valid: #{VALID_POLLING_KWARGS.map(&:inspect).join(', ')}"
         end
 
-        # Negative is legal: -1 is Zeebe's "answer immediately, don't long-poll".
-        timeout = kwargs[:request_timeout]
-        kwargs[:request_timeout] = validate_duration!(:request_timeout, timeout) unless timeout.nil?
+        # Negative request_timeout is legal: -1 is Zeebe's "answer immediately, don't long-poll".
+        %i[request_timeout max_poll_backoff].each do |key|
+          kwargs[key] = validate_duration!(key, kwargs[key]) unless kwargs[key].nil?
+        end
 
         @polling_config = kwargs
       end
