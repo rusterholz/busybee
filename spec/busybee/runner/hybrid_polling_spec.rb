@@ -136,6 +136,44 @@ RSpec.describe "a hybrid worker polling for the whole of its run", :gateway do #
     end
   end
 
+  context "when the gateway refuses its polls with backpressure" do
+    it "works stream jobs as they arrive while it backs off" do
+      worker_class.backpressure_delay 30_000
+      stop = -> { runner.stop! }
+      worker_class.define_method(:perform) { stop.call }
+      gateway.on(:activate_jobs) do
+        stream_jobs << job(71)
+        raise GRPC::ResourceExhausted, "broker under pressure"
+      end
+
+      status = shutdown_status_from { expect(run_to_completion(seconds: 5)).to be_nil }
+
+      expect(status).to have_attributes(backpressure_count: 1, total_job_count: 1)
+    end
+
+    context "with a cap long enough to tell the backoff's steps apart" do
+      let(:max_poll_backoff) { 4_000 }
+
+      it "leaves the pause between empty polls where it was" do
+        worker_class.backpressure_delay 0
+        refused = false
+        gateway.on(:activate_jobs) do
+          poll_times << now
+          if poll_times.size == 2
+            refused = true
+            raise GRPC::ResourceExhausted, "broker under pressure"
+          end
+          runner.stop! if poll_times.size == 3
+          [response]
+        end
+
+        run_to_completion(seconds: 5)
+
+        expect([refused, gaps]).to match([true, [be_within(0.3).of(1), be < 0.5]])
+      end
+    end
+  end
+
   it "stops as a gateway event when a later poll fails outside backpressure" do
     answer_polls([], :raise)
     raised = nil

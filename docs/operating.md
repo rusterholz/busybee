@@ -190,7 +190,7 @@ I, [2026-10-23T09:12:49.190382 #92723]  INFO -- : [busybee] Stopped OkWorker (ga
 /usr/local/bundle/gems/busybee-0.4.0/lib/busybee/grpc/error.rb:27:in `wrap': Job stream failed (Stream removed (Socket closed (GOAWAY received; Error code: 0; Debug Text: app_requested))) (Busybee::GRPC::Error)
 ```
 
-A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling or hybrid worker backs off for [`backpressure_delay`](workers.md#backpressure) and asks again, without stopping. The statuses that mean "back off" are [`backpressure_statuses`](configuration.md#backpressure_statuses), and only polls consult it: a poll failing with any other status stops the worker as `gateway_error`. A job stream doesn't consult it: a streaming or hybrid worker whose stream fails stops, whatever the status.
+A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling or hybrid worker backs off for [`backpressure_delay`](workers.md#backpressure) and asks again, without stopping; a hybrid worker works its stream's jobs meanwhile. The statuses that mean "back off" are [`backpressure_statuses`](configuration.md#backpressure_statuses), and only polls consult it: a poll failing with any other status stops the worker as `gateway_error`. A job stream doesn't consult it: a streaming or hybrid worker whose stream fails stops, whatever the status.
 
 ## Health Checks
 

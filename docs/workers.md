@@ -811,7 +811,7 @@ However, there is an option that gives you a rate cap higher than this value wit
 
 #### Backpressure
 
-When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A worker told to stop stops waiting at once.
+When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A hybrid worker keeps working jobs from its stream while it waits, since the engine still takes their completions. A worker told to stop stops waiting at once.
 
 ```ruby
 backpressure_delay 10_000  # wait 10 seconds on backpressure

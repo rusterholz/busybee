@@ -107,6 +107,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Streaming workers still don't poll: give a job type they serve at least one polling or hybrid worker
 - **Workers Survive Gateway Backpressure** – `RESOURCE_EXHAUSTED` no longer crashes a polling or hybrid worker and its siblings; it arrives as a `Busybee::GRPC::Error`, and the worker backs off and retries
   - `Client#with_each_job` raises `Busybee::GRPC::Error` for every gateway status, as documented
+  - A hybrid worker keeps working jobs from its stream while it backs off, including one started under backpressure
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
 - **Extending a Job's Lock in a Test Accepts a Duration** – The testing module's `update_timeout(5.minutes)` asks for five minutes
 - **Job Matchers Accept a Regexp or Any Matcher** – In `have_received_variables` and `have_received_headers`

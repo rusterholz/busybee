@@ -67,6 +67,10 @@ module Busybee
         found unless refusal
       end
 
+      # handle_grpc_error's wait out backpressure, here working stream jobs as
+      # they arrive; the engine still takes their completions.
+      def back_off(seconds) = process_buffered_jobs(wait_until: monotonic_now + seconds)
+
       def poll_options
         @poll_options ||= @runtime_config.polling_options.merge(request_timeout: -1)
       end
