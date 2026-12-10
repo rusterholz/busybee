@@ -190,7 +190,7 @@ I, [2026-10-23T09:12:49.190382 #92723]  INFO -- : [busybee] Stopped OkWorker (ga
 /usr/local/bundle/gems/busybee-0.4.0/lib/busybee/grpc/error.rb:27:in `wrap': Job stream failed (Stream removed (Socket closed (GOAWAY received; Error code: 0; Debug Text: app_requested))) (Busybee::GRPC::Error)
 ```
 
-A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling worker, and a hybrid worker while it polls for jobs that were waiting before it started, backs off for [`backpressure_delay`](workers.md#backpressure) and asks again, without stopping. The statuses that mean "back off" are [`backpressure_statuses`](configuration.md#backpressure_statuses), and only those requests consult it. A job stream doesn't: a streaming or hybrid worker whose stream fails stops, whatever the status.
+A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling or hybrid worker backs off for [`backpressure_delay`](workers.md#backpressure) and asks again, without stopping. The statuses that mean "back off" are [`backpressure_statuses`](configuration.md#backpressure_statuses), and only polls consult it: a poll failing with any other status stops the worker as `gateway_error`. A job stream doesn't consult it: a streaming or hybrid worker whose stream fails stops, whatever the status.
 
 ## Health Checks
 
@@ -198,13 +198,13 @@ A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling worker
 
 **Don't probe the gateway for liveness.** A probe that fails whenever the gateway is unreachable restarts every worker at once on the first gateway hiccup, and a worker that loses the gateway already stops by itself.
 
-**Not available yet:** busybee has no readiness signal, and nothing detects a `perform` that never returns. That job goes back to the engine once its `job_timeout` lapses, but the worker stays busy with it, since a worker runs its jobs one at a time. A streaming or hybrid worker meanwhile keeps taking jobs into its buffer, and each waits there until its own `job_timeout` lapses and the engine hands it out again, often to this same worker. With one replica, that job type stalls; with several, this one keeps taking a share of the jobs and finishing none of them.
+**Not available yet:** busybee has no readiness signal, and nothing detects a `perform` that never returns. That job goes back to the engine once its `job_timeout` lapses, but the worker stays busy with it, since a worker runs its jobs one at a time. A streaming or hybrid worker meanwhile keeps taking jobs into its buffer, and each waits there until its own `job_timeout` lapses and the engine hands it out again, sometimes back to this same worker. With one replica, that job type stalls; with several, this one keeps taking a share of the jobs and finishing none of them.
 
 ## When a Worker Goes Quiet
 
 | What you see | What to check |
 |--------------|---------------|
-| `Started`, then nothing, on a streaming worker | A job stream delivers only jobs that become available after it opens, so jobs that were already waiting never reach it. Use hybrid mode, the default, which also polls for them. See [Workers: Streaming](workers.md#streaming) |
+| `Started`, then nothing, on a streaming worker | A job stream delivers only new jobs: never those already waiting when it opened, nor, on Camunda 8.8.15 and later, those whose `job_timeout` lapsed. Use hybrid mode, the default, which also polls for them. See [Workers: Streaming](workers.md#streaming) |
 | `Started`, then nothing, on any worker | The `Started` line names the job type the worker asks for: compare it with the task type in your BPMN |
 | A worker using a gateway address, worker name or log format other than its flags gave | Your app's configuration wins over the flags. Look for an `Overriding` line as the process boots (see [Booting](#booting)) |
 | Nothing for about a minute after a crash or a forced stop | The jobs the old process held are still locked to it. They come back once their `job_timeout` lapses |

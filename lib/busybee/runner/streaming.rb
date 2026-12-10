@@ -133,7 +133,7 @@ module Busybee
 
       def run_with_buffer
         @pump_thread = Thread.new { pump_stream_into_buffer }
-        process_buffered_jobs(blocking: true)
+        process_buffered_jobs
         raise_exit_error
       end
 
@@ -212,15 +212,15 @@ module Busybee
       # Reentrant, so a claim's own record may take it again.
       def synchronize_claim(&) = @stop_lock.synchronize(&)
 
-      # Process jobs from the buffer.
-      # blocking: false drains all currently-buffered jobs, returns if/when empty.
-      # blocking: true blocks on pop until :stop sentinel or intake_closed?.
-      def process_buffered_jobs(blocking:)
+      # The main thread's one place to work the buffer, until intake closes. With
+      # a deadline (monotonic seconds) it also returns once that has passed with
+      # the buffer empty; a deadline already past works what is buffered now.
+      def process_buffered_jobs(wait_until: nil)
         loop do
           break if intake_closed?
 
-          job = @job_buffer.pop(!blocking)
-          break if job == :stop
+          job = @job_buffer.pop(timeout: wait_until && [wait_until - monotonic_now, 0].max)
+          break if job.nil? || job == :stop # nil: due, nothing buffered
 
           @buffered_job_count.decrement # a real job has left the buffer
           if intake_closed?
@@ -228,12 +228,12 @@ module Busybee
           else
             execute_job(job)
           end
-        rescue ThreadError
-          break # buffer empty (non-blocking only)
         rescue Busybee::Worker::Shutdown => e
           declare_unhealthy(e)
         end
       end
+
+      def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       # Drain remaining buffer during shutdown, failing all jobs.
       def handle_remaining_jobs_in_buffer

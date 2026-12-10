@@ -10,6 +10,7 @@ This document describes the internal architecture of the busybee gem. It is for 
 exe/
 └── busybee                  # CLI executable (thin shim)
 lib/busybee/
+├── backoff.rb               # Backoff: capped geometric delays, computed, never slept
 ├── cli.rb                   # CLI entry point: arg parsing, process-wide config, signal handling, runner wiring
 ├── cli/
 │   ├── abort_stop.rb        # CLI::AbortStop: the busybee command giving up on a stop past its deadline
@@ -37,7 +38,6 @@ lib/busybee/
 │   └── tls.rb               # TLS with optional client cert
 ├── defaults.rb              # Default values (timeouts, retry delays, etc.)
 ├── durations.rb             # The one home for reading duration input + converting at consumption
-├── backoff.rb               # Backoff: capped geometric delays, computed, never slept
 ├── error.rb                 # Base error class and subclasses
 ├── grpc.rb                  # GRPC module entry point
 ├── grpc/                    # Generated protocol buffer classes
@@ -63,7 +63,7 @@ lib/busybee/
 ├── runner.rb                # Runner base class, factory method, shared shutdown logic
 ├── runner/                  # Runner implementations
 │   ├── exit_immediately.rb  # Runner::ExitImmediately (the process-wide fire alarm, pulls_fire_alarm?), RECOVERABLE_ERRORS
-│   ├── hybrid.rb            # Hybrid runner (Streaming subclass, adds poll-drain phase)
+│   ├── hybrid.rb            # Hybrid runner (Streaming subclass, polls between buffered jobs all run long)
 │   ├── multi.rb             # Multi runner (thread pool managing multiple single-worker runners)
 │   ├── polled_batches.rb    # Runner::PolledBatches: the kill's discard line for a polled batch (Polling, Hybrid)
 │   ├── polling.rb           # Polling runner (with_each_job loop)
@@ -195,7 +195,7 @@ The logger is the exception to "`nil` resets": `Busybee.logger=` records that a 
 Consumers then convert for their own destination:
 
 - `milliseconds_from`: every protobuf duration field. Truncates, because those fields are `int64` milliseconds.
-- `seconds_from`: every wait (the backpressure back-off in `handle_grpc_error`, the teardown's deadline, `ErrorHandling#with_retry`, the streaming pump's throttle) and `Job#update_timeout`'s deadline arithmetic. Returns a Float; it must, since `0.25.seconds` truncated to `0` is the difference between waiting and not.
+- `seconds_from`: every wait (the backpressure back-off in `handle_grpc_error`, Hybrid's `max_poll_backoff`, the teardown's deadline, `ErrorHandling#with_retry`, the streaming pump's throttle) and `Job#update_timeout`'s deadline arithmetic. Returns a Float; it must, since `0.25.seconds` truncated to `0` is the difference between waiting and not.
 
 A hand-rolled conversion at a sleep site goes wrong for some shape the config layer accepts: milliseconds taken as seconds, or an `ActiveSupport::Duration`, already in seconds, divided again. That bug lives at the *consumption* end, so a spec that exercises only the *input* end, or asserts the value it just passed in, cannot catch it.
 
@@ -203,7 +203,7 @@ A hand-rolled conversion at a sleep site goes wrong for some shape the config la
 
 ## Backoff
 
-`Busybee::Backoff` is the one formula for a growing delay: `min(cap, initial × factor^n)`, in seconds, with `initial` 1 and `factor` 2 by default (`factor: 1` is a constant delay). It computes and never waits: the caller picks a wait a stop can cut short. `delay(n)` is the pure delay for zero-based step `n`; `next_delay` returns the current step's delay and advances, no further once capped; `reset` returns to step 0. It has no jitter.
+`Busybee::Backoff` is the one formula for a growing delay: `min(cap, initial × factor^n)`, in seconds, with `initial` 1 and `factor` 2 by default (`factor: 1` is a constant delay). It computes and never waits: the caller picks a wait a stop can cut short. `delay(n)` is the pure delay for zero-based step `n`; `next_delay` returns the current step's delay and advances, no further once capped; `reset` returns to step 0. It has no jitter. Its one user so far is Hybrid's pause between empty polls (see Threading Model).
 
 ## Worker Module
 
@@ -271,6 +271,7 @@ RuntimeConfig fields are divided into two categories:
 - `backpressure_delay`: how long to back off on a backpressure status, unless a stop comes first (see Durations Module)
 - `max_jobs`: max jobs per poll request
 - `request_timeout`: long-poll timeout in ms
+- `max_poll_backoff`: the cap on Hybrid's pause between empty polls, in ms; the one duration refused at zero or below, at every surface (`Durations.validate_positive!`, YAML included)
 - `buffer`: whether the streaming pump+buffer is used (`true` by default)
 - `buffer_throttle`: pump thread delay in ms (`false` = no throttle)
 - `job_timeout`: job lock timeout in ms
@@ -339,11 +340,11 @@ Runners are long-lived processes that fetch jobs and dispatch them to Workers. A
 Runner                    # Base class: run!, stop!, stopping?, stop_reason, running?, kill!, worker_class, factory
 ├── Runner::Polling       # Loop using client.with_each_job
 ├── Runner::Streaming     # Loop using client.open_job_stream (dual-mode: inline or pump+queue)
-│   └── Runner::Hybrid    # Subclass of Streaming, adds poll-drain phase before buffer processing
+│   └── Runner::Hybrid    # Subclass of Streaming, polls between buffered jobs for the whole run
 └── Runner::Multi         # Thread pool managing multiple single-worker runners
 ```
 
-**Key design decision:** `Hybrid < Streaming`, not `Hybrid < Runner`. Hybrid's unique contribution is the drain phase; all pump thread and queue machinery is inherited from Streaming.
+**Key design decision:** `Hybrid < Streaming`, not `Hybrid < Runner`. Hybrid's unique contribution is its polls; all pump thread and queue machinery is inherited from Streaming.
 
 ### Threading Model
 
@@ -352,7 +353,7 @@ Runner                    # Base class: run!, stop!, stopping?, stop_reason, run
 - **Polling:** single-threaded. `with_each_job` yields jobs sequentially.
 - **Streaming (inline mode, `buffer: false`):** single-threaded. `stream.each` calls `perform_job` directly.
 - **Streaming (buffered mode, `buffer: true`, default):** two threads. A **pump thread** reads from the gRPC stream into a `Queue`; the **main thread** pops and processes. The pump thread never calls `perform_job`.
-- **Hybrid:** two threads (inherited from Streaming buffered mode). Main thread first polls to drain the backlog (interleaving stream jobs between poll batches), then transitions to buffer-only processing.
+- **Hybrid:** two threads (inherited from Streaming buffered mode). The main thread works the buffer and polls, in one loop for the whole run (`poll_while_working_the_buffer`). It polls only when a poll is due and the buffer is empty, whichever comes second, so the stream always comes first: `process_buffered_jobs(wait_until:)` waits on the buffer's one pop with a timeout measured to a fixed deadline, working each job that arrives, and returns once the deadline has passed with nothing buffered, or at the `:stop` every intake close pushes. A poll that finds jobs makes the next due at once (the start-up drain is a run of these), each polled job followed by any stream jobs buffered meanwhile; an empty one sets the deadline by a `Backoff` capped at `max_poll_backoff`, and one with jobs resets it. A refused poll moves nothing: the backpressure wait has passed. The polls are `request_timeout: -1`, answered at once, so a stop never waits on one. Since camunda#46641 (8.8.15, 8.7.24, 8.6.37, all of 8.9 and 8.10) the engine hands timed-out and yielded jobs only to pollers; these polls are how Hybrid gets them.
 
 ### concurrent-ruby Primitives
 
@@ -444,7 +445,7 @@ flowchart TD
 
 **Graceful (`stop!`):** fire-once via `@stop_reason.compare_and_set(nil, reason)` (the set-once reason *is* the gate), then stamp `stop_requested_at`, `cease_intake` (streaming/hybrid: close the stream, push the `:stop` sentinel), and fire T1. In-progress `perform_job` completes; jobs already in hand, including any a poll yielded after the stop, are handed back inside the loop via `handle_shutdown_job` (preserving the retry count). `run!`'s `ensure` then waits for T1 to finish, fires T2, drains (streaming and hybrid hand back what is left in the buffer; a polling worker has no buffer, so nothing), and fires T3.
 
-**Forced (`kill!`):** Base raises the fire alarm, so no runner in the process hands back or runs job hooks after it, then calls `stop!` with the reason it was given (`:kill` by default; `Multi`'s non-recoverable cascade passes the crash's reason instead). Streaming also kills the pump thread, logs how many activated jobs it is discarding, and flushes the queue (resetting the buffer gauge). A runner caught inside a batch it fetched by polling (Polling, and Hybrid's backlog drain, through `Runner::PolledBatches`' `@in_batch`) logs that it discards any of the batch's jobs not yet started, uncounted, since `with_each_job` yields them one at a time. Multi kills all child runners and the thread pool.
+**Forced (`kill!`):** Base raises the fire alarm, so no runner in the process hands back or runs job hooks after it, then calls `stop!` with the reason it was given (`:kill` by default; `Multi`'s non-recoverable cascade passes the crash's reason instead). Streaming also kills the pump thread, logs how many activated jobs it is discarding, and flushes the queue (resetting the buffer gauge). A runner caught inside a batch it fetched by polling (Polling, and Hybrid's polls, through `Runner::PolledBatches`' `@in_batch`) logs that it discards any of the batch's jobs not yet started, uncounted, since `with_each_job` yields them one at a time. Multi kills all child runners and the thread pool.
 
 The log line is the only record a kill leaves: on the real path (`cli.rb`'s second signal, past its `@signalled` flag) `stop!`'s reason CAS has almost always been won already by the first signal's graceful stop, so T1 does not re-fire, and the `exit!(1)` on the next line skips every `at_exit` and `ensure`, so T2/T3 never fire either. That is also why `:kill` is a stop reason alerts effectively never see. The buffer clear doubles as the drain's early exit: a graceful drain running when the kill lands finds nothing on its next non-blocking pop and breaks, so no separate guard is needed in the loop.
 

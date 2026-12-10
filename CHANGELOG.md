@@ -101,6 +101,10 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 ### Bug Fixes:
 
+- **Hybrid Workers Pick Up Jobs That Come Back** – On Camunda 8.8.15 and later (also 8.7.24 and 8.6.37 onward, and every 8.9 and 8.10), a job whose `job_timeout` lapsed, or that the engine couldn't deliver to a busy stream, goes only to a worker that polls; hybrid workers now poll for their whole run, so those jobs get worked instead of waiting:
+  - A poll goes out only once the buffer is empty: at once after one that found jobs, otherwise after 1 second, then 2, 4 and so on up to `max_poll_backoff` (default 60 seconds), so an idle worker sends about one request a minute
+  - Set it with `polling max_poll_backoff:`, YAML, `Busybee.default_max_poll_backoff` or `config.x.busybee.default_max_poll_backoff`
+  - Streaming workers still don't poll: give a job type they serve at least one polling or hybrid worker
 - **Workers Survive Gateway Backpressure** – `RESOURCE_EXHAUSTED` no longer crashes a polling or hybrid worker and its siblings; it arrives as a `Busybee::GRPC::Error`, and the worker backs off and retries
   - `Client#with_each_job` raises `Busybee::GRPC::Error` for every gateway status, as documented
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
