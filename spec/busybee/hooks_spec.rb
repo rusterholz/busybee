@@ -142,13 +142,25 @@ RSpec.describe Busybee::Hooks do
   describe ".run" do
     let(:job) { build_test_job(type: "test") }
 
-    it "calls matching hooks in FIFO order" do
-      results = []
-      Busybee.before_perform { results << :first }
-      Busybee.before_perform { results << :second }
+    %i[before_perform after_perform].each do |type|
+      it "calls matching #{type} hooks in registration order, however they were registered" do
+        results = []
+        Busybee.configure do |c|
+          c.public_send(type) { results << :first }
+          c.public_send(type, job_type: "other") { results << :filtered_out }
+          c.public_send(type) { results << :second }
+        end
+        Busybee.public_send(type) { results << :third }
+        Busybee.public_send(type, job_type: "test") { results << :fourth }
+        Busybee.configure do |c|
+          c.public_send(type, worker_class: "NoSuchWorker") { results << :filtered_out }
+          c.public_send(type) { results << :fifth }
+          c.public_send(type) { results << :sixth }
+        end
 
-      described_class.run(:before_perform, job)
-      expect(results).to eq(%i[first second])
+        described_class.run(type, job)
+        expect(results).to eq(%i[first second third fourth fifth sixth])
+      end
     end
 
     it "passes the job to each hook" do
