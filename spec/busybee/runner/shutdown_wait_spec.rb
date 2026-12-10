@@ -35,18 +35,38 @@ RSpec.describe "a worker waiting out its shutdown", :gateway do # rubocop:disabl
   end
 
   # The gateway closes the stream, so the pump announces the stop, and its
-  # on_worker_stop_requested hook holds the pump for 1.5s.
+  # on_worker_stop_requested hook holds the pump for 5 s, or until the example ends.
+  # The stream ends only once the job is in perform, which lasts until that hook
+  # begins, so the pump is the thread announcing.
   describe "for a stream reader still busy when the worker drains" do
     before do
       held = release
-      Busybee.on_worker_stop_requested { |_status| held.wait(1.5) }
+      performing = Concurrent::Event.new
+      announcing = Concurrent::Event.new
+      gateway.on(:stream_activated_jobs) do
+        Enumerator.new do |yielder|
+          yielder << FaultInjectionGateway.activated_job(type: "shutdown_wait", key: 1)
+          performing.wait(5)
+        end
+      end
+      Busybee.before_perform { |_job| performing.set && announcing.wait(5) }
+      Busybee.on_worker_stop_requested { |_status| announcing.set && held.wait(5) }
     end
 
     it "stops waiting after shutdown_wait_timeout" do
       raised = :unset
       took = elapsed { raised = run_to_completion }
 
-      expect([raised, took]).to match([nil, be < 1.4]) # beats the 1.5s hold
+      expect([raised, took]).to match([nil, be < 2.5]) # well short of the hold
+    end
+
+    # The same thread holds both waits: the announcement it is still running,
+    # and the join that waits for it to finish. One deadline covers the two;
+    # a timeout each would take 2 s.
+    it "waits out the announcement and the stream reader within one shutdown_wait_timeout" do
+      took = with_shutdown_wait_timeout(1000) { elapsed { run_to_completion } }
+
+      expect(took).to be_between(0.95, 1.6)
     end
   end
 

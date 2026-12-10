@@ -16,7 +16,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Any other `StandardError` from an observing hook is logged and swallowed, so one broken observer can't break job processing or shutdown
 
 - **Hook Filters, Checked at Boot** – Register a hook only for the cases you care about, such as failed jobs:
-  - Match lifecycle attributes by literal, Regexp, Class, Proc, or an array of them; Strings and Symbols match alike
+  - Match lifecycle attributes by literal, Regexp, Class or Module, or an array of them; Strings and Symbols match alike
+  - `worker_class: BillingWorker` covers its subclasses too, and a Module every class that includes it; a name, as in `worker_class: "BillingWorker"`, matches that class alone
   - A filter that could never fire is refused at boot, with the reason
 
 - **Call Hooks That Shape the Request** – Rewrite an outbound request in `before_call`, once for every call of its kind: scrub sensitive error messages, adjust retries, add correlation ids:
@@ -32,15 +33,19 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Resolving an already-resolved job still raises `Busybee::JobAlreadyHandled`
 
 - **Shutdowns Your Instrumentation Can Count On** – Job and worker brackets close on every graceful shutdown, so gauges stay true across a deploy:
-  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job
-  - Every worker that starts fires each of the four worker moments exactly once
+  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job, short of a stop that outlives `shutdown_wait_timeout`
+  - Every worker that starts fires each of the four worker moments exactly once, unless its stop is abandoned at `shutdown_wait_timeout`, with `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown` in that order
   - An escalation from `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown` is recorded on `on_worker_shutdown`'s `status.error` while the shutdown finishes
-  - An error arriving once a graceful stop is under way lets that stop finish; one outside `StandardError` makes the `busybee` command exit with status 1
-  - A forced stop or an error outside `StandardError` may skip hooks to get out fast
+  - An error arriving once a graceful stop is under way lets that stop finish; one other than a `StandardError` or a `Shutdown` makes the `busybee` command exit with status 1
+  - A forced stop, a stop that outlives `shutdown_wait_timeout`, or an error other than a `StandardError` or a `Shutdown` may skip hooks to get out fast
 
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
-- **Tunable Shutdown Waits** – `Busybee.shutdown_wait_timeout` (default 5 seconds) bounds how long a stopping worker waits on its other threads; also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
+- **Stops With a Deadline** – A hook that never returns can't hold a deploy hostage: once `perform` finishes, a worker's stop gets `Busybee.shutdown_wait_timeout` (default 20 seconds), teardown hooks included:
+  - Past it, the `busybee` command logs which worker it gave up on and where, then exits with the status the stop's reason gives; `at_exit` handlers run, unless a hook catches that exit and is still running 5 seconds later
+  - Busybee's own work handing jobs back doesn't count toward it; your hooks' time there does
+  - A multi-worker process stops taking jobs on every worker as soon as any worker's stop begins, leaving each only the `perform` it has in progress
+  - Also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
 
 - **Dropped Connections Can't Stall a Stream** – HTTP/2 keepalive pings surface a silently dropped streaming connection as a recoverable gateway error:
   - On by default; tune with `Busybee.grpc_keepalive_interval` (45 seconds) and `Busybee.grpc_keepalive_timeout` (20 seconds), or set both to `false`
@@ -108,7 +113,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Streaming Worker Stops Even While It Connects** – A stop that arrives while the job stream opens takes effect at once
 - **An Unreachable Gateway Reads as a Gateway Error** – `Client#open_job_stream` raises `Busybee::GRPC::Error`, and the worker stops as `:gateway_error`
 - **A Worker Whose Stream Ends Takes the Process Down With It** – In a multi-worker process, the others stop too, so your orchestrator replaces the process
-- **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped
+- **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped, and a worker partway through a polled batch that it dropped the rest
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
@@ -120,6 +125,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Strict Output Validation Is On by Default** – Undeclared output keys raise `Busybee::UndeclaredOutput`; declare them, or add `strict_outputs false`
 - **`job.complete!` Checks Required Outputs From Inside a Worker** – A missing required output raises `Busybee::MissingOutput`
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – The declaration raises `NoMethodError` at load; to resolve a failure your way, rescue inside `perform`
+- **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so a `rescue => e` in `perform`, around a client call say, no longer keeps the worker running
+- **`shutdown_on` Lists Only What Busybee Doesn't Already Stop For** – `shutdown_on` and `Busybee.shutdown_on_errors` refuse `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`, raising at configuration; a failing gateway already stops the worker as `:gateway_error`
 - **Duration Settings Renamed So Each One Names What It Sets**:
   - `Busybee.grpc_retry_delay_ms` → `Busybee.grpc_retry_delay`
   - `Busybee.default_job_lock_timeout` → `Busybee.default_job_timeout`

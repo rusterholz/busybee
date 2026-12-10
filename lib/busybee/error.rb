@@ -6,9 +6,11 @@ module Busybee
   Error = Class.new(StandardError)
 
   # There are two error classes not contained here which serve special purposes:
-  # - Busybee::GRPC::Error is used by the GRPC layer to wrap GRPC::BadStatus errors
-  # - Busybee::Worker::Shutdown is used to signal the need to shut down a running process
-  # Both of these inherit from Busybee::Error. See their class files for details.
+  # - Busybee::GRPC::Error is used by the GRPC layer to wrap GRPC::BadStatus errors;
+  #   it inherits from Busybee::Error
+  # - Busybee::Worker::Shutdown is used to signal the need to shut down a running
+  #   process; it inherits from Exception directly
+  # See their class files for details.
 
   # Errors below this point are specific and semantic -- they are used in just one or two
   # places, and their name tells you exactly what went wrong:

@@ -8,8 +8,7 @@
 # lock the interrupted write holds.
 #
 # deadlock: nothing more.
-# slow_stop_requested: that hook outlasts the teardown's wait for it, but not
-# the CLI's own wait after the run.
+# slow_stop_requested: that hook is slow, but ends within shutdown_wait_timeout.
 # hung_stop_requested: it hangs, and on_worker_stopping fails unrecoverably,
 # which crashes the process. Last, since nothing runs after it.
 require "concurrent"
@@ -41,7 +40,7 @@ def register_hooks(scenario)
     Busybee.logger.info("#{scenario} started")
   end
   Busybee.on_worker_stop_requested do |status|
-    sleep({ "slow_stop_requested" => 1.8, "hung_stop_requested" => 30 }.fetch(scenario, 0))
+    sleep({ "slow_stop_requested" => 0.3, "hung_stop_requested" => 30 }.fetch(scenario, 0))
     Busybee.logger.info("#{scenario} stop requested: #{status.reason}")
   end
   Busybee.on_worker_stopping { |_status| raise NoMemoryError, "out of memory" } if scenario == "hung_stop_requested"

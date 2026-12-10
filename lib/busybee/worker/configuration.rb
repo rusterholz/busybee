@@ -134,6 +134,8 @@ module Busybee
             raise InvalidWorkerDefinition,
                   "`shutdown_on` expects StandardError subclasses, got #{klass.inspect}"
           end
+          refusal = Configure.gateway_error_refusal(klass, "`shutdown_on`")
+          raise InvalidWorkerDefinition, refusal if refusal
         end
 
         @shutdown_on |= exception_classes

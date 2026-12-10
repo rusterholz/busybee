@@ -3,6 +3,7 @@
 require "busybee/client/call"
 require "busybee/grpc/error"
 require "busybee/runner"
+require "busybee/runner/polled_batches"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -11,6 +12,8 @@ module Busybee
     # Each iteration long-polls the gateway for available jobs, yields them
     # sequentially to the worker's perform_job, and handles shutdown/errors.
     class Polling < Runner
+      include PolledBatches
+
       private
 
       # Fills Runner#run!'s loop: long-poll for jobs and process them until
@@ -19,7 +22,7 @@ module Busybee
       # before it propagates; one meeting a stop under way is only reported.
       def run_loop
         loop do
-          break if stopping?
+          break if intake_closed?
 
           process_all_available_jobs
         rescue Busybee::GRPC::Error => e
@@ -32,9 +35,9 @@ module Busybee
       def process_all_available_jobs
         # A fresh snapshot per poll, so a starved worker still reports via its fetch.
         Client::Call.with_worker_status(worker_status) do
-          @client.with_each_job(job_type, **@runtime_config.polling_options) do |job|
+          each_polled_job(**@runtime_config.polling_options) do |job|
             activate_job(job, source: :poll)
-            if stopping?
+            if intake_closed?
               handle_shutdown_job(job)
             else
               execute_job(job)

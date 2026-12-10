@@ -319,10 +319,14 @@ RSpec.describe "Busybee::Runner worker lifecycle" do # rubocop:disable RSpec/Des
       expect { runner.run! }.not_to raise_error
     end
 
-    # An adopter's filter raises while the hook is matched, outside the swallow.
+    # A fault in busybee's own filter matching, outside the swallow.
     it "contains an ordinary error escaping a teardown hook's swallow, and finishes the shutdown" do
       captured = nil
-      Busybee.on_worker_stopping(reason: ->(_reason) { raise "broken filter" }) { nil }
+      broken = proc {}
+      Busybee.on_worker_stopping(&broken)
+      allow(Busybee::Hooks::Filters).to receive(:matches?).and_wrap_original do |original, hook, target|
+        hook[:callback].equal?(broken) ? raise("broken filter") : original.call(hook, target)
+      end
       Busybee.on_worker_shutdown { |worker| captured = worker }
 
       aggregate_failures do

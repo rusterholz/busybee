@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
-require "busybee/error"
-
 module Busybee
   class Worker
-    # The worker process should shut down — raised by `shutdown_on`, or by
+    # The worker process should shut down: raised by `shutdown_on`, or by
     # usercode declaring unhealth itself. `cause` carries the original, if any.
-    class Shutdown < Busybee::Error
+    # Outside StandardError, so an ordinary `rescue` lets it through to the
+    # runner; it never pulls the fire alarm (Runner::ExitImmediately).
+    class Shutdown < Exception # rubocop:disable Lint/InheritException
       attr_reader :worker_class
 
       # worker_class is optional so `raise Shutdown, "msg"` can be written at all.

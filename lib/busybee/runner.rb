@@ -23,7 +23,8 @@ module Busybee
     include Stopping
     include Teardown
 
-    attr_reader :worker_class
+    # teardown_clock: the deadline the teardown and the busybee command share.
+    attr_reader :worker_class, :teardown_clock
 
     def initialize(worker_class = nil, runtime_config: nil, client: nil)
       @worker_class = worker_class
@@ -42,14 +43,19 @@ module Busybee
     # T2/T3 in the teardown, each with a fresh Worker::Status; T1 fires from
     # announce_stop. One-shot: start!'s compare-and-set reports whether this call
     # won, so any later run!, during the run or after it, is a no-op and fires nothing.
+    # A stop the busybee command abandoned has no teardown: the process is
+    # exiting, and its exit kills this thread wherever it is.
     def run!
       return if stopping?
       return unless start!
 
       begin
         run_loop
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        exit_error = e # captured: $! would carry a caller's rescued error
+        raise
       ensure
-        teardown($!)
+        teardown(exit_error) unless stop_abandoned?
       end
     end
 
@@ -58,7 +64,7 @@ module Busybee
     # setting it announces, unless no run was accepted first, when none ever will be.
     def stop!(reason: :signal)
       raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
-      return unless @stop_reason.compare_and_set(nil, reason)
+      return unless claim_reason(reason)
 
       refuse_run ? log_stop_before_start : announce_stop
     end
@@ -74,6 +80,7 @@ module Busybee
     def kill!(reason: :kill)
       exit_immediately!(reason: reason)
       stop!(reason: reason)
+      deliver_owed_announcement # a stop_intake! no stop! followed
       @stop_announced.set # a teardown waiting on another thread's T1 goes on
     end
 
@@ -85,12 +92,10 @@ module Busybee
         runtime_config ||= RuntimeConfig.new
         client ||= Busybee::Client.new
 
-        if worker_classes.length > 1
-          Multi.new(worker_classes, runtime_config: runtime_config, client: client)
-        else
-          resolved = runtime_config.resolve_for(worker_classes.first)
-          runner_class_for(resolved).new(worker_classes.first, runtime_config: resolved, client: client)
-        end
+        return Multi.new(worker_classes, runtime_config: runtime_config, client: client) if worker_classes.length > 1
+
+        resolved = runtime_config.resolve_for(worker_classes.first)
+        runner_class_for(resolved).new(worker_classes.first, runtime_config: resolved, client: client)
       end
 
       private
@@ -158,29 +163,35 @@ module Busybee
     # join the pump and hand back jobs still sitting in the buffer.
     def drain_on_shutdown; end
 
-    # Hand a job back unworked, then say so however the handback went, unless the
-    # process must exit immediately. Worker-lifecycle work, so a failure rides the
-    # worker carrier; the job did nothing, reports nothing. An unrecoverable error
-    # says so, then propagates from wherever the handback runs.
+    # Hand a job back unworked, then say so however the handback went, unless job
+    # hooks are skipped (the fire alarm, an abandoned stop). Worker-lifecycle
+    # work, so a failure rides the worker carrier; the job did nothing, reports
+    # nothing. An unrecoverable error says so, then propagates from wherever
+    # the handback runs.
     def handle_shutdown_job(job)
-      return if exit_immediately?
+      return if job_hooks_skipped?
 
-      error = hand_back(job)
-      with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
+      await_stop_before_handback
+      timing_hooks_alone do
+        error = hand_back(job)
+        with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
+      end
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e) # a stop is already under way: post-stop, and the handbacks carry on
     rescue Exception => e # rubocop:disable Lint/RescueException
-      exit_immediately!(reason: reason_for(e)) unless recoverable?(e)
+      exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
       raise
     end
 
-    # The wire call; a failure it can recover from is the handback's error to report.
+    # The wire call, with no deadline of its own; a failure it can recover from,
+    # or a call hook's Shutdown in a stop already under way, is the handback's
+    # error to report.
     def hand_back(job)
       with_fresh_worker_status(job) { return_job_unworked(job) }
       Logging.info("Handed back #{job.type} job ##{job.key}, #{logged_worker_name} shutting down " \
                    "(#{@stop_reason.get})", job)
       nil
-    rescue *RECOVERABLE_ERRORS => e
+    rescue Busybee::Worker::Shutdown, *RECOVERABLE_ERRORS => e
       Logging.warn("Failed to hand #{job.type} job ##{job.key} back during shutdown", job, error: e)
       e
     end
@@ -204,7 +215,7 @@ module Busybee
       job.timestamps.stamp!(:activated_at)
       job.set_context(source: source, buffered: buffered, worker_class: @worker_class)
       Logging.debug("Activated #{job.type} job ##{job.key}", job)
-      with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless exit_immediately?
+      with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless job_hooks_skipped?
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e)
       handle_shutdown_job(job)
@@ -219,23 +230,26 @@ module Busybee
       Client::Call.with_worker_status(job.worker_status, &)
     end
 
-    # perform_job inside the around_job_execution chain; the ensure then stamps
-    # executed_at and fires on_job_executed. The chain always descends, even for a
-    # job a hook already resolved: middleware brackets every activated job, and
-    # only the innermost gate decides whether work happens. The ensure runs even
-    # under run_chain's Shutdown re-raise, and re-stamps, so the final activation
-    # stays observable and its gauges read as of completion.
+    # Runs an activated job: perform_job inside the around_job_execution chain,
+    # then, whatever it raised (run_chain's Shutdown re-raise included), stamps
+    # executed_at and fires on_job_executed. The chain always descends, even for
+    # a job a hook already resolved: middleware brackets every activated job, and
+    # only the innermost gate decides whether work happens.
     def execute_job(job)
       with_fresh_worker_status(job) do
         Hooks.run_chain(:around_job_execution, job, safe: true) do
           @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
         end
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        error = e
+        raise
       ensure
-        exit_immediately!(reason: reason_for($!)) if $! && !recoverable?($!) # the first point its error passes
+        exit_immediately!(reason: reason_for(error)) if error && pulls_fire_alarm?(error) # the first point it passes
         job.timestamps.stamp!(:executed_at)
         @total_job_count.increment
         @failed_job_count.increment if job.failed?
-        with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless exit_immediately?
+        # re-stamped, so the final activation stays observable and its gauges read as of completion
+        with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
       end
     end
 

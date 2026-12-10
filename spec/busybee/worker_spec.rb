@@ -673,8 +673,16 @@ RSpec.describe Busybee::Worker do
       raise described_class.new(**shutdown_kwargs)
     end
 
+    it "sits outside StandardError and Busybee::Error, so an ordinary rescue lets it through" do
+      expect(described_class.ancestors & [StandardError, Busybee::Error, Exception]).to eq([Exception])
+    end
+
     it "builds a message from worker class and cause" do
-      error = raise_with_cause(RuntimeError, "connection lost", worker_class: String) rescue $! # rubocop:disable Style/RescueModifier
+      error = begin
+        raise_with_cause(RuntimeError, "connection lost", worker_class: String)
+      rescue described_class => e
+        e
+      end
 
       expect(error.message).to include("Shutting down worker")
       expect(error.message).to include("RuntimeError")
@@ -1054,7 +1062,7 @@ RSpec.describe Busybee::Worker do
         expect(received_worker).to be_a(performing_worker)
       end
 
-      it "propagates errors to perform_job rescue (triggers autofail)" do
+      it "propagates errors to perform_and_resolve's rescue (triggers autofail)" do
         Busybee.before_perform { raise "hook boom" }
 
         performing_worker.perform_job(job)
@@ -1213,7 +1221,7 @@ RSpec.describe Busybee::Worker do
         expect(job).to be_completed
         # Set-once on the result axis: the chain's core already captured what
         # perform returned, so the late complete! transmits that rather than its
-        # own vars, and handle_success then finds the job resolved and declines
+        # own vars, and complete_automatically then finds the job resolved and declines
         # to complete it a second time.
         expect(client).to have_received(:complete_job).with(123456, vars: { "done" => true }).once
       end

@@ -92,8 +92,9 @@ A worker that can't reach the gateway when it starts stops with reason `gateway_
 |--------|------|
 | `0` | A graceful stop on `INT`, `TERM` or `QUIT`, or a worker whose job stream the engine closed cleanly (reason `gateway_closed`) |
 | `1` | A worker stopped on an error: the gateway failed (`gateway_error`), the worker declared itself unhealthy (`unhealthy`), or anything else (`crash`). The error and its backtrace are on stderr |
-| `1` | A graceful stop was under way when `perform` raised an error outside `StandardError`, such as a `NotImplementedError`. The reason stays the signal's, and the error and its backtrace are on stderr |
+| `1` | A graceful stop was under way when `perform` raised an error other than a `StandardError` or a `Shutdown`, such as a `NotImplementedError`. The reason stays the signal's, and the error and its backtrace are on stderr |
 | `1` | A second termination signal forced the exit (see [A Forced Stop](#a-forced-stop)) |
+| `0` or `1` | A stop outlived [`shutdown_wait_timeout`](#what-a-stop-waits-for) and busybee ended it: the status its reason gives in the rows above, after an `Abandoning` line |
 | `1` | A line beginning `Exiting process immediately` was logged: an error the process can't recover from, such as `NoMemoryError`, struck a thread that couldn't raise it |
 | `1` | The command couldn't start: your app failed to boot, a worker class couldn't be found, or the flags or YAML were invalid |
 | `137` | The orchestrator's SIGKILL ended the process (see [Sizing the Grace Period](#sizing-the-grace-period)) |
@@ -126,38 +127,52 @@ A graceful stop waits for:
 
 - **The `perform` in progress**, however long it takes.
 - **A polling worker's open request for jobs**, up to its `request_timeout` (60 seconds by default). A polling worker asks the gateway for jobs and waits for an answer, and a stop doesn't cut that wait short.
-- **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`). See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
-- **A streaming or hybrid worker's job stream reader**, up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (5 seconds by default).
-- **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
+- **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and **a streaming or hybrid worker's job stream reader**, all within one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default). See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
+- **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop. Busybee's own work handing jobs back doesn't count toward `shutdown_wait_timeout`; your hooks' time there (`on_job_not_executed`, and any call hooks on the handback) does. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
 
-There is no overall shutdown deadline. `shutdown_wait_timeout` bounds only how long a stopping worker waits on its other threads: its stream reader, or an `on_worker_stop_requested` hook still running on the thread that handled the signal.
+Once the `perform` in progress has finished, the rest of the stop gets `shutdown_wait_timeout`, not counting busybee's own work handing jobs back. A stop still running when that has passed, a hook that never returns, say, is ended by the `busybee` command: it logs which worker it gave up on, and where, then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers. If one of your hooks catches that exit and is still running 5 seconds later, the process ends without them:
+
+```
+W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20512 ms, still in on_worker_shutdown
+```
+
+A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, unless that worker is ready to stop first and fires its own, so a slow one delays no other worker's stop. There, every worker stops taking jobs as soon as any worker's stop begins, so each is left with only the `perform` it has in progress. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that `perform` is cut short, and its job comes back once its `job_timeout` lapses. [Sizing](#sizing-the-grace-period) `shutdown_wait_timeout` to your code keeps that from happening.
 
 ### Sizing the Grace Period
 
-Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus a few seconds for handbacks and teardown hooks.
+Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
 
-If the orchestrator's SIGKILL arrives first, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` safe to repeat.
+Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and while busybee's own work handing it back doesn't count toward `shutdown_wait_timeout`, your hooks' time there does.
 
-A polling worker at the default `request_timeout` can take up to 60 seconds to stop. Set its `request_timeout` below your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
+A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator's SIGKILL.
+
+If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
+
+A polling worker at the default `request_timeout` can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
 
 ```yaml
 # config/busybee.yml
 worker_mode: polling
-request_timeout: 20000  # 20 seconds, inside a 30-second grace period
+request_timeout: 10000        # 10 seconds for the open request,
+shutdown_wait_timeout: 10000  # 10 for teardown hooks, inside a 30-second grace period
 workers:
   - ShipOrderWorker
 ```
 
 ### A Forced Stop
 
-A second termination signal forces the exit: the process exits with status 1 within `shutdown_wait_timeout`, hands nothing back, and may skip your teardown hooks. Every job it held comes back once its `job_timeout` lapses. A streaming or hybrid worker holding jobs in its buffer logs how many it discards:
+A second termination signal forces the exit: the process exits with status 1 within 5 seconds, hands nothing back, and may skip your teardown hooks. Every job it held comes back once its `job_timeout` lapses. A streaming or hybrid worker holding jobs in its buffer logs how many it discards:
 
 ```
 I, [2026-10-22T09:20:49.959278 #22170]  INFO -- : [busybee] Stopping SlowOrderWorker (sigterm)
 W, [2026-10-22T09:20:50.269982 #22170]  WARN -- : [busybee] Discarding 2 buffered job(s) on kill! of SlowOrderWorker
 ```
 
-Jobs a worker had fetched by polling, outside the buffer, go back unannounced.
+A worker forced to stop partway through jobs it fetched by polling logs that it discards the ones it hadn't started, without a count:
+
+```
+W, [2026-10-22T09:20:50.270114 #22170]  WARN -- : [busybee] Discarding any unstarted jobs from the last fetch on kill! of ShipOrderWorker
+```
 
 ## When the Gateway Goes Away
 
@@ -226,7 +241,7 @@ I, [2026-10-23T09:11:18.445412 #92579]  INFO -- : [busybee] Stopped OkWorker bef
 
 **A job handed back during a graceful stop keeps its retries**: it was never attempted. The job whose error matched [`shutdown_on`](workers.md#shutdown-handling) is the exception: it is reported as failed first, and spends a retry.
 
-**A poison pill crash-loops without an incident.** An error outside `StandardError` raised by `perform`, such as a `NotImplementedError`, a `LoadError` or a `SystemStackError`, is never reported as the job's failure. The worker stops with reason `crash`, the process exits with status 1, and the job comes back once its `job_timeout` lapses, retries untouched:
+**A poison pill crash-loops without an incident.** An error other than a `StandardError` or a `Shutdown` raised by `perform`, such as a `NotImplementedError`, a `LoadError` or a `SystemStackError`, is never reported as the job's failure. The worker stops with reason `crash`, the process exits with status 1, and the job comes back once its `job_timeout` lapses, retries untouched:
 
 ```
 I, [2026-10-23T09:15:55.064363 #93346]  INFO -- : [busybee] Started InvoiceWorker (hybrid, job type job-type-a)

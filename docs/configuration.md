@@ -369,12 +369,12 @@ Busybee.worker_name = "worker-#{Process.pid}"
 
 #### `shutdown_wait_timeout`
 
-How long a stopping worker waits for its other threads to finish their part of the shutdown before carrying on without them: for `on_worker_stop_requested` to finish where another thread is running it (a signal handler, say), and on a streaming or hybrid worker for the thread reading the job stream, before buffered jobs are handed back. It also bounds how long a second termination signal waits for the forced stop before the process exits, and how long the `busybee` command waits, once the run is over, for a stop announcement still running on a signal's thread. One value serves every worker in the process: set it to the longest wait any of them needs. A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
+How long a worker's stop may take once the `perform` in progress has finished: your teardown hooks (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and, on a streaming or hybrid worker, the thread reading the job stream, all within this one deadline. Busybee's own work handing back the jobs a worker never started doesn't count toward it; your hooks' time there does. A worker waiting on another thread's part of the stop carries on without it at the deadline, and the `busybee` command ends a stop still running then (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)). One value serves every worker in the process: size it against your own code, your longest `perform` plus the slowest worker's teardown hooks, so a stop never has to cut a `perform` short (see [Sizing the Grace Period](operating.md#sizing-the-grace-period)). A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
 
 | | |
 |--|--|
 | **Type** | A [duration](#how-busybee-reads-durations) |
-| **Default** | `5_000` (5 seconds) |
+| **Default** | `20_000` (20 seconds) |
 
 ```ruby
 Busybee.shutdown_wait_timeout = 10_000
@@ -672,4 +672,4 @@ Exception classes that trigger a graceful worker shutdown when raised during `pe
 Busybee.shutdown_on_errors = [PG::ConnectionBad, Redis::ConnectionError]
 ```
 
-Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully.
+Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully. `Busybee::GRPC::Error` and its subclasses raise `ArgumentError` too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).
