@@ -108,9 +108,10 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
     end
   end
 
-  # Since camunda#46641, a job whose activation lapses goes only to pollers. A
-  # one-second lease and backoff cap keep each example to a few seconds.
-  context "with a job whose activation lapses" do
+  # Since camunda#46641, a job whose activation lapses, or that the engine
+  # yields, goes only to pollers. A one-second backoff cap (and lease, where it
+  # lapses) keeps each example to a few seconds.
+  context "with a job the engine hands only to pollers" do
     let(:typed_bpmn_path) { File.expand_path("../../fixtures/typed_job_process.bpmn", __dir__) }
     let(:lapsing_type) { "lapsing-#{SecureRandom.hex(4)}" }
     let(:activated_keys) { Concurrent::Array.new }
@@ -183,6 +184,34 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
         cancel_instance(instance_key) if instance_key
       end
     end
+
+    # A throttled pump leaves the stream too busy to take a burst of large jobs,
+    # so the engine yields some of them, and those too go only to pollers.
+    context "when the engine yields part of a burst its stream can't take" do
+      let(:lapsing_worker) do
+        keys = activated_keys
+        lapsing_worker_class { keys << [job.key, job.source] }.tap do |worker|
+          worker.job_timeout 600_000
+          worker.streaming buffer_throttle: 200
+        end
+      end
+
+      it "works every job of the burst, the yielded ones by poll" do
+        instance_keys = Concurrent::Array.new
+
+        run_lapsing_runner do
+          wait_until(timeout: 5) { lapsing_runner.running? }
+          pad = "x" * 64 * 1024
+          Array.new(8) { Thread.new { 5.times { instance_keys << create_typed_instance(pad: pad) } } }.each(&:join)
+          wait_until(timeout: 30) { activated_keys.size >= 40 }
+        end
+
+        expect([activated_keys.size, activated_keys.map(&:first).uniq.size]).to eq([40, 40])
+        expect(activated_keys.map(&:last)).to include(:poll)
+      ensure
+        instance_keys.each { |key| cancel_instance(key) }
+      end
+    end
   end
 
   context "with no work" do
@@ -213,9 +242,9 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
     response.processInstanceKey
   end
 
-  def create_typed_instance
+  def create_typed_instance(**variables)
     request = Busybee::GRPC::CreateProcessInstanceRequest.new(
-      bpmnProcessId: "typed-job-process", version: -1, variables: { jobType: lapsing_type }.to_json
+      bpmnProcessId: "typed-job-process", version: -1, variables: { jobType: lapsing_type, **variables }.to_json
     )
     grpc_client.create_process_instance(request).processInstanceKey
   end
