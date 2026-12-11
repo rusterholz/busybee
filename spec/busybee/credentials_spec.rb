@@ -330,7 +330,7 @@ RSpec.describe Busybee::Credentials do
           "grpc.keepalive_time_ms" => 45_000,
           "grpc.keepalive_timeout_ms" => 20_000,
           "grpc.http2.ping_timeout_ms" => 20_000,
-          "grpc.keepalive_permit_without_calls" => 1,
+          "grpc.keepalive_permit_without_calls" => 0,
           "grpc.http2.max_pings_without_data" => 0
         )).
         and_return(stub_double)

@@ -194,22 +194,17 @@ module Busybee
     private
 
     # Not user-tunable: pinned to the values keepalive needs to work.
-    # permit_without_calls lets pings flow with no RPC in flight (parity with other
-    # Zeebe clients; the open stream already counts as one). max_pings_without_data 0
-    # is load-bearing: its default (2) makes the core stop pinging after two pings
-    # with no data written, which is exactly an idle activation stream, so keepalive
-    # would silently disarm itself in the one scenario it exists for.
-    KEEPALIVE_PERMIT_WITHOUT_CALLS = 1
+    # permit_without_calls 0: no pings with no call in flight, so an idle client stays
+    # under the gateway's ping limit; an open job stream is a call and keeps pinging.
+    # max_pings_without_data 0 is load-bearing: its default (2) stops the pings after
+    # two with no data written, which is exactly an idle job stream.
+    KEEPALIVE_PERMIT_WITHOUT_CALLS = 0
     KEEPALIVE_MAX_PINGS_WITHOUT_DATA = 0
     private_constant :KEEPALIVE_PERMIT_WITHOUT_CALLS, :KEEPALIVE_MAX_PINGS_WITHOUT_DATA
 
-    # HTTP/2 keepalive channel args from the gem-level knobs, or {} when disabled.
-    # Both knobs false disables it; exactly one false is an incoherent half-config
-    # and raises. Resolved here (stub-build time) rather than in the setters, which
-    # are assigned one at a time during configure and would cross-check too early.
-    # The timeout goes out twice: on grpc 1.81.1, 1.85.0 and 1.86.0, a frozen peer
-    # failed calls after interval + http2.ping_timeout_ms (default 60 s), whatever
-    # keepalive_timeout_ms said.
+    # The channel args grpc_stub opens its channel with: keepalive from the gem-level
+    # knobs, or {} when both are false. Exactly one false raises ArgumentError, here at
+    # stub-build time, since configure assigns the knobs one at a time.
     def keepalive_channel_args
       interval = Busybee.grpc_keepalive_interval
       timeout = Busybee.grpc_keepalive_timeout
@@ -224,7 +219,7 @@ module Busybee
       timeout_ms = Busybee::Durations.milliseconds_from(timeout)
       { "grpc.keepalive_time_ms" => Busybee::Durations.milliseconds_from(interval),
         "grpc.keepalive_timeout_ms" => timeout_ms,
-        "grpc.http2.ping_timeout_ms" => timeout_ms,
+        "grpc.http2.ping_timeout_ms" => timeout_ms, # the ack wait on grpc 1.81.1, 1.85.0, 1.86.0; else 60 s
         "grpc.keepalive_permit_without_calls" => KEEPALIVE_PERMIT_WITHOUT_CALLS,
         "grpc.http2.max_pings_without_data" => KEEPALIVE_MAX_PINGS_WITHOUT_DATA }
     end
