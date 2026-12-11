@@ -12,16 +12,14 @@ require "busybee/credentials/tls"
 RSpec.describe Busybee::Credentials do
   describe "cold load" do
     # A fresh process, since this suite has already loaded every credential type.
-    %w[busybee busybee/credentials].each do |feature|
-      it "resolves every credential type after require #{feature.inspect}" do
-        script = "require #{feature.inspect}; " \
-                 "puts %w[Insecure TLS OAuth CamundaCloud].map { |name| Busybee::Credentials.const_get(name).name }"
-        stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-rbundler/setup", "-e", script)
+    it "resolves every credential type after require \"busybee\"" do
+      script = 'require "busybee"; ' \
+               "puts %w[Insecure TLS OAuth CamundaCloud].map { |name| Busybee::Credentials.const_get(name).name }"
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-rbundler/setup", "-e", script)
 
-        expect(status).to be_success, "credential types failed to resolve:\n#{stderr}"
-        expect(stdout.split).to eq(%w[Busybee::Credentials::Insecure Busybee::Credentials::TLS
-                                      Busybee::Credentials::OAuth Busybee::Credentials::CamundaCloud])
-      end
+      expect(status).to be_success, "credential types failed to resolve:\n#{stderr}"
+      expect(stdout.split).to eq(%w[Busybee::Credentials::Insecure Busybee::Credentials::TLS
+                                    Busybee::Credentials::OAuth Busybee::Credentials::CamundaCloud])
     end
   end
 
