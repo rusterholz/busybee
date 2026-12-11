@@ -74,8 +74,7 @@ module Busybee
       # every runtime site and fire_busybee_hooks alike. Error semantics live
       # in protect_allowing_shutdowns.
       #
-      # @return [Integer] how many matching hooks a STANDS_DOWN moment skipped
-      #   after one settled the target; 0 when none were
+      # @return [Integer] matching hooks a STANDS_DOWN moment skipped (else 0)
       def run(type, target, safe: false)
         hooks = matching_hooks(type, target)
         open = STANDS_DOWN[type]
@@ -86,6 +85,14 @@ module Busybee
           protect_allowing_shutdowns(target, safe: safe) { Metering.as_user_code { hook[:callback].call(target) } }
         end
         0
+      end
+
+      # Whether a moment the target never reached would have fired a hook; the
+      # short-circuit report asks it of a resolved job. Keys the moment pins
+      # (Filters::MOMENTS) read as met: the target has moved past them.
+      def would_fire?(type, target)
+        pinned = Filters::MOMENTS.fetch(type, {}).keys
+        hooks_for(type).any? { |hook| Filters.matches?({ filters: hook[:filters].except(*pinned) }, target) }
       end
 
       # Catch-and-classify for a firing hook. Propagating chains (around_perform)
