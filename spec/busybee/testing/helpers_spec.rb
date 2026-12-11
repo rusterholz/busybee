@@ -88,6 +88,30 @@ RSpec.describe Busybee::Testing::Helpers do
         helper.deploy_process(bpmn_path, uniquify: "my-custom-id")
       end
     end
+
+    context "with names and documentation outside ASCII" do
+      let(:non_ascii_path) { File.expand_path("../../fixtures/non_ascii_process.bpmn", __dir__) }
+
+      def deployed_content(...)
+        content = nil
+        allow(mock_client).to receive(:deploy_resource) do |request|
+          content = request.resources.first.content
+          deploy_response
+        end
+        helper.deploy_process(non_ascii_path, ...)
+        content
+      end
+
+      it "deploys the file's bytes as they are" do
+        expect(deployed_content).to eq(File.binread(non_ascii_path))
+      end
+
+      it "keeps those bytes when it uniquifies the process id" do
+        content = deployed_content(uniquify: "my-custom-id")
+        expect(content).to include('<bpmn:process id="my-custom-id" name="Bestellung prüfen"'.b)
+        expect(content).to include("„Bestellung“ – mit “Anführungszeichen”".b)
+      end
+    end
   end
 
   describe "#with_process_instance" do

@@ -119,6 +119,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
+- **Processes Named in Any Language Deploy** – `Client#deploy_process` and the testing module's `deploy_process` accept BPMN with umlauts, accents or the typographic quotes and dashes Modeler writes, instead of raising `Encoding::UndefinedConversionError`
 
 ### Breaking Changes:
 

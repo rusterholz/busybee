@@ -23,8 +23,10 @@ module Busybee
           match ? match[1] : nil
         end
 
+        # The file's bytes, ready to deploy, with its process and diagram plane renamed
+        # to process_id (deploy_process's uniquify:).
         def bpmn_with_unique_id(bpmn_path, process_id)
-          bpmn_content = File.read(bpmn_path)
+          bpmn_content = File.binread(bpmn_path)
           bpmn_content.
             gsub(/(<bpmn:process id=")[^"]+/, "\\1#{process_id}").
             # Possessive quantifiers (++, *+) prevent polynomial backtracking

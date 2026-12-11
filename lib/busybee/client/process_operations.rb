@@ -27,7 +27,7 @@ module Busybee
         resources = paths.map do |path|
           Busybee::GRPC::Resource.new(
             name: File.basename(path),
-            content: File.read(path)
+            content: File.binread(path) # protobuf's bytes field refuses a UTF-8 String outside ASCII
           )
         end
 

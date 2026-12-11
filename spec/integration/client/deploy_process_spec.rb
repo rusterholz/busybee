@@ -38,6 +38,12 @@ RSpec.describe Busybee::Client, "#deploy_process" do
         expect(result["simple-process"]).to be > 0
         expect(result["waiting-process"]).to be > 0
       end
+
+      it "deploys a BPMN file with names and documentation outside ASCII" do
+        non_ascii_path = File.expand_path("../../fixtures/non_ascii_process.bpmn", __dir__)
+
+        expect(client.deploy_process(non_ascii_path)).to match("non-ascii-process" => be > 0)
+      end
     end
 
     describe "error handling" do
