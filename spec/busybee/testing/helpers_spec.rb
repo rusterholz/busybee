@@ -89,27 +89,46 @@ RSpec.describe Busybee::Testing::Helpers do
       end
     end
 
-    context "with names and documentation outside ASCII" do
+    context "with text outside ASCII" do
       let(:non_ascii_path) { File.expand_path("../../fixtures/non_ascii_process.bpmn", __dir__) }
+      let(:non_ascii_id_path) { File.expand_path("../../fixtures/non_ascii_id_process.bpmn", __dir__) }
 
-      def deployed_content(...)
+      # [the deployed content, deploy_process's result]
+      def deploy(path, **)
         content = nil
         allow(mock_client).to receive(:deploy_resource) do |request|
           content = request.resources.first.content
           deploy_response
         end
-        helper.deploy_process(non_ascii_path, ...)
-        content
+        result = helper.deploy_process(path, **)
+        [content, result]
       end
 
       it "deploys the file's bytes as they are" do
-        expect(deployed_content).to eq(File.binread(non_ascii_path))
+        expect(deploy(non_ascii_path).first).to eq(File.binread(non_ascii_path))
       end
 
       it "keeps those bytes when it uniquifies the process id" do
-        content = deployed_content(uniquify: "my-custom-id")
+        content, = deploy(non_ascii_path, uniquify: "my-custom-id")
         expect(content).to include('<bpmn:process id="my-custom-id" name="Bestellung prüfen"'.b)
         expect(content).to include("„Bestellung“ – mit “Anführungszeichen”".b)
+      end
+
+      it "returns the file's own process id as a String equal to its literal" do
+        expect(deploy(non_ascii_id_path).last[:process_id]).to eq("bestellung-prüfen")
+      end
+
+      it "uniquifies to an id outside ASCII, in a file with or without such text" do
+        [non_ascii_path, bpmn_path].each do |path|
+          content, result = deploy(path, uniquify: "prüfen-u")
+          expect(result[:process_id]).to eq("prüfen-u")
+          expect(content.scan('="prüfen-u"'.b).size).to eq(2) # the process and its diagram plane
+        end
+      end
+
+      it "uniquifies to an id with a backslash as written" do
+        content, = deploy(bpmn_path, uniquify: 'back\\0slash')
+        expect(content).to include('<bpmn:process id="back\\0slash"')
       end
     end
   end
