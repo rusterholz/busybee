@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "active_support/core_ext/object/json"
 require "json"
 require "time"
 
@@ -119,7 +120,8 @@ module Busybee
         fields = layered_fields(carrier, context)
         fields.merge!(error_fields(error)) if error
         fields.transform_values! { |value| utf8(renderable(value)) }
-        fields.merge(message: "#{PREFIX} #{message}", level: level.to_s, time: Time.now.utc.iso8601(3)).to_json
+        line = fields.merge(message: "#{PREFIX} #{message}", level: level.to_s, time: Time.now.utc.iso8601(3))
+        JSON.generate(line.as_json) # not to_json: below 8.1, ActiveSupport's raises on json 3
       end
 
       # Symbol keys throughout, so a carrier's String "message" can't sit beside the line's own.

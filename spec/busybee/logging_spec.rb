@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "active_support/core_ext/numeric/time"
 require "concurrent"
 require "logger"
 require "stringio"
@@ -64,7 +65,7 @@ RSpec.describe Busybee::Logging do
   end
 
   context "when in json mode" do
-    # ISO8601 UTC with millisecond precision — the time field's wire shape.
+    # ISO8601 UTC with millisecond precision: the time field's wire shape.
     let(:time_rx) { /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/ }
 
     let(:logger) do
@@ -91,6 +92,12 @@ RSpec.describe Busybee::Logging do
                                 "job_key" => 123,
                                 "time" => match(time_rx)
                               })
+      end
+
+      it "renders a Time and a Duration in its context as ActiveSupport does" do
+        described_class.info("rendered", at: Time.utc(2026, 12, 11, 9, 30, 15.25r), lease: 5.minutes)
+        json = JSON.parse(log_output.string)
+        expect(json).to include("at" => "2026-12-11T09:30:15.250Z", "lease" => 300)
       end
     end
 
@@ -162,7 +169,7 @@ RSpec.describe Busybee::Logging do
         job = build_test_job(type: "frog_blast", key: 93_928_392_854)
         described_class.info("completed frog_blast job #93928392854", job)
 
-        expect(json_line).to include(JSON.parse(job.logging_context.to_json)).
+        expect(json_line).to include(JSON.parse(JSON.generate(job.logging_context.as_json))).
           and include("message" => "[busybee] completed frog_blast job #93928392854", "level" => "info")
       end
 
