@@ -329,6 +329,7 @@ RSpec.describe Busybee::Credentials do
         with("test:26500", :this_channel_is_insecure, channel_args: hash_including(
           "grpc.keepalive_time_ms" => 45_000,
           "grpc.keepalive_timeout_ms" => 20_000,
+          "grpc.http2.ping_timeout_ms" => 20_000,
           "grpc.keepalive_permit_without_calls" => 1,
           "grpc.http2.max_pings_without_data" => 0
         )).
@@ -345,7 +346,9 @@ RSpec.describe Busybee::Credentials do
 
       expect(Busybee::GRPC::Gateway::Stub).to receive(:new). # rubocop:disable RSpec/StubbedMock, RSpec/MessageSpies
         with("test:26500", :this_channel_is_insecure, channel_args: hash_including(
-          "grpc.keepalive_time_ms" => 30_000, "grpc.keepalive_timeout_ms" => 5_000
+          "grpc.keepalive_time_ms" => 30_000,
+          "grpc.keepalive_timeout_ms" => 5_000,
+          "grpc.http2.ping_timeout_ms" => 5_000
         )).
         and_return(instance_double(Busybee::GRPC::Gateway::Stub))
 
@@ -358,7 +361,7 @@ RSpec.describe Busybee::Credentials do
       allow(creds).to receive(:grpc_channel_credentials).and_return(:this_channel_is_insecure)
 
       expect(Busybee::GRPC::Gateway::Stub).to receive(:new) do |_addr, _creds, channel_args:| # rubocop:disable RSpec/MessageSpies
-        expect(channel_args.keys).to all(satisfy { |k| !k.start_with?("grpc.keepalive", "grpc.http2.max_pings") })
+        expect(channel_args).to eq({})
         instance_double(Busybee::GRPC::Gateway::Stub)
       end
 

@@ -106,6 +106,8 @@ expect(gateway.received(:publish_message).map(&:name)).to eq(["order-shipped"])
 
 **Transport.** The gateway binds `127.0.0.1:0` and reports what it bound as `gateway.address`. Binding loopback rather than `0.0.0.0` avoids the macOS firewall prompt. Where loopback is unavailable, pass `bind:`; a bind failure raises an error that names that option.
 
+**A frozen peer.** `spec/support/frozen_peer_proxy.rb` sits between a client and the gateway and, on `freeze!`, stops forwarding in both directions while every connection stays open: a suspended host, as keepalive sees it. Point a client at `FrozenPeerProxy.new(gateway.address).start.address`; `spec/busybee/credentials/keepalive_spec.rb` shows the pattern.
+
 Don't tag gateway specs `:integration`: that tag skips when local Zeebe is down, and the gateway needs no Zeebe. Each example gets a fresh gateway, which boots and tears down in a couple of milliseconds.
 
 **Scope.** This is maintainer-facing test infrastructure. It lives in `spec/support/` and is not part of the public `Busybee::Testing` module documented in [testing.md](testing.md); adopters testing their own workers use the helpers described there.
