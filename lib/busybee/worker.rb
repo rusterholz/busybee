@@ -55,8 +55,7 @@ module Busybee
     end
 
     def perform
-      raise NotImplementedError,
-            "#{self.class.name} must implement `perform`"
+      raise NotImplementedError, "#{self.class.name} must implement `perform`"
     end
 
     class << self
@@ -105,9 +104,8 @@ module Busybee
         return if undeclared.empty?
 
         names = undeclared.map { |k| ":#{k}" }.join(", ")
-        raise Busybee::UndeclaredOutput,
-              "Undeclared outputs for #{config.job_type} worker: #{names}. " \
-              "Declare with `output :name` or set `strict_outputs false`"
+        raise Busybee::UndeclaredOutput, "Undeclared outputs for #{config.job_type} worker: #{names}. " \
+                                         "Declare with `output :name` or set `strict_outputs false`"
       end
 
       private
@@ -130,16 +128,20 @@ module Busybee
 
       # perform and its automatic resolution: auto-complete on success, or, on
       # perform's error, handle_perform_exception's auto-fail and escalation.
+      # Both run past perform's rescue, so nothing they raise takes perform's
+      # error as its cause.
       def perform_and_resolve(job)
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
+        begin
+          result = run_hooked_perform(instance)
+        rescue StandardError, Shutdown => e
+          error = e
+        end
+        return handle_perform_exception(job, error) if error
 
-        result = run_hooked_perform(instance)
-      rescue StandardError, Shutdown => e
-        handle_perform_exception(job, e)
-      else
-        complete_automatically(job, result, configuration) # outside the rescue: its failure never fails the job
+        complete_automatically(job, result, configuration) # its failure never fails the job
         result
       end
 
@@ -160,8 +162,8 @@ module Busybee
       def handle_perform_exception(job, exception)
         job._record_error(Shutdown.unwrap(exception))
         handle_failure(job, exception, configuration)
-        raise if exception.is_a?(Shutdown)
-        raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(exception, self)
+        raise exception if exception.is_a?(Shutdown)
+        raise Shutdown.new(worker_class: self), cause: exception if Shutdown.triggered_by?(exception, self)
       end
 
       # Per-line-item gating: every step asks whether work is still on the table

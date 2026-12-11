@@ -245,6 +245,37 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
       expect(run_three(worker_class(shutdown_on: [Busybee::Error]) { raise "perform broke" })[:reason]).
         to eq(:unhealthy)
     end
+
+    # What fail! raises must not take perform's error, still in flight, as its cause.
+    context "when perform's error is listed and failing the job fails too" do
+      shared_examples "a stop on perform's error" do
+        it "stops the worker on perform's error, logging the failed fail" do
+          errors = []
+          Busybee.on_worker_shutdown { |status| errors << status.error }
+          klass = worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" }
+          outcome = nil
+          log = capture_busybee_log { outcome = run_three(klass) }
+
+          aggregate_failures do
+            expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(IOError)])
+            expect(errors).to match([an_instance_of(IOError)])
+            expect(log.grep(/Failed to fail shutdown_propagation job #1, will time out/).size).to eq(1)
+          end
+        end
+      end
+
+      context "with the engine refusing the call" do
+        before { client.on(:fail_job) { raise GRPC::Unavailable, "gateway gone" } }
+
+        it_behaves_like "a stop on perform's error"
+      end
+
+      context "with before_call raising on it" do
+        before { Busybee.before_call(rpc: :fail_job) { raise "call hook broke" } }
+
+        it_behaves_like "a stop on perform's error"
+      end
+    end
   end
 
   describe "from before_call on a call perform makes" do
