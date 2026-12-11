@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "active_support/core_ext/numeric/time"
+require "open3"
+require "rbconfig"
 
 require "busybee/credentials/camunda_cloud"
 require "busybee/credentials/insecure"
@@ -8,6 +10,21 @@ require "busybee/credentials/oauth"
 require "busybee/credentials/tls"
 
 RSpec.describe Busybee::Credentials do
+  describe "cold load" do
+    # A fresh process, since this suite has already loaded every credential type.
+    %w[busybee busybee/credentials].each do |feature|
+      it "resolves every credential type after require #{feature.inspect}" do
+        script = "require #{feature.inspect}; " \
+                 "puts %w[Insecure TLS OAuth CamundaCloud].map { |name| Busybee::Credentials.const_get(name).name }"
+        stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-rbundler/setup", "-e", script)
+
+        expect(status).to be_success, "credential types failed to resolve:\n#{stderr}"
+        expect(stdout.split).to eq(%w[Busybee::Credentials::Insecure Busybee::Credentials::TLS
+                                      Busybee::Credentials::OAuth Busybee::Credentials::CamundaCloud])
+      end
+    end
+  end
+
   describe ".build" do
     # As new credential types are added (OAuth, CamundaCloud, etc.),
     # add tests here to verify .build returns the correct type based on provided config.

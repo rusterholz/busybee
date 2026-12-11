@@ -92,19 +92,16 @@ module Busybee
         end
       end
 
+      # The bearer token token_updater hands each call: cached, and refreshed by one
+      # thread near expiry while the others keep the old token (no thundering herd).
       def current_token
-        # Use race_condition_ttl to prevent thundering herd:
-        # - When token is fresh, multiple threads read from cache
-        # - 30s before expiry, first thread refreshes while others use stale token
         fetch_options = { expires_in: @current_expiry, race_condition_ttl: RACE_CONDITION_TTL_SECONDS }
         token_cache.fetch(cache_key, fetch_options) do |_key, options = nil|
           token_data = fetch_token_response
 
           @current_expiry =
             token_data.fetch("expires_in", DEFAULT_EXPIRY_SECONDS).to_i - RACE_CONDITION_TTL_SECONDS
-
-          # Set cache expiry dynamically if possible (Rails 7.1+ only):
-          options.expires_in = @current_expiry if options&.respond_to?(:expires_in=) # rubocop:disable Lint/RedundantSafeNavigation
+          options.expires_in = @current_expiry if options&.respond_to?(:expires_in=) # AS 7.1+ # rubocop:disable Lint/RedundantSafeNavigation
 
           token_data["access_token"]
         end
@@ -154,3 +151,5 @@ module Busybee
     end
   end
 end
+
+require "busybee/credentials/camunda_cloud"
