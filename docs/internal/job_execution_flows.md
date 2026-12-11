@@ -48,10 +48,11 @@ TIMESTAMP: perform_started_at
 4. `Runner#execute_job(job)`:
    - HOOKS: `around_job_execution` middleware, portions before yield (safe: errors are logged and swallowed; downstream still runs via the called-flag pattern in `Chain.build_safe`).
    - The chain descends unconditionally, even for a job step 2 already resolved: middleware brackets every job that was activated, and only the innermost gate decides whether work happens.
-   - In the chain's core, before step 5: `warn_of_late_start` logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` at `warn` once more than the resolved `job_timeout` has passed since the job arrived (its poll answer's arrival for a polled job, else `activated_at`), typically a job that waited out its lease in the buffer or behind its batch. The job runs regardless.
-5. `Worker.perform_job(job)` (inside the core of the `around_job_execution` chain):
-   - TIMESTAMP: `execution_started_at`.
-   - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
+5. Inside the `around_job_execution` middleware chain core:
+   - `warn_of_late_start` logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` at `warn` once more than the resolved `job_timeout` has passed since the job arrived (its poll answer's arrival for a polled job, else `activated_at`), typically a job that waited out its lease in the buffer or behind its batch. The job runs regardless.
+   - `Worker.perform_job(job)`:
+     - TIMESTAMP: `execution_started_at`.
+     - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
 6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what make the perform-like moments fire exactly when perform is attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
    - GATE: `job.ready?`, false only if step 2 or step 4 already resolved the job.
    - VALIDATION: required inputs (errors here propagate, jumping to Variant C and failing the job).
