@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "busybee/grpc/error"
+
 module Busybee
   class Worker
     # The worker process should shut down: raised by `shutdown_on`, or by
@@ -7,6 +9,15 @@ module Busybee
     # Outside StandardError, so an ordinary `rescue` lets it through to the
     # runner; it never pulls the fire alarm (Runner::ExitImmediately).
     class Shutdown < Exception # rubocop:disable Lint/InheritException
+      # What busybee stops a worker for on its own, and why shutdown_on refuses
+      # each (Configure.shutdown_on_refusal); a match never looks past one.
+      HANDLED_BY_BUSYBEE = {
+        self => "it stops the worker wherever it is raised",
+        Busybee::GRPC::Error => "busybee already stops a worker whose job fetching fails, with reason " \
+                                ":gateway_error, and its own calls raise Busybee::GRPC::Error in routine cases, " \
+                                "such as completing a job whose process instance was canceled (NOT_FOUND)"
+      }.freeze
+
       attr_reader :worker_class
 
       # worker_class is optional so `raise Shutdown, "msg"` can be written at all.
@@ -46,11 +57,13 @@ module Busybee
         chain = []
         until error.nil? || chain.any? { |seen| seen.equal?(error) } # Exception#== compares by value
           chain << error
-          error = error.is_a?(self) ? nil : error.cause # a hook raising as a Shutdown unwinds isn't its trigger
+          error = handled_by_busybee?(error) ? nil : error.cause # what lies under one isn't the adopter's trigger
         end
         chain
       end
-      private_class_method :cause_chain
+
+      def self.handled_by_busybee?(error) = HANDLED_BY_BUSYBEE.each_key.any? { |klass| error.is_a?(klass) }
+      private_class_method :cause_chain, :handled_by_busybee?
     end
   end
 end

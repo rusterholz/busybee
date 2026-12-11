@@ -823,6 +823,30 @@ RSpec.describe Busybee::Worker do
           end
         end
 
+        context "with a gRPC error class listed" do
+          let(:grpc_worker) do
+            stub_const("GrpcWorker", Class.new(Busybee::Worker) { shutdown_on GRPC::Unavailable })
+          end
+
+          it "doesn't look inside busybee's own gateway error" do
+            error = Busybee::GRPC::Error.wrap(GRPC::Unavailable.new("gateway gone"))
+
+            aggregate_failures do
+              expect(error.cause).to be_a(GRPC::Unavailable)
+              expect(described_class.triggered_by?(error, grpc_worker)).to be false
+            end
+          end
+
+          it "matches one raised by your own code, bare or wrapped by your own error" do
+            own_wrapper = stub_const("PaymentsDown", Class.new(StandardError))
+
+            aggregate_failures do
+              expect(described_class.triggered_by?(wrapped(GRPC::Unavailable), grpc_worker)).to be true
+              expect(described_class.triggered_by?(wrapped(GRPC::Unavailable, own_wrapper), grpc_worker)).to be true
+            end
+          end
+        end
+
         it "walks past an error equal to one already seen, though distinct" do
           db_worker
           error = wrapped(PG::ConnectionBad, RuntimeError, RuntimeError)
