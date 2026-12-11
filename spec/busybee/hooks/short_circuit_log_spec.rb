@@ -80,6 +80,20 @@ RSpec.describe "The line reporting a short-circuited job" do # rubocop:disable R
     end
   end
 
+  context "when around_job_execution resolves the job before perform.call" do
+    before { resolve_in(:around_job_execution) }
+
+    it "reads as before when no perform hook is registered" do
+      expect(skipping_lines).to eq([plain])
+    end
+
+    it "names skipped hooks when a before_perform never fired" do
+      Busybee.before_perform { nil }
+
+      expect(skipping_lines).to eq([with_hooks])
+    end
+  end
+
   context "when around_perform resolves the job before perform.call" do
     before { resolve_in(:around_perform) }
 
