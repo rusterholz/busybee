@@ -12,24 +12,28 @@ module Busybee
       end
 
       # Each poll's answer (nil when refused), whether a pause preceded it, and
-      # the stream's running job count. Returns [jobs, polls] at 2, 4, 8 ...
-      # polls in a row, the moments worth a warning; nil otherwise.
+      # the stream's running job count. Returns [jobs, polls] at the moments worth
+      # a warning; nil otherwise.
       def poll_answered(found, paused:, streamed:)
         reset unless streamed == @streamed
         @streamed = streamed
         return unless paused && found
         return settle unless @settled
 
-        found.zero? ? reset : count(found)
+        found.zero? ? reset : count_toward_warning(found) # the pair, at a warning moment
       end
 
       private
 
-      def count(found)
+      # Adds a poll that found jobs to the run of them. Returns [jobs, polls] when
+      # the run reaches 2, 4, 8 ... polls, so the warning repeats ever more sparsely.
+      def count_toward_warning(found)
         @polls += 1
         @jobs += found
-        [@jobs, @polls] if @polls >= 2 && @polls.nobits?(@polls - 1) # a power of two
+        [@jobs, @polls] if @polls >= 2 && power_of_two?(@polls)
       end
+
+      def power_of_two?(number) = number.to_s(2).count("1") == 1
 
       # The first paused poll counts for nothing: its jobs may predate the stream's registering.
       def settle
