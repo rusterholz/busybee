@@ -9,8 +9,8 @@ module Busybee
     # Outside StandardError, so an ordinary `rescue` lets it through to the
     # runner; it never pulls the fire alarm (Runner::ExitImmediately).
     class Shutdown < Exception # rubocop:disable Lint/InheritException
-      # What busybee stops a worker for on its own, and why shutdown_on refuses
-      # each (Configure.shutdown_on_refusal); a match never looks past one.
+      # What busybee handles on its own, and why shutdown_on refuses each
+      # (Configure.shutdown_on_refusal); a match never looks past one.
       HANDLED_BY_BUSYBEE = {
         self => "it stops the worker wherever it is raised",
         Busybee::GRPC::Error => "busybee already stops a worker whose job fetching fails, with reason " \
