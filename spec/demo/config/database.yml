@@ -36,6 +36,12 @@ development:
     <<: *monitoring
     url: <%= ENV.fetch("MONITORING_DATABASE_URL", "postgres://postgres:postgres@localhost:55432/monitoring_development") %>
 
+# The gem's Rails integration specs: in memory, so ActiveRecord loads without
+# touching the demo's databases.
+railtie_fixture:
+  <<: *default
+  database: ":memory:"
+
 # seeds: false, so the spec boot's prepare_all creates a database without seeding
 # it: specs build their own rows, and seeded ones would sit outside every
 # example's transaction.
