@@ -541,7 +541,7 @@ job_timeout 2.minutes  # same, with ActiveSupport
 
 Default: `60_000` ms (1 minute), configurable via [`Busybee.default_job_timeout`](configuration.md).
 
-The clock starts when the engine hands the job out, not when `perform` begins, so `job_timeout` also has to cover the time a job waits behind the others in hand. The last job of a full polled batch starts after the rest have run: at the defaults, for all 25 to start within their 60 seconds, each `perform` should average under about 2.4 seconds (60 s ÷ 25). A job that waits in a streaming or hybrid worker's [buffer](#buffer-throttle) past its `job_timeout` still runs, and busybee logs a warning as it starts.
+The clock starts when the engine hands the job out, not when `perform` begins, so `job_timeout` also has to cover the time a job waits behind the others in hand. The last job of a full polled batch starts after the rest have run: at the defaults, for all 25 to start within their 60 seconds, each `perform` should average under about 2.4 seconds (60 s ÷ 25). A job that waits past its `job_timeout`, behind its batch or in the [buffer](#buffer-throttle), still runs, and busybee logs a warning as it starts, so you see when a worker falls behind (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
 
 #### `fail_job_backoff`
 

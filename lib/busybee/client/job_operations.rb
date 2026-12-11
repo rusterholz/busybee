@@ -193,8 +193,10 @@ module Busybee
         # Lazy enumerator: a status error (backpressure too) raises on read,
         # outside run_hooked, so the rescue below wraps it.
         responses.each do |response|
+          received = Process.clock_gettime(Process::CLOCK_MONOTONIC) # the batch's later jobs wait from here
           response.jobs.each do |raw_job|
             job = Busybee::Job.new(raw_job, client: self)
+            job.timestamps._received!(received)
             yield job
             count += 1
           end

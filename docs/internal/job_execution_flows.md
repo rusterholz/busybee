@@ -28,7 +28,7 @@ TIMESTAMP: activated_at
 HOOK: on_job_activated (safe)
 -- possible buffer delay (streamed/buffered runners) --
 MIDDLEWARE: around_job_execution start (safe)
--- warning, if job_timeout has passed since activated_at --
+-- warning, if job_timeout has passed since the job arrived --
 TIMESTAMP: execution_started_at
 VALIDATION: required inputs (unsafe)
 HOOK: before_perform (unsafe)
@@ -48,7 +48,7 @@ TIMESTAMP: perform_started_at
 4. `Runner#execute_job(job)`:
    - HOOKS: `around_job_execution` middleware, portions before yield (safe: errors are logged and swallowed; downstream still runs via the called-flag pattern in `Chain.build_safe`).
    - The chain descends unconditionally, even for a job step 2 already resolved: middleware brackets every job that was activated, and only the innermost gate decides whether work happens.
-   - In the chain's core, before step 5: `warn_of_late_start` logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` at `warn` once more than the resolved `job_timeout` has passed since `activated_at`, typically a job that waited out its lease in the buffer. The job runs regardless.
+   - In the chain's core, before step 5: `warn_of_late_start` logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` at `warn` once more than the resolved `job_timeout` has passed since the job arrived (its poll answer's arrival for a polled job, else `activated_at`), typically a job that waited out its lease in the buffer or behind its batch. The job runs regardless.
 5. `Worker.perform_job(job)` (inside the core of the `around_job_execution` chain):
    - TIMESTAMP: `execution_started_at`.
    - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.

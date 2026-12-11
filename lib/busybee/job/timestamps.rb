@@ -50,6 +50,13 @@ module Busybee
       def setup_duration_ms
         elapsed_ms(:execution_started_at, :perform_started_at)
       end
+
+      # The underscore seam, for Client#with_each_job: when the poll answer
+      # carrying this job arrived, ahead of activated_at for a batch's later jobs.
+      def _received!(monotonic) = tap { @received_monotonic = monotonic }
+
+      # Where the job's wait to start counts from on our clock (the late-start warning's).
+      def _waiting_since = @received_monotonic || activated_at(:monotonic)
     end
   end
 end

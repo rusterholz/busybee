@@ -369,7 +369,11 @@ RSpec.describe Busybee::Runner do
       end
     end
 
-    before { allow(worker_class).to receive(:perform_job) }
+    before do
+      allow(worker_class).to receive(:perform_job)
+      runner.send(:activate_job, job, source: :poll) # every runner activates a job before executing it
+    end
+
     around { |example| isolate_busybee_hooks { example.run } }
 
     it "calls @worker_class.perform_job(job)" do
@@ -394,18 +398,7 @@ RSpec.describe Busybee::Runner do
       expect(fired).to be(true)
     end
 
-    it "passes the activated Job to around_job_execution callbacks" do
-      runner.send(:activate_job, job, source: :poll)
-      received = nil
-      Busybee.around_job_execution do |arg, process|
-        received = arg
-        process.call
-      end
-      runner.send(:execute_job, job)
-      expect(received).to be(job)
-    end
-
-    it "passes the Job to around_job_execution callbacks even without prior activate_job" do
+    it "passes the activated Job itself to around_job_execution callbacks, still ready" do
       received = nil
       Busybee.around_job_execution do |arg, process|
         received = arg
@@ -416,7 +409,7 @@ RSpec.describe Busybee::Runner do
         expect(received).to be(job)
         expect(received.type).to eq("process_order")
         expect(received.status).to eq(:ready)
-        expect(received.source).to be_nil
+        expect(received.source).to eq(:poll)
       end
     end
 
@@ -472,7 +465,6 @@ RSpec.describe Busybee::Runner do
         fired << :stream
         p.call
       end
-      runner.send(:activate_job, job, source: :poll)
       runner.send(:execute_job, job)
       expect(fired).to eq([:poll])
     end
@@ -490,6 +482,7 @@ RSpec.describe Busybee::Runner do
 
     def exercise(&work)
       allow(worker_class).to receive(:perform_job) { work.call }
+      runner.send(:activate_job, job, source: :poll)
       runner.send(:execute_job, job)
     end
 
@@ -585,6 +578,11 @@ RSpec.describe Busybee::Runner do
 
     around { |example| isolate_busybee_hooks { example.run } }
 
+    def activate_and_execute(job)
+      runner.send(:activate_job, job, source: :poll)
+      runner.send(:execute_job, job)
+    end
+
     # Resolving from a hook is how a hook short-circuits a job. The claim in
     # each case is that the engine really was told, not merely that nothing
     # raised.
@@ -605,7 +603,7 @@ RSpec.describe Busybee::Runner do
         process.call
       end
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       aggregate_failures do
         expect(job).to be_completed
@@ -619,7 +617,7 @@ RSpec.describe Busybee::Runner do
         job.complete!(late: true)
       end
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(job).to be_completed
     end
@@ -627,7 +625,7 @@ RSpec.describe Busybee::Runner do
     it "lets on_job_executed resolve the job" do
       Busybee.on_job_executed { |job| job.complete!(late: true) }
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(job).to be_completed
     end
@@ -635,6 +633,7 @@ RSpec.describe Busybee::Runner do
     # The chain always descends, one level up: middleware brackets every job
     # that was activated, whether or not there is still work left inside.
     it "still descends into the worker for a job resolved before execution" do
+      runner.send(:activate_job, job, source: :poll)
       job.complete!(skipped: true)
       middleware = []
       Busybee.around_job_execution do |_job, process|
@@ -669,7 +668,7 @@ RSpec.describe Busybee::Runner do
       # the middle of the runner's own handling of that job.
       Busybee.on_job_executed { deferred.join }
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(outcome).to be(:resolved)
     end
@@ -685,6 +684,8 @@ RSpec.describe Busybee::Runner do
         def self.perform_job(_job); end
       end
     end
+
+    before { runner.send(:activate_job, job, source: :poll) } # every runner activates a job before executing it
 
     around { |example| isolate_busybee_hooks { example.run } }
 

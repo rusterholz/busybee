@@ -216,12 +216,11 @@ module Busybee
     end
 
     # execute_job's, as a job starts: one that waited out its lease, in the buffer
-    # mostly, still runs, and this line tells the operator the worker fell behind.
-    # Our own clock from arrival, so it may read short by the job's transit.
+    # or behind its batch, still runs, and this line tells the operator the worker
+    # fell behind. Our own clock from arrival, so it may read short by the job's transit.
     def warn_of_late_start(job)
-      activated_at = job.timestamps.activated_at(:monotonic) or return # execute_job doesn't insist on activation
       timeout_ms = Durations.milliseconds_from(@runtime_config.job_timeout)
-      late_ms = ((monotonic_now - activated_at) * 1000) - timeout_ms
+      late_ms = ((monotonic_now - job.timestamps._waiting_since) * 1000) - timeout_ms
       return unless late_ms.positive?
 
       Logging.warn("Starting #{job.type} job ##{job.key} #{late_ms.round} ms past its #{timeout_ms} ms " \
