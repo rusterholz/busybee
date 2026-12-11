@@ -32,12 +32,25 @@ module Busybee
         exception.cause || exception
       end
 
-      # The shutdown_on classification, shared by the perform and hook rescues.
-      # A nil or configuration-less worker_class leaves only the gem-level list.
+      # The shutdown_on classification, shared by the perform and hook rescues;
+      # matches down the cause chain, as Rescuable does, to see inside a library's
+      # wrapper. A nil or configuration-less worker_class leaves the gem-level list.
       def self.triggered_by?(error, worker_class)
         per_worker = worker_class.respond_to?(:configuration) ? worker_class.configuration.shutdown_on : []
-        (per_worker + Busybee.shutdown_on_errors).any? { |klass| error.is_a?(klass) }
+        listed = per_worker + Busybee.shutdown_on_errors
+        cause_chain(error).any? { |link| listed.any? { |klass| link.is_a?(klass) } }
       end
+
+      # error, its cause, that one's, and so on, each once, so a cycle ends.
+      def self.cause_chain(error)
+        chain = []
+        until error.nil? || chain.any? { |seen| seen.equal?(error) } # Exception#== compares by value
+          chain << error
+          error = error.is_a?(self) ? nil : error.cause # a hook raising as a Shutdown unwinds isn't its trigger
+        end
+        chain
+      end
+      private_class_method :cause_chain
     end
   end
 end
