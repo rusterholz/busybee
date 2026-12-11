@@ -28,8 +28,10 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `after_perform` runs however the attempt turned out, after automatic completion or failure
   - An error from any of the three takes the path an error from `perform` takes
 
-- **Short-Circuit a Job From a Hook** – Resolve a job from any job hook with `complete!`, `fail!` or `throw_bpmn_error!`, and busybee skips `perform`, input validation and automatic completion or failure:
+- **Short-Circuit a Job From a Hook** – Resolve a job from any job hook with `complete!`, `fail!` or `throw_bpmn_error!`, and busybee skips `perform` and automatic completion or failure:
+  - Gate jobs from `before_perform`: once one gate resolves the job, the `before_perform` hooks registered after it are skipped, so several gates never trip over each other, and your `around_perform` middleware never checks out a resource for a job that won't run
   - Your middleware keeps calling `perform.call` as always; `on_job_activated`, `around_job_execution` and `on_job_executed` still bracket the job
+  - The `info` line reporting the skipped `perform` says when perform hooks were skipped with it
   - Resolving an already-resolved job still raises `Busybee::JobAlreadyHandled`
 
 - **Shutdowns Your Instrumentation Can Count On** – Job and worker brackets close on every graceful shutdown, so gauges stay true across a deploy:
