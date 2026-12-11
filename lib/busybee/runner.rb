@@ -179,9 +179,13 @@ module Busybee
       with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless job_hooks_skipped?
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e)
-      handle_shutdown_job(job)
+      handle_shutdown_job(job) if take_job(job) # a drain done waiting may have handed it back
       raise
     end
+
+    # Whether the caller is the one to hand job back or buffer it. Always, but
+    # Streaming's pump shares its job with a drain that stops waiting for it.
+    def take_job(_job) = true # rubocop:disable Naming/PredicateMethod
 
     # Stamp a fresh Status onto the job, then seed that SAME object for Calls:
     # reading it back off the job rather than passing it twice is what stops a Call

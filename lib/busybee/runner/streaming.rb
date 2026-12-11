@@ -36,6 +36,7 @@ module Busybee
         @streamed_job_count = Concurrent::AtomicFixnum.new(0) # every job the pump has read
         @buffered_job_count = Concurrent::AtomicFixnum.new(0)
         @peak_buffer_size = Concurrent::AtomicFixnum.new(0)
+        @pump_lock = Monitor.new # the pump's job in hand (@pump_job) and the one taken (@pump_job_taken)
       end
 
       def kill!(...)
@@ -73,11 +74,7 @@ module Busybee
         @stop_lock.synchronize { @stream = stream }
         return cease_intake if intake_closed? # flagged before cease_intake locks: a close that missed the stream shows
 
-        if buffer?
-          run_with_buffer
-        else
-          run_inline
-        end
+        buffer? ? run_with_buffer : run_inline
       end
 
       # Stop new jobs arriving: close the stream (unblocking stream.each via
@@ -105,7 +102,23 @@ module Busybee
         return unless buffer?
 
         @pump_thread&.join(teardown_seconds_left)
+        held = @pump_lock.synchronize { @pump_job if @pump_job && take_job(@pump_job) } # one hold: read and take
+        handle_shutdown_job(held) if held # a pump still in its on_job_activated
         handle_remaining_jobs_in_buffer
+      end
+
+      # The pump's job between its reading and its buffering goes to whichever
+      # takes it first: the buffer, its activation's own handback, or a drain
+      # done waiting for the pump. Every other job is the caller's.
+      def take_job(job)
+        return true unless buffer?
+
+        @pump_lock.synchronize do
+          next true unless job.equal?(@pump_job)
+          next false if job.equal?(@pump_job_taken)
+
+          @pump_job_taken = job
+        end
       end
 
       def current_buffer_size = @buffered_job_count&.value
@@ -176,15 +189,17 @@ module Busybee
       end
 
       # Pump the stream into the buffer until it closes, a job read as a stop begins
-      # included (the drain hands it back). An error ending it goes to end_pump under
-      # its discerned reason, ahead of the ensure's default; a clean close is absorbed.
+      # included. The teardown closes the stream before its drain, and a cancelled call
+      # yields nothing more, so only a job already held (take_job's) can follow the
+      # sweep. An error ending it goes to end_pump; a clean close is absorbed.
       def pump_jobs
         delay = @runtime_config.buffer_throttle
 
         each_streamed_job do |job|
           @streamed_job_count.increment
+          @pump_lock.synchronize { @pump_job = job }
           activate_job(job, source: :stream, buffered: true)
-          buffer_job(job)
+          @pump_lock.synchronize { buffer_job(job) if take_job(job) } # unless the drain took it, as one step
           sleep(Busybee::Durations.seconds_from(delay)) if delay
         end
       end

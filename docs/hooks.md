@@ -295,7 +295,7 @@ sequenceDiagram
     end
 ```
 
-A job that never gets that far, because the worker had it in hand when a shutdown arrived, ends at `on_job_not_executed` instead. Exactly one of the two fires for every job the runner activated, except after a forced `kill!` or an error the process can't recover from, when busybee may skip hooks to get out fast, or in a stop that outlives `shutdown_wait_timeout` (see [below](#watching-the-system-lifecycle)).
+A job that never gets that far, because the worker had it in hand when a shutdown arrived, ends at `on_job_not_executed` instead. Exactly one of the two fires for every job the runner activated, except after a forced `kill!` or an error the process can't recover from, when busybee may skip hooks to get out fast, and unless the stop is abandoned at `shutdown_wait_timeout` (see [below](#watching-the-system-lifecycle)).
 
 | Hook | Fires | Receives |
 |------|-------|----------|
@@ -396,7 +396,7 @@ config.on_job_executed     { Gauge.decrement(:in_flight) }
 config.on_job_not_executed { Gauge.decrement(:in_flight) }
 ```
 
-The one exception is a job still in `on_job_activated` when a stopping streaming or hybrid worker gives up waiting for its stream reader, after [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout): that job gets neither.
+On a streaming or hybrid worker, a job from the stream runs its `on_job_activated` on the thread reading the stream, so a stop can reach the job before that hook returns. When a stopping worker's [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) runs out with a job still there, the worker hands it back itself and fires its `on_job_not_executed` on its own thread, which can overlap the `on_job_activated` still running. Each fires once. The order holds too, `on_job_activated` starting first, unless the stream reader spent the whole timeout in busybee's own brief work between receiving the job and starting that hook, which only something like a log write that hangs could cause; then `on_job_not_executed` can start first.
 
 A handed-back job is **not** a failed one. Nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`; the engine simply gets the job back with its retry count untouched and hands it to whoever picks it up next. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
 

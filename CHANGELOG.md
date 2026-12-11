@@ -33,7 +33,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Resolving an already-resolved job still raises `Busybee::JobAlreadyHandled`
 
 - **Shutdowns Your Instrumentation Can Count On** – Job and worker brackets close on every graceful shutdown, so gauges stay true across a deploy:
-  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job, short of a stop that outlives `shutdown_wait_timeout`
+  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job, unless the stop is abandoned at `shutdown_wait_timeout`
   - Every worker that starts fires each of the four worker moments exactly once, unless its stop is abandoned at `shutdown_wait_timeout`, with `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown` in that order
   - An escalation from `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown` is recorded on `on_worker_shutdown`'s `status.error` while the shutdown finishes
   - An error arriving once a graceful stop is under way lets that stop finish; one other than a `StandardError` or a `Shutdown` makes the `busybee` command exit with status 1
