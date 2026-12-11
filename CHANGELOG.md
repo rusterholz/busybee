@@ -62,6 +62,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds`, and still applies your value
 
+- **A Warning When a Job Starts Past Its Lease** – A streaming or hybrid worker logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` for a job that waited in its buffer longer than its `job_timeout`, so a worker falling behind its stream shows in your logs; the job still runs
+
 - **The Client, Right From `perform`** – `client` (delegating to `job.client`) makes any other gRPC call from inside your worker
 
 - **Strict Output Validation** – A worker's outputs must match its `output` declarations; an undeclared key raises `Busybee::UndeclaredOutput`:

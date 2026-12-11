@@ -34,7 +34,8 @@ RSpec.describe Busybee::Runner do
   end
 
   let(:job) { Busybee::Job.new(raw_job, client: client) }
-  let(:runner) { described_class.new(worker_class, client: client) }
+  let(:runtime_config) { Busybee::RuntimeConfig.new(job_timeout: 60_000) } # execute_job reads the resolved one
+  let(:runner) { described_class.new(worker_class, client: client, runtime_config: runtime_config) }
 
   describe "#initialize" do
     it "exposes the worker class it runs" do
@@ -57,7 +58,7 @@ RSpec.describe Busybee::Runner do
 
   describe "#run!" do
     it "raises NotImplementedError, the base leaving run_loop to its subclasses" do
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
       expect { runner.run! }.to raise_error(NotImplementedError)
     end
 
@@ -505,7 +506,7 @@ RSpec.describe Busybee::Runner do
     # A fresh runner per turn: run! is single-use (the second call would take
     # `return if stopping?` and never reach the work).
     def exercise(&work)
-      described_class.new(worker_class, client: client).tap do |fresh|
+      described_class.new(worker_class, client: client, runtime_config: runtime_config).tap do |fresh|
         allow(fresh).to receive(:run_loop) { work.call }
       end.run!
     end
@@ -826,7 +827,7 @@ RSpec.describe Busybee::Runner do
           job_type "executed_at_fail"
           define_method(:perform) { raise "boom" }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         runner.send(:execute_job, job)
         expect(job.executed_at).to be_a(Time)
@@ -847,7 +848,7 @@ RSpec.describe Busybee::Runner do
           job_type "exec_fail"
           define_method(:perform) { raise "boom" }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         captured = nil
         Busybee.on_job_executed { |job| captured = job }
@@ -860,7 +861,7 @@ RSpec.describe Busybee::Runner do
           job_type "exec_bpmn"
           define_method(:perform) { throw_bpmn_error!(:not_found, "missing") }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         captured = nil
         Busybee.on_job_executed { |job| captured = job }
@@ -1052,7 +1053,7 @@ RSpec.describe Busybee::Runner do
         strict_outputs false
         define_method(:perform) { { ok: true } }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       3.times { runner.send(:execute_job, build_test_job(type: "count_total")) }
 
@@ -1064,7 +1065,7 @@ RSpec.describe Busybee::Runner do
         job_type "count_fail"
         define_method(:perform) { raise "boom" }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       runner.send(:execute_job, build_test_job(type: "count_fail"))
 
@@ -1079,7 +1080,7 @@ RSpec.describe Busybee::Runner do
         job_type "count_bpmn"
         define_method(:perform) { throw_bpmn_error!(:rejected, "no") }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       runner.send(:execute_job, build_test_job(type: "count_bpmn"))
 

@@ -235,8 +235,6 @@ module Busybee
         end
       end
 
-      def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-
       # Drain remaining buffer during shutdown, failing all jobs.
       def handle_remaining_jobs_in_buffer
         loop do

@@ -541,6 +541,8 @@ job_timeout 2.minutes  # same, with ActiveSupport
 
 Default: `60_000` ms (1 minute), configurable via [`Busybee.default_job_timeout`](configuration.md).
 
+The clock starts when the engine hands the job out, not when `perform` begins, so `job_timeout` also has to cover the time a job waits behind the others in hand. The last job of a full polled batch starts after the rest have run: at the defaults, for all 25 to start within their 60 seconds, each `perform` should average under about 2.4 seconds (60 s ÷ 25). A job that waits in a streaming or hybrid worker's [buffer](#buffer-throttle) past its `job_timeout` still runs, and busybee logs a warning as it starts.
+
 #### `fail_job_backoff`
 
 How long the workflow engine should wait before making a failed job available for retry. Accepts an Integer (milliseconds) or `ActiveSupport::Duration`:
@@ -786,6 +788,8 @@ A hybrid worker's polls always ask the gateway to answer at once, so it doesn't 
 When using hybrid mode, or streaming mode with the default `buffer: true`, jobs are consumed from the gRPC stream as soon as they are available, and are buffered in memory while they wait for your worker to process them. This design avoids applying any [backpressure](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure) to the gRPC gateway, so that the stream does not get marked as `not-ready` and end up missing future jobs (see that link for details).
 
 For most workloads, this arrangement should work smoothly. But if your worker processes jobs slowly while the workflow engine is pushing lots of jobs fast, then the buffer (and ruby heap size) can start to grow without bound.
+
+A healthy system runs at zero backpressure, with its buffers close to empty: the buffer absorbs a burst, it isn't somewhere for jobs to live. A job's [`job_timeout`](#job_timeout) keeps running while it waits there, and once that lapses the engine may hand the job to another worker as well. Busybee still runs it, and logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` as it starts (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
 
 The `buffer_throttle` option lets you address this situation by adding a sleep between accepting each job. This limits the rate at which busybee accepts jobs from the gRPC gateway, which limits how fast the buffer can grow.
 

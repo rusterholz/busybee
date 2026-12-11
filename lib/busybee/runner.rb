@@ -4,9 +4,11 @@ require "concurrent"
 
 require "busybee/client"
 require "busybee/configure"
+require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
 require "busybee/runner/exit_immediately"
+require "busybee/runner/handback"
 require "busybee/runner/stopping"
 require "busybee/runner/teardown"
 require "busybee/runtime_config"
@@ -20,6 +22,7 @@ module Busybee
   # overrides #run!: it manages child runners rather than being a worker.
   class Runner
     extend ExitImmediately
+    include Handback
     include Stopping
     include Teardown
 
@@ -163,48 +166,6 @@ module Busybee
     # join the pump and hand back jobs still sitting in the buffer.
     def drain_on_shutdown; end
 
-    # Hand a job back unworked, then say so however the handback went, unless job
-    # hooks are skipped (the fire alarm, an abandoned stop). Worker-lifecycle
-    # work, so a failure rides the worker carrier; the job did nothing, reports
-    # nothing. An unrecoverable error says so, then propagates from wherever
-    # the handback runs.
-    def handle_shutdown_job(job)
-      return if job_hooks_skipped?
-
-      await_stop_before_handback
-      timing_hooks_alone do
-        error = hand_back(job)
-        with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
-      end
-    rescue Busybee::Worker::Shutdown => e
-      declare_unhealthy(e) # a stop is already under way: post-stop, and the handbacks carry on
-    rescue Exception => e # rubocop:disable Lint/RescueException
-      exit_immediately!(reason: reason_for(e)) if pulls_fire_alarm?(e)
-      raise
-    end
-
-    # The wire call, with no deadline of its own; a failure it can recover from,
-    # or a call hook's Shutdown in a stop already under way, is the handback's
-    # error to report.
-    def hand_back(job)
-      with_fresh_worker_status(job) { return_job_unworked(job) }
-      Logging.info("Handed back #{job.type} job ##{job.key}, #{logged_worker_name} shutting down " \
-                   "(#{@stop_reason.get})", job)
-      nil
-    rescue Busybee::Worker::Shutdown, *RECOVERABLE_ERRORS => e
-      Logging.warn("Failed to hand #{job.type} job ##{job.key} back during shutdown", job, error: e)
-      e
-    end
-
-    # Calls Client#fail_job directly: a handback is not a failure, so nothing is
-    # resolved and status stays :ready, never the :failed of a job that ran and lost.
-    def return_job_unworked(job)
-      Client::Call.with_job(job) do
-        @client.fail_job(job.key, "Worker shutting down",
-                         retries: job.retries, backoff: @runtime_config.fail_job_backoff)
-      end
-    end
-
     # Stamp activation, capture source/buffered/worker_class, fire on_job_activated.
     # A hook declaring the worker down leaves this job in hand and unworked, so it
     # goes back as any job in hand at a stop does, then the escalation carries on.
@@ -238,6 +199,7 @@ module Busybee
     def execute_job(job)
       with_fresh_worker_status(job) do
         Hooks.run_chain(:around_job_execution, job, safe: true) do
+          warn_of_late_start(job)
           @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
         end
       rescue Exception => e # rubocop:disable Lint/RescueException
@@ -252,6 +214,21 @@ module Busybee
         with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
       end
     end
+
+    # execute_job's, as a job starts: one that waited out its lease, in the buffer
+    # mostly, still runs, and this line tells the operator the worker fell behind.
+    # Our own clock from arrival, so it may read short by the job's transit.
+    def warn_of_late_start(job)
+      activated_at = job.timestamps.activated_at(:monotonic) or return # execute_job doesn't insist on activation
+      timeout_ms = Durations.milliseconds_from(@runtime_config.job_timeout)
+      late_ms = ((monotonic_now - activated_at) * 1000) - timeout_ms
+      return unless late_ms.positive?
+
+      Logging.warn("Starting #{job.type} job ##{job.key} #{late_ms.round} ms past its #{timeout_ms} ms " \
+                   "job_timeout", job)
+    end
+
+    def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     # Buffer depth and its lifetime high-water mark, or nil where there is no
     # buffer (Polling). Buffering subclasses override; both feed Worker::Status.

@@ -185,6 +185,51 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
       end
     end
 
+    # The second job arrives by the stream while the first performs, and waits
+    # in the buffer until its lease has lapsed.
+    context "when it waits out its lease in the buffer" do
+      let(:lapsing_worker) do
+        activated = activated_keys
+        performed = performed_job_keys
+        lapsing_worker_class do
+          performed << job.key
+          next unless performed.size == 1
+
+          deadline = Time.now + 10
+          sleep 0.05 until activated.size >= 2 || Time.now > deadline
+          sleep 1.5
+        end
+      end
+
+      around { |example| isolate_busybee_hooks { example.run } }
+
+      before do
+        keys = activated_keys
+        Busybee.on_job_activated { |job| keys << job.key }
+      end
+
+      it "still runs it, and warns as it starts" do
+        instance_keys = []
+
+        lines = capture_busybee_log do
+          run_lapsing_runner do
+            instance_keys << create_typed_instance
+            wait_until(timeout: 10) { performed_job_keys.any? }
+            instance_keys << create_typed_instance
+            wait_until(timeout: 10) { performed_job_keys.size >= 2 }
+          end
+        end
+
+        late = activated_keys[1]
+        expect(performed_job_keys).to include(late)
+        expect(lines).to include(
+          match(/\AWARN \[busybee\] Starting #{lapsing_type} job ##{late} \d+ ms past its 1000 ms job_timeout\z/)
+        )
+      ensure
+        instance_keys.each { |key| cancel_instance(key) }
+      end
+    end
+
     # A throttled pump leaves the stream too busy to take a burst of large jobs,
     # so the engine yields some of them, and those too go only to pollers.
     context "when the engine yields part of a burst its stream can't take" do
