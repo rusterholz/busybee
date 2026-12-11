@@ -44,7 +44,7 @@ TIMESTAMP: perform_started_at
    - TIMESTAMP: `activated_at`.
    - `job.set_context(source:, buffered:, worker_class:)` routes through Job's typed POROs; `source`/`buffered`/`worker_class` land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
    - HOOKS: `on_job_activated` (safe: errors are logged and swallowed). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
-3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
+3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. A job the pump reads as a stop begins is pushed too, and the drain's sweep hands it back. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
 4. `Runner#execute_job(job)`:
    - HOOKS: `around_job_execution` middleware, portions before yield (safe: errors are logged and swallowed; downstream still runs via the called-flag pattern in `Chain.build_safe`).
    - The chain descends unconditionally, even for a job step 2 already resolved: middleware brackets every job that was activated, and only the innermost gate decides whether work happens.

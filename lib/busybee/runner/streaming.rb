@@ -175,16 +175,13 @@ module Busybee
         stop!(reason: ending_reason(otherwise: :gateway_closed)) unless closed_by_sibling?
       end
 
-      # Pump the stream into the buffer until stopped. Whatever ends it, whatever
-      # its class, goes to end_pump under its discerned reason (Shutdown→:unhealthy,
-      # gRPC→:gateway_error, else :crash), ahead of the ensure's default. Clean
-      # closes arrive as Cancelled and are absorbed.
+      # Pump the stream into the buffer until it closes, a job read as a stop begins
+      # included (the drain hands it back). An error ending it goes to end_pump under
+      # its discerned reason, ahead of the ensure's default; a clean close is absorbed.
       def pump_jobs
         delay = @runtime_config.buffer_throttle
 
         each_streamed_job do |job|
-          break if intake_closed?
-
           @streamed_job_count.increment
           activate_job(job, source: :stream, buffered: true)
           buffer_job(job)
