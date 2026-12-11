@@ -263,6 +263,8 @@ class ProcessOrderWorker < Busybee::Worker
 end
 ```
 
+An error matches when it, or any error down its `cause` chain, is one you listed. Libraries often raise their own error with the original as its `cause`, and the match still finds it: `shutdown_on PG::ConnectionBad` stops the worker whether ActiveRecord raises `ActiveRecord::ConnectionNotEstablished` while connecting or `ActiveRecord::ConnectionFailed` mid-query.
+
 You can also configure shutdown errors globally for all workers in your application via [`Busybee.shutdown_on_errors`](configuration.md).
 
 `shutdown_on` accepts only `StandardError` subclasses. Classes outside that hierarchy (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raise an error at class-definition time, because the per-job rescue that consults `shutdown_on` is `StandardError`-scoped: a non-`StandardError` would never reach the check at runtime. Signal-class errors are handled separately via the CLI's signal traps; there's nothing to configure here. `Busybee::GRPC::Error` and its subclasses raise too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).
