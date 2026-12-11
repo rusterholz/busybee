@@ -219,7 +219,7 @@ module Busybee
       timeout_ms = Busybee::Durations.milliseconds_from(timeout)
       { "grpc.keepalive_time_ms" => Busybee::Durations.milliseconds_from(interval),
         "grpc.keepalive_timeout_ms" => timeout_ms,
-        "grpc.http2.ping_timeout_ms" => timeout_ms, # the ack wait on grpc 1.81.1, 1.85.0, 1.86.0; else 60 s
+        "grpc.http2.ping_timeout_ms" => timeout_ms, # ack wait on grpc 1.81.1, 1.85.0, 1.86.0 (60 s without it)
         "grpc.keepalive_permit_without_calls" => KEEPALIVE_PERMIT_WITHOUT_CALLS,
         "grpc.http2.max_pings_without_data" => KEEPALIVE_MAX_PINGS_WITHOUT_DATA }
     end

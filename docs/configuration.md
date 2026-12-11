@@ -260,7 +260,8 @@ Busybee.grpc_keepalive_interval = 60.seconds
 
 #### `grpc_keepalive_timeout`
 
-How long a ping waits for its acknowledgement before the transport is declared dead.
+How long a ping waits for its acknowledgment before the transport is declared dead.
+
 | | |
 |--|--|
 | **Type** | A [duration](#how-busybee-reads-durations), or `false` to disable |
