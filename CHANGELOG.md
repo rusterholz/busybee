@@ -24,12 +24,13 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - A sent request is sealed, so `after_call` reports exactly what the engine received; retries carry your rewrites
   - A client call from inside a call hook raises `Busybee::ReentrantCall`
 
-- **Perform Hooks That Fire When Your Code Runs** – `before_perform`, `around_perform` and `after_perform` fire only when `perform` is attempted:
+- **Perform Hooks That Follow Your Code** – `before_perform`, `around_perform` and `after_perform` belong to your `perform`; none fires on a job settled before `perform` is attempted:
   - `after_perform` runs however the attempt turned out, after automatic completion or failure
   - An error from any of the three takes the path an error from `perform` takes
 
 - **Short-Circuit a Job From a Hook** – Resolve a job from any job hook with `complete!`, `fail!` or `throw_bpmn_error!`, and busybee skips `perform` and automatic completion or failure:
-  - Gate jobs from `before_perform`: once one gate resolves the job, the `before_perform` hooks registered after it are skipped, so several gates never trip over each other, and your `around_perform` middleware never checks out a resource for a job that won't run
+  - Gate jobs from `before_perform`: once one gate resolves the job, the `before_perform` hooks registered after it are skipped, so several gates never trip over each other
+  - Your `around_perform` middleware never checks out a resource for a job a gate turned away
   - Your middleware keeps calling `perform.call` as always; `on_job_activated`, `around_job_execution` and `on_job_executed` still bracket the job
   - The `info` line reporting the skipped `perform` says when perform hooks were skipped with it
   - Resolving an already-resolved job still raises `Busybee::JobAlreadyHandled`

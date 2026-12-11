@@ -50,12 +50,11 @@ TIMESTAMP: perform_started_at
 5. `Worker.perform_job(job)` (inside the core of the `around_job_execution` chain):
    - TIMESTAMP: `execution_started_at`.
    - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
-6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what make the perform-like moments fire exactly when perform is attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
+6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what keep every perform-like hook off a job settled before perform was attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
    - GATE: `job.ready?`, false only if step 2 or step 4 already resolved the job.
    - VALIDATION: required inputs (errors here propagate, jumping to Variant C and failing the job).
-   - GATE: `job.ready?`.
-   - HOOKS: `before_perform`, in registration order (unsafe: errors propagate, jump to Variant C, and fail the job, as if they were from inside perform). May resolve the job → **Variant F**.
-   - GATE (per hook, in `Hooks.run`): `job.ready?` before each `before_perform` hook; once one resolves the job, every hook registered after it is skipped.
+   - GATE: `job.ready?` (in `run_perform_hooks`), then again before each `before_perform` hook (in `Hooks.run`): once one resolves the job, every hook registered after it is skipped.
+   - HOOKS: `before_perform`, in registration order, each behind that gate (unsafe: errors propagate, jump to Variant C, and fail the job, as if they were from inside perform). May resolve the job → **Variant F**.
    - GATE: `job.ready?`, false if `before_perform` just resolved, in which case the `around_perform` chain is not entered at all.
    - HOOKS: `around_perform` middleware, portions before yield (unsafe: errors propagate, jump to Variant C, and fail the job). May resolve the job → **Variant F**.
 7. Inside the `around_perform` middleware chain core:

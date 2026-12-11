@@ -25,6 +25,7 @@ You register hooks once at boot, typically in the same `Busybee.configure` block
   - [Two Lifecycles, One Naming Rule](#two-lifecycles-one-naming-rule)
   - [Wrapping perform: Middleware](#wrapping-perform-middleware)
   - [Short-Circuiting a Job](#short-circuiting-a-job)
+  - [Gates Before, Middleware Around](#gates-before-middleware-around)
   - [Watching the System Lifecycle](#watching-the-system-lifecycle)
   - [Reading the Job](#reading-the-job)
 - [Worker Hooks](#worker-hooks)
@@ -118,7 +119,7 @@ end
 Things worth knowing:
 
 - **Register at boot.** Hooks are meant to be registered while your app boots (a Rails initializer is the natural home) and left alone; there is no supported way to add or remove hooks while workers are running.
-- **Multiple hooks per type are fine** and run in registration order, whether you registered them in one `Busybee.configure` block, several, or through the `Busybee.before_perform`-style shorthand. An `around_*` chain nests: the first-registered hook is outermost. Hooks registered from separate Rails initializers follow the order Rails loads them in, which is alphabetical by file name within `config/initializers/`.
+- **Multiple hooks per type are fine** and run in registration order, whether you registered them in one `Busybee.configure` block, several, or through the `Busybee.before_perform`-style shorthand. An `around_*` chain nests: the first-registered hook is outermost. Hooks registered from separate Rails initializers follow the order Rails loads them in, sorted by path within `config/initializers/`.
 - **Hooks are global, filters give them scope.** All workers in a process share one hook registry; use `worker_class:`/`job_type:` filters to scope a hook to particular workers.
 - **Registration fails loudly.** An unknown hook name, an unknown filter key for that subject, or a filter *value* that could never match raises `ArgumentError` at boot, not silently at fire time. See [When a Filter Is Refused](#when-a-filter-is-refused).
 
@@ -290,7 +291,7 @@ sequenceDiagram
             B->>H: after_perform, however perform exited
             H-->>-B: around_job_execution closes
             B->>H: on_job_executed
-            Note over B,P: a hook that resolves the job early skips perform<br/>and the perform hooks still ahead of it
+            Note over B,P: a hook that resolves the job early skips perform and the perform hooks<br/>still ahead of it, except middleware in an around_perform chain already open
         end
     end
 ```
@@ -350,7 +351,7 @@ Rules of the middleware road:
 
 ### Short-Circuiting a Job
 
-Sometimes the right answer is "don't do this work." The job's already been fulfilled by an earlier attempt; the downstream service is in a known outage and trying would just burn a retry; this tenant is paused for maintenance. **Resolve the job from a hook and busybee stands down.** A gate like that belongs in `before_perform`:
+Sometimes the right answer is "don't do this work." The job's already been fulfilled by an earlier attempt; the downstream service is in a known outage and trying would just burn a retry; this tenant is paused for maintenance. **Resolve the job from a hook and busybee stands down.** A gate like that belongs in `before_perform` (see [Gates Before, Middleware Around](#gates-before-middleware-around)):
 
 ```ruby
 config.before_perform(job_type: "ship_order") do |job|
@@ -364,13 +365,23 @@ Resolving the job from `around_perform`, before `perform.call`, works too: busyb
 
 Once a hook resolves the job:
 
-- **`perform` does not run**, and neither does automatic completion or automatic failure, nor input validation if the job was resolved before it. Nothing runs against a job the engine already considers finished.
+- **`perform` does not run**, and neither does automatic completion or automatic failure, nor input validation if the job was resolved before validation. Nothing runs against a job the engine already considers finished.
 - **Later `before_perform` hooks are skipped.** If a `before_perform` hook resolves the job, every other `before_perform` hook registered after it is skipped, so two gates never both act on one job. Hooks run in [registration order](#registering-hooks), so the first gate you register is the first to decide.
 - **The rest of the perform family stands down too.** The `around_perform` chain is entered only for a job still unresolved, and `after_perform` fires only once `perform` was attempted. So a short-circuit from `on_job_activated` means none of the three perform hooks fire, one from `before_perform` means the `around_perform` chain is never entered, and one from `around_perform` means `after_perform` doesn't fire. *perform* in the name means the hook belongs to your code's lifecycle.
 - **The system-lifecycle hooks still fire**, every time. Nothing a `before_perform` hook does skips `on_job_activated`, `around_job_execution` or `on_job_executed`: they bracket every job that reached your process, short-circuited or not. That is where you observe this.
-- **busybee logs it** at `info`: `Skipping perform for <type> job #<key>, already resolved by a hook`, or, when a perform hook registered for that job didn't fire because of it, `Skipping perform and one or more perform hooks for <type> job #<key>, already resolved by a hook`.
+- **busybee logs it** at `info`: `Skipping perform for <type> job #<key>, already resolved by a hook`, or, when a perform hook registered for that job didn't fire, `Skipping perform and one or more perform hooks for <type> job #<key>, already resolved by a hook`.
 
-**Put skip logic in `before_perform`, and resources in `around_perform`.** The `around_perform` chain opens only once every `before_perform` hook has let the job through, so middleware that checks out a connection, takes a lock or opens a transaction never does it for a job that isn't going to run. The flip side: `before_perform` runs *before* that chain, so a `before_perform` hook can't rely on anything `around_perform` middleware sets up, such as a checked-out connection, an open transaction, or a tenant or locale context. A gate that needs a resource checks it out and releases it on its own:
+Two things to know before you reach for this:
+
+**Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
+
+**After `perform` has returned, its result wins.** A `complete!` from post-yield `around_perform` transmits the value `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went.
+
+### Gates Before, Middleware Around
+
+**Put skip logic in `before_perform`, and resources in `around_perform`.** The `around_perform` chain opens only once every `before_perform` hook has let the job through, so middleware that checks out a connection, takes a lock or opens a transaction never does it for a job that isn't going to run.
+
+The flip side: `before_perform` runs *before* that chain, so a `before_perform` hook can't rely on anything `around_perform` middleware sets up, such as a checked-out connection, an open transaction, or a tenant or locale context. A gate that needs a resource checks it out and releases it on its own:
 
 ```ruby
 config.before_perform(job_type: "ship_order") do |job|
@@ -380,12 +391,6 @@ config.before_perform(job_type: "ship_order") do |job|
   job.fail!("tenant paused for maintenance") if paused
 end
 ```
-
-Two things to know before you reach for this:
-
-**Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
-
-**After `perform` has returned, its result wins.** A `complete!` from post-yield `around_perform` transmits the value `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went.
 
 ### Watching the System Lifecycle
 
