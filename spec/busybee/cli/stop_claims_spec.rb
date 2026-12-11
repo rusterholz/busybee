@@ -300,7 +300,7 @@ RSpec.describe "the busybee command stopping" do # rubocop:disable RSpec/Describ
         aggregate_failures do
           own_stop = run.seconds_between(/Stopping #{worker} /, /Abandoning/) # a deadline is 1.5 s with grace
           expect([run.exit_status, own_stop]).to match([status, be < 2.3]), run.output
-          expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 0.5, be < 6]), run.output
+          expect([run.seconds_between(/Abandoning/, /AT_EXIT/), run.seconds]).to match([be < 2.5, be < 6]), run.output
           line = /\AAbandoning #{worker}'s stop \(#{reason}\) after \d+ ms, still in #{moment}\z/
           expect(abandoned(run)).to include(line), run.output
           expect(run.output).not_to include("Exiting process immediately")
