@@ -229,7 +229,7 @@ C9. Continuing `run_hooked_perform`:
 
 C10. Continuing `Worker.perform_job(job)`:
   - `perform_and_resolve`'s `rescue StandardError, Shutdown` only captures the error, so `complete_automatically` (A11) never runs.
-  - `handle_perform_exception(job, exception)` runs after that rescue has closed, so nothing raised in C11–C14 (by `fail!`, its call hooks, or C14's own wrap) takes the perform error as its implicit `cause`:
+  - `handle_perform_exception(job, exception)` runs after that rescue has closed, so nothing `fail!` or its call hooks raise in C11–C13 takes the perform error as its implicit `cause`:
     - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(exception))`: records the error on the error axis before `handle_failure` runs, so `after_perform` sees it even when the job had already resolved and autofail never runs (C11's early exit). A failed autofail (C12) is covered by `fail!`'s own pre-GRPC capture. `Shutdown.unwrap` reduces a `Shutdown` to its `cause`; every other error passes through untouched.
     - Calls `handle_failure(job, exception, config)`.
 
