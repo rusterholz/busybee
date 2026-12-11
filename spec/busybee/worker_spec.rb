@@ -823,6 +823,17 @@ RSpec.describe Busybee::Worker do
           end
         end
 
+        it "walks past an error equal to one already seen, though distinct" do
+          db_worker
+          error = wrapped(PG::ConnectionBad, RuntimeError, RuntimeError)
+          [error, error.cause].each { |link| link.set_backtrace(["db.rb:1"]) } # == compares class, message, backtrace
+
+          aggregate_failures do
+            expect([error == error.cause, error.equal?(error.cause)]).to eq([true, false])
+            expect(described_class.triggered_by?(error, db_worker)).to be true
+          end
+        end
+
         it "ends on a cause cycle" do
           looping = Class.new(StandardError) do # Ruby refuses to raise a circular cause; a custom #cause can still loop
             attr_writer :cause
