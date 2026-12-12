@@ -59,6 +59,16 @@ RSpec.describe Busybee::Client::ProcessOperations do
       expect(stub).to have_received(:deploy_resource).with(having_attributes(tenantId: "tenant-a"))
     end
 
+    it "deploys a file with names and documentation outside ASCII byte for byte" do
+      non_ascii_path = File.expand_path("../../fixtures/non_ascii_process.bpmn", __dir__)
+      allow(stub).to receive(:deploy_resource).and_return(double(deployments: []))
+
+      client.deploy_process(non_ascii_path)
+
+      expect(stub).to have_received(:deploy_resource).
+        with(having_attributes(resources: [having_attributes(content: File.binread(non_ascii_path))]))
+    end
+
     it "wraps GRPC errors in Busybee::GRPC::Error" do
       allow(stub).to receive(:deploy_resource).and_raise(GRPC::NotFound.new("process not found"))
 

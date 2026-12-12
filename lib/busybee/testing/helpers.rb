@@ -64,7 +64,7 @@ module Busybee
           process_id = uniquify == true ? Busybee::Testing::Helpers.unique_process_id : uniquify
           bpmn_content = Busybee::Testing::Helpers.bpmn_with_unique_id(path, process_id)
         else
-          bpmn_content = File.read(path)
+          bpmn_content = File.binread(path)
           process_id = Busybee::Testing::Helpers.extract_process_id(bpmn_content)
         end
 
