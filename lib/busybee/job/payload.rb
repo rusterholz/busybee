@@ -67,8 +67,7 @@ module Busybee
 
       # Low-cardinality projection of the immutable payload fields (suitable for
       # metric labels). Omits retries/deadline: those carry Job-level overrides
-      # (update_retries / update_timeout), so Job contributes their effective
-      # values to the aggregate projection.
+      # (update_retries / update_timeout), so Job logs their effective values.
       def context_tags
         {
           job_type: type,

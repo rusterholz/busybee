@@ -1419,11 +1419,38 @@ RSpec.describe Busybee::Job do
       expect(job.context_tags.keys).not_to include(:priority, :process_instance_business_id)
     end
 
-    it "reflects the update_retries override, not the activation-time value" do
+    it "names the job's error by its class, as a label" do
+      job._record_error(IOError.new("closed stream"))
+
+      expect(job.context_tags).to include(error_class: "IOError")
+    end
+
+    it "leaves out an error class when the error carries no exception" do
+      job._record_error(error_message: "out of stock")
+
+      expect(job.context_tags).not_to have_key(:error_class)
+    end
+
+    it "leaves out retries, which changes within one job's life" do
       allow(client).to receive(:update_job_retries)
       job.update_retries(5)
 
-      expect(job.context_tags[:retries]).to eq(5)
+      expect(job.context_tags).not_to have_key(:retries)
+      expect(job.logging_context[:retries]).to eq(5) # the override, not the activation-time value
+    end
+  end
+
+  describe "#error_class" do
+    it "is the recorded exception's Class" do
+      job._record_error(IOError.new("closed stream"))
+
+      expect(job.error_class).to eq(IOError)
+    end
+
+    it "is nil with no exception recorded" do
+      job._record_error(error_message: "out of stock")
+
+      expect(job.error_class).to be_nil
     end
   end
 
