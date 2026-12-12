@@ -196,7 +196,7 @@ module Busybee
           received = Process.clock_gettime(Process::CLOCK_MONOTONIC) # the batch's later jobs wait from here
           response.jobs.each do |raw_job|
             job = Busybee::Job.new(raw_job, client: self)
-            job.timestamps._received!(received)
+            job.timestamps._received_at!(received)
             yield job
             count += 1
           end
