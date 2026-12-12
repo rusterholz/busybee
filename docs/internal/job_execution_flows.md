@@ -28,6 +28,7 @@ TIMESTAMP: activated_at
 HOOK: on_job_activated (safe)
 -- possible buffer delay (streamed/buffered runners) --
 MIDDLEWARE: around_job_execution start (safe)
+-- warning, if job_timeout has passed since the job arrived --
 TIMESTAMP: execution_started_at
 VALIDATION: required inputs (unsafe)
 HOOK: before_perform (unsafe)
@@ -38,18 +39,20 @@ TIMESTAMP: perform_started_at
 
 **Walkthrough:**
 
-1. GRPC CALL: A job is yielded from the workflow engine at one of the Runner receive points: `Polling#process_all_available_jobs`, `Streaming#run_inline`, `Streaming#pump_stream_into_buffer`, or `Hybrid#drain_backlog_while_also_processing_buffer`. At this point the workflow engine has marked the job activated.
+1. GRPC CALL: A job is yielded from the workflow engine at one of the Runner receive points: `Polling#process_all_available_jobs`, `Streaming#run_inline`, `Streaming#pump_stream_into_buffer`, or `Hybrid#poll_for_jobs`. At this point the workflow engine has marked the job activated.
 2. `Runner#activate_job(job, source:, buffered:)`:
    - TIMESTAMP: `activated_at`.
    - `job.set_context(source:, buffered:, worker_class:)` routes through Job's typed POROs; `source`/`buffered`/`worker_class` land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
    - HOOKS: `on_job_activated` (safe: errors are logged and swallowed). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
-3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
+3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. A job the pump reads as a stop begins is pushed too, and the drain's sweep hands it back. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
 4. `Runner#execute_job(job)`:
    - HOOKS: `around_job_execution` middleware, portions before yield (safe: errors are logged and swallowed; downstream still runs via the called-flag pattern in `Chain.build_safe`).
    - The chain descends unconditionally, even for a job step 2 already resolved: middleware brackets every job that was activated, and only the innermost gate decides whether work happens.
-5. `Worker.perform_job(job)` (inside the core of the `around_job_execution` chain):
-   - TIMESTAMP: `execution_started_at`.
-   - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
+5. Inside the `around_job_execution` middleware chain core:
+   - `warn_of_late_start` logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` at `warn` once more than the resolved `job_timeout` has passed since the job arrived (its poll answer's arrival for a polled job, else `activated_at`), typically a job that waited out its lease in the buffer or behind its batch. The job runs regardless.
+   - `Worker.perform_job(job)`:
+     - TIMESTAMP: `execution_started_at`.
+     - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
 6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what make the perform-like moments fire exactly when perform is attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
    - GATE: `job.ready?`, false only if step 2 or step 4 already resolved the job.
    - VALIDATION: required inputs (errors here propagate, jumping to Variant C and failing the job).
@@ -336,12 +339,13 @@ Runner continues to the next job.
 
 The categories below trace what happens at the boundaries of the four typical-lifecycle variants. Sub-variants that differ only by originating site cross-link to a shared trace rather than duplicating prose, the same convention as Variants A–D's "errors jump to Variant C" / "errors come in at C10 from A/B" cross-links.
 
-**The Shutdown path.** Every variant above enters through `Runner#execute_job`, whose ensure stamps `executed_at` and fires `on_job_executed`. A job that is activated but never executed reaches neither, and closes its bracket at **`on_job_not_executed`** instead. One route reaches it: `handle_shutdown_job`, called from all five sites that can hold a job when `stopping?` becomes true (the polling loop, the inline stream, the buffer consumer, the hybrid drain, and the shutdown buffer sweep), and from `activate_job` when an `on_job_activated` hook escalates (E4). It hands the job back with `Client#fail_job` directly rather than `Job#fail!` (no resolution is recorded, so `status` stays `:ready` and the error axis stays empty), and fires the hook whether or not that wire call succeeded, so a handback whose own call failed is observed too. A recoverable failure there is recorded on the **worker** carrier (`job.worker_status.error`), never on the job: the job was never attempted, and the handback is worker-lifecycle work. An error outside `Runner::RECOVERABLE_ERRORS`, from the call or from `on_job_not_executed`, raises the fire alarm in `handle_shutdown_job` itself, then propagates, wherever the handback runs (a run loop, the drain, an activation escalation), so the same failure ends the same way whether a stop reached the job in the loop or in the drain: out of `run!`. A `Shutdown` (or `shutdown_on` match) from the hook is declared right there: a stop is already under way, so it becomes a post-stop error reported at T3, and the handbacks carry on, in the loop and the drain alike. An activation escalation's own `Shutdown` is raised outside `handle_shutdown_job`, so it still re-raises after its handback.
+**The Shutdown path.** Every variant above enters through `Runner#execute_job`, whose ensure stamps `executed_at` and fires `on_job_executed`. A job that is activated but never executed reaches neither, and closes its bracket at **`on_job_not_executed`** instead. One route reaches it: `handle_shutdown_job`, called from all five sites that can hold a job when `stopping?` becomes true (the polling loop, the inline stream, the buffer consumer, the hybrid drain, and the shutdown buffer sweep), from `activate_job` when an `on_job_activated` hook escalates (E4), and from `drain_on_shutdown` for a pump job still in `on_job_activated` when the drain's join gives up; `take_job` lets only one of the last two hand a pump job back. It hands the job back with `Client#fail_job` directly rather than `Job#fail!` (no resolution is recorded, so `status` stays `:ready` and the error axis stays empty), and fires the hook whether or not that wire call succeeded, so a handback whose own call failed is observed too. A recoverable failure there is recorded on the **worker** carrier (`job.worker_status.error`), never on the job: the job was never attempted, and the handback is worker-lifecycle work. An error outside `Runner::RECOVERABLE_ERRORS`, from the call or from `on_job_not_executed`, raises the fire alarm in `handle_shutdown_job` itself, then propagates, wherever the handback runs (a run loop, the drain, an activation escalation), so the same failure ends the same way whether a stop reached the job in the loop or in the drain: out of `run!`. A `Shutdown` (or `shutdown_on` match) from the hook is declared right there: a stop is already under way, so it becomes a post-stop error reported at T3, and the handbacks carry on, in the loop and the drain alike. An activation escalation's own `Shutdown` is raised outside `handle_shutdown_job`, so it still re-raises after its handback.
 
-So **every activated job fires exactly one of `on_job_executed` / `on_job_not_executed`**, with two exceptions, in both of which the jobs not yet started fire no closer and return to the engine when their activation times out:
+So **every activated job fires exactly one of `on_job_executed` / `on_job_not_executed`**, with three exceptions, in each of which the jobs not yet started fire no closer and return to the engine when their activation times out:
 
 - `kill!` raises the fire alarm (below), so no job hook runs after it, the in-flight job's `on_job_executed` included, on the grounds that a stuck process is the worst place to run adopter code. `Streaming#kill!` also clears the buffer and logs the discarded count, which is the only record, since `kill!`'s own `stop!` loses the set-once reason CAS on the real path and the CLI's `exit!` follows immediately.
 - An error other than a `StandardError` or a `Worker::Shutdown`, anywhere in the process, raises the fire alarm ([internal.md](../internal.md#run-lifecycle--worker-hooks)), after which every runner skips the drain, every handback and the job hooks, since its wire calls are the ones about to fail. Buffered jobs are left where they are, and so is a job whose `on_job_activated` raised the error (H3). The job whose own `perform` raised it raises the alarm in `execute_job`'s ensure and ends with no closer (H1), as does any other job still in flight once the alarm is up. An error of any class that ends the streaming pump raises it from `end_pump`, whether its claim wins the stop reason or it is a post-stop error. So does such an error from a teardown hook (T1, T2 or T3), which then propagates, ending the teardown, except on the pump, where a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
+- The `busybee` command abandoning a stop at `shutdown_wait_timeout` (`abandon_stop!`): `job_hooks_skipped?` is true from then on, so no handback runs and no job hook fires, and the process exits.
 
 ### E. `Busybee::Worker::Shutdown` propagation
 

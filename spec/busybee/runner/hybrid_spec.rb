@@ -204,18 +204,18 @@ RSpec.describe Busybee::Runner::Hybrid do
         expect(worker_class).to have_received(:perform_job).with(polled_job)
       end
 
-      it "exits drain when polled < max_jobs (caught-up detection)" do
+      it "pauses before polling again once a poll comes back empty" do
         poll_count = 0
         allow(client).to receive(:open_job_stream).and_return(stream)
         allow(stream).to receive(:each)
 
         allow(client).to receive(:with_each_job) do |_type, **_opts, &_block|
           poll_count += 1
-          0 # fewer than max_jobs → caught up
+          0
         end
 
-        # After drain exits, runner enters blocking buffer phase. Stop via background thread,
-        # handed this example's runner and joined: past the example, `runner` builds a new one.
+        # Stopped well inside the first backoff (1 s) from a background thread, handed
+        # this example's runner and joined: past the example, `runner` builds a new one.
         stopping = runner
         stopper = Thread.new do
           sleep 0.1
@@ -225,7 +225,6 @@ RSpec.describe Busybee::Runner::Hybrid do
         runner.run!
         stopper.join
 
-        # Should have polled exactly once (0 < max_jobs → exit drain immediately)
         expect(poll_count).to eq(1)
       end
 

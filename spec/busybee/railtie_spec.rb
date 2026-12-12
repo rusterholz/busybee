@@ -18,7 +18,8 @@ def busybee_config_ivars
     @default_message_ttl @default_buffer @default_buffer_throttle
     @grpc_retry_delay @grpc_retry_enabled @grpc_retry_errors
     @grpc_keepalive_interval @grpc_keepalive_timeout
-    @log_format @logger @logger_configured @default_backpressure_delay @shutdown_wait_timeout
+    @log_format @logger @logger_configured @default_backpressure_delay @default_max_poll_backoff
+    @shutdown_wait_timeout
     @worker_name @backpressure_statuses @cli_sources
   ]
 end
@@ -363,6 +364,19 @@ RSpec.describe "Busybee::Railtie", :rails do
         configure_and_initialize
         expect(Busybee.instance_variable_get(:@default_backpressure_delay)).to be_nil
         expect(Busybee.default_backpressure_delay).to eq(Busybee::Defaults::DEFAULT_BACKPRESSURE_DELAY_MS)
+      end
+    end
+
+    describe "default_max_poll_backoff" do
+      it "sets default_max_poll_backoff when configured" do
+        configure_and_initialize(default_max_poll_backoff: 30_000)
+        expect(Busybee.instance_variable_get(:@default_max_poll_backoff)).to eq(30_000)
+      end
+
+      it "leaves nil when not configured (uses default from Defaults)" do
+        configure_and_initialize
+        expect(Busybee.instance_variable_get(:@default_max_poll_backoff)).to be_nil
+        expect(Busybee.default_max_poll_backoff).to eq(Busybee::Defaults::DEFAULT_MAX_POLL_BACKOFF_MS)
       end
     end
 

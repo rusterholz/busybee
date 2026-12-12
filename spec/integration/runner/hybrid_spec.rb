@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "concurrent"
+require "json"
+require "securerandom"
 
 RSpec.describe Busybee::Runner::Hybrid, :integration do
   subject(:runner) { described_class.new(worker_class, runtime_config: runtime_config, client: client) }
@@ -106,6 +108,128 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
     end
   end
 
+  # Since camunda#46641, a job whose activation lapses goes only to pollers. A
+  # one-second lease and backoff cap keep each example to a few seconds.
+  context "with a job whose activation lapses" do
+    let(:typed_bpmn_path) { File.expand_path("../../fixtures/typed_job_process.bpmn", __dir__) }
+    let(:lapsing_type) { "lapsing-#{SecureRandom.hex(4)}" }
+    let(:activated_keys) { Concurrent::Array.new }
+    let(:lapsing_runner) do
+      described_class.new(lapsing_worker, runtime_config: Busybee::RuntimeConfig.new.resolve_for(lapsing_worker),
+                                          client: client)
+    end
+
+    def lapsing_worker_class(&perform)
+      type = lapsing_type
+      Class.new(Busybee::Worker) do
+        job_type type
+        job_timeout 1_000
+        polling max_poll_backoff: 1_000
+
+        define_method(:perform, &perform)
+      end
+    end
+
+    def run_lapsing_runner
+      thread = Thread.new { lapsing_runner.run! }
+      yield
+    ensure
+      lapsing_runner.stop!
+      thread.join(5)
+    end
+
+    before { client.deploy_process(typed_bpmn_path) }
+
+    context "when another worker let it lapse" do
+      let(:lapsing_worker) do
+        keys = activated_keys
+        lapsing_worker_class { keys << job.key }
+      end
+
+      it "picks it up within a poll of the lease lapsing" do
+        instance_key = create_typed_instance
+        held_key = hold_one_job(timeout_ms: 1_000)
+
+        run_lapsing_runner { wait_until(timeout: 10) { activated_keys.include?(held_key) } }
+
+        expect(activated_keys).to eq([held_key])
+      ensure
+        cancel_instance(instance_key) if instance_key
+      end
+    end
+
+    context "when it let the lease lapse itself" do
+      let(:lapsing_worker) do
+        keys = activated_keys
+        lapsing_worker_class do
+          keys << job.key
+          complete! if keys.count(job.key) > 1 # the first activation returns unresolved
+        end
+      end
+
+      before { lapsing_worker.complete_job_on_success false }
+
+      it "is activated again once the lease lapses" do
+        instance_key = nil
+
+        run_lapsing_runner do
+          instance_key = create_typed_instance
+          wait_until(timeout: 10) { activated_keys.size >= 2 }
+        end
+
+        expect(activated_keys.uniq.size).to eq(1)
+        expect(activated_keys.size).to eq(2)
+      ensure
+        cancel_instance(instance_key) if instance_key
+      end
+    end
+
+    # The second job arrives by the stream while the first performs, and waits
+    # in the buffer until its lease has lapsed.
+    context "when it waits out its lease in the buffer" do
+      let(:lapsing_worker) do
+        activated = activated_keys
+        performed = performed_job_keys
+        lapsing_worker_class do
+          performed << job.key
+          next unless performed.size == 1
+
+          deadline = Time.now + 10
+          sleep 0.05 until activated.size >= 2 || Time.now > deadline
+          sleep 1.5
+        end
+      end
+
+      around { |example| isolate_busybee_hooks { example.run } }
+
+      before do
+        keys = activated_keys
+        Busybee.on_job_activated { |job| keys << job.key }
+      end
+
+      it "still runs it, and warns as it starts" do
+        instance_keys = []
+
+        lines = capture_busybee_log do
+          run_lapsing_runner do
+            instance_keys << create_typed_instance
+            wait_until(timeout: 10) { performed_job_keys.any? }
+            instance_keys << create_typed_instance
+            wait_until(timeout: 10) { performed_job_keys.size >= 2 }
+          end
+        end
+
+        late = activated_keys[1]
+        expect(performed_job_keys).to include(late)
+        expect(lines).to include(
+          match(/\AWARN \[busybee\] Starting #{lapsing_type} job ##{late} \d+ ms past its 1000 ms job_timeout\z/)
+        )
+      ensure
+        instance_keys.each { |key| cancel_instance(key) }
+      end
+    end
+  end
+
   context "with no work" do
     it "exits cleanly when stopped with no pending jobs" do
       runner_thread = Thread.new { runner.run! }
@@ -132,6 +256,22 @@ RSpec.describe Busybee::Runner::Hybrid, :integration do
     )
     response = grpc_client.create_process_instance(request)
     response.processInstanceKey
+  end
+
+  def create_typed_instance
+    request = Busybee::GRPC::CreateProcessInstanceRequest.new(
+      bpmnProcessId: "typed-job-process", version: -1, variables: { jobType: lapsing_type }.to_json
+    )
+    grpc_client.create_process_instance(request).processInstanceKey
+  end
+
+  # Activates the one job as another worker would, then lets its lease lapse.
+  def hold_one_job(timeout_ms:)
+    request = Busybee::GRPC::ActivateJobsRequest.new(
+      type: lapsing_type, worker: "holder", maxJobsToActivate: 1, timeout: timeout_ms, requestTimeout: 5_000
+    )
+    grpc_client.activate_jobs(request).flat_map { |response| response.jobs.map(&:key) }.first ||
+      raise("the holder found no job")
   end
 
   def cancel_instance(key)
