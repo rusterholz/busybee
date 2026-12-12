@@ -483,7 +483,7 @@ RSpec.describe Busybee::Runner::Streaming do
         in_hand = build_test_job(key: 77, retries: 2)
         runner.send(:buffer_job, in_hand)
 
-        runner.send(:process_buffered_jobs, blocking: false)
+        runner.send(:process_buffered_jobs, wait_until: 0) # long past: work what is buffered, then return
 
         aggregate_failures do
           expect(queue_worker_class).not_to have_received(:perform_job)

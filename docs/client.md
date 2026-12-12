@@ -197,9 +197,9 @@ Busybee provides two ways to receive jobs:
 
 **`open_job_stream` (streaming)** opens a persistent connection and receives jobs as they become available. Jobs that existed before you opened the stream are NOT delivered. This is like subscribing to a magazine: you get new issues as they're published, but you don't get back issues.
 
-This means if you start a streaming worker after jobs have already been created, those jobs won't be delivered to your stream. For workers that need to process both existing and new jobs, either:
+This means if you start a streaming worker after jobs have already been created, those jobs won't be delivered to your stream. Nor, on Camunda 8.8.15 and later, are jobs whose activation timed out: those go only to `with_each_job`. For workers that need to process both existing and new jobs, either:
 - Use `with_each_job` in a polling loop, or
-- Call `with_each_job` at startup to drain existing jobs, then switch to streaming
+- Call `with_each_job` at startup to drain existing jobs, then stream, calling it again from time to time for jobs that come back
 
 > The [Worker pattern framework](workers.md) makes it easy to select between these behaviors automatically via [worker modes](workers.md#worker-modes).
 

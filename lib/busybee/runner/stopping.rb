@@ -80,15 +80,15 @@ module Busybee
       end
 
       # A stop's effects, once per run, on whichever thread gets here first:
-      # its log line, intake ceasing, and T1. None once the stop is abandoned.
+      # intake ceasing, its log line, and T1. None once the stop is abandoned.
       def announce_stop
         return if stop_abandoned? || !@announcing.make_true
 
         begin
           start_teardown_clock if Thread.current.equal?(@run_thread) # no perform in progress there
           @worker_timestamps.stamp!(:stop_requested_at)
+          cease_intake # before the line, whose write may be slow, and before T1 fires (close-before-fire)
           Logging.info("Stopping #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
-          cease_intake # before T1 fires (close-before-fire)
           t1 = :on_worker_stop_requested
           contain_teardown_hooks(t1) { Hooks.run(t1, worker_status, safe: true) }
         ensure
