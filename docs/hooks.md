@@ -25,6 +25,7 @@ You register hooks once at boot, typically in the same `Busybee.configure` block
   - [Two Lifecycles, One Naming Rule](#two-lifecycles-one-naming-rule)
   - [Wrapping perform: Middleware](#wrapping-perform-middleware)
   - [Short-Circuiting a Job](#short-circuiting-a-job)
+  - [Gates Before, Middleware Around](#gates-before-middleware-around)
   - [Watching the System Lifecycle](#watching-the-system-lifecycle)
   - [Reading the Job](#reading-the-job)
 - [Worker Hooks](#worker-hooks)
@@ -118,7 +119,7 @@ end
 Things worth knowing:
 
 - **Register at boot.** Hooks are meant to be registered while your app boots (a Rails initializer is the natural home) and left alone; there is no supported way to add or remove hooks while workers are running.
-- **Multiple hooks per type are fine** and run in registration order. An `around_*` chain nests: the first-registered hook is outermost.
+- **Multiple hooks per type are fine** and run in registration order, whether you registered them in one `Busybee.configure` block, several, or through the `Busybee.before_perform`-style shorthand. An `around_*` chain nests: the first-registered hook is outermost. Hooks registered from separate Rails initializers follow the order Rails loads them in, sorted by path within `config/initializers/`.
 - **Hooks are global, filters give them scope.** All workers in a process share one hook registry; use `worker_class:`/`job_type:` filters to scope a hook to particular workers.
 - **Registration fails loudly.** An unknown hook name, an unknown filter key for that subject, or a filter *value* that could never match raises `ArgumentError` at boot, not silently at fire time. See [When a Filter Is Refused](#when-a-filter-is-refused).
 
@@ -290,7 +291,7 @@ sequenceDiagram
             B->>H: after_perform, however perform exited
             H-->>-B: around_job_execution closes
             B->>H: on_job_executed
-            Note over B,P: a hook that resolves the job early skips perform<br/>and the perform hooks still ahead of it
+            Note over B,P: a hook that resolves the job early skips perform and the perform hooks<br/>still ahead of it, except middleware in an around_perform chain already open
         end
     end
 ```
@@ -301,7 +302,7 @@ A job that never gets that far, because the worker had it in hand when a shutdow
 |------|-------|----------|
 | `on_job_activated` | the moment the runner receives the job, before any buffer wait | `job` |
 | `around_job_execution` | around the whole system envelope: validation, perform, automatic resolution | `job, perform` |
-| `before_perform` | after input validation, just before `perform` | `job` |
+| `before_perform` | after input validation, before the `around_perform` chain opens | `job` |
 | `around_perform` | wrapped immediately around `perform` | `job, perform` |
 | `after_perform` | when the perform envelope exits, **however it exited** | `job` |
 | `on_job_executed` | when the runner finishes with a job it ran, on every exit path short of a kill or an unrecoverable error | `job` |
@@ -309,7 +310,7 @@ A job that never gets that far, because the worker had it in hand when a shutdow
 
 **`after_perform` is an `ensure` on your code.** It fires on one condition, that `perform` was attempted, and then it fires however the attempt turned out: completed, failed, BPMN-errored, or still unresolved because the resolution call itself didn't reach the engine. Only a process ending mid-`perform`, by a forced stop or a stop that outlives `shutdown_wait_timeout`, skips it. It runs *after* automatic completion and failure, so the outcome is already on the job when you read `status` and `error`.
 
-The one thing it doesn't do is fire for a job whose `perform` never ran. If a hook [short-circuited](#short-circuiting-a-job) the job, or a required input was missing, none of the three perform hooks fire: that's the naming rule holding. A hook that must observe every exit path, including those, belongs on `on_job_executed`.
+The one thing it doesn't do is fire for a job whose `perform` never ran. If a hook [short-circuited](#short-circuiting-a-job) the job, or a required input was missing, `after_perform` doesn't fire: that's the naming rule holding. A hook that must observe every exit path, including those, belongs on `on_job_executed`.
 
 **A job arriving here can still be yours to settle.** When the engine was never successfully told (a resolution call that failed, or a `perform` that handed the work to a background thread), `job.status` is `:ready`, and you can resolve it:
 
@@ -350,31 +351,46 @@ Rules of the middleware road:
 
 ### Short-Circuiting a Job
 
-Sometimes the right answer is "don't do this work." The job's already been fulfilled by an earlier attempt; the downstream service is in a known outage and trying would just burn a retry; this tenant is paused for maintenance. **Resolve the job from a hook and busybee stands down:**
+Sometimes the right answer is "don't do this work." The job's already been fulfilled by an earlier attempt; the downstream service is in a known outage and trying would just burn a retry; this tenant is paused for maintenance. **Resolve the job from a hook and busybee stands down.** A gate like that belongs in `before_perform` (see [Gates Before, Middleware Around](#gates-before-middleware-around)):
 
 ```ruby
-config.around_perform(job_type: "ship_order") do |job, perform|
+config.before_perform(job_type: "ship_order") do |job|
   # Already shipped by a previous attempt: tell the engine and skip the work.
-  job.complete!(tracking_number: existing_shipment(job).tracking_number) if already_shipped?(job)
-
-  perform.call
+  shipment = existing_shipment(job)
+  job.complete!(tracking_number: shipment.tracking_number) if shipment
 end
 ```
 
-The rule is one line: **the chain always descends, and whether work happens is decided by whether the job is still unresolved.** So the `perform.call` above stays: call it as you always would, and busybee skips the work for you because the job is settled.
+Resolving the job from `around_perform`, before `perform.call`, works too: busybee still skips `perform`, but not the `around_perform` middleware registered inside yours, because **the chain always descends**. Keep calling `perform.call` as you always would; whether work happens is decided by whether the job is still unresolved.
 
 Once a hook resolves the job:
 
-- **`perform` does not run**, and neither does input validation, automatic completion, or automatic failure. Nothing runs against a job the engine already considers finished.
-- **The perform-family hooks stand down too.** `before_perform`, `around_perform` and `after_perform` fire exactly when `perform` is attempted, so a hook that short-circuits from `on_job_activated` means none of the three fire at all, and one that short-circuits from `before_perform` means the `around_perform` chain is never entered: *perform* in the name means the hook belongs to your code's lifecycle.
-- **The system-lifecycle hooks still fire**, every time. `on_job_activated`, `around_job_execution` and `on_job_executed` bracket every job that reached your process, short-circuited or not. That is where you observe this.
-- **busybee logs it** at `info`: `Skipping perform for <type> job #<key>, already resolved by a hook`.
+- **`perform` does not run**, and neither does automatic completion or automatic failure, nor input validation if the job was resolved before validation. Nothing runs against a job the engine already considers finished.
+- **Later `before_perform` hooks are skipped.** If a `before_perform` hook resolves the job, every other `before_perform` hook registered after it is skipped, so two gates never both act on one job. Hooks run in [registration order](#registering-hooks), so the first gate you register is the first to decide.
+- **The rest of the perform family stands down too.** The `around_perform` chain is entered only for a job still unresolved, and `after_perform` fires only once `perform` was attempted. So a short-circuit from `on_job_activated` means none of the three perform hooks fire, one from `before_perform` means the `around_perform` chain is never entered, and one from `around_perform` means `after_perform` doesn't fire. *perform* in the name means the hook belongs to your code's lifecycle.
+- **The system-lifecycle hooks still fire**, every time. Nothing a `before_perform` hook does skips `on_job_activated`, `around_job_execution` or `on_job_executed`: they bracket every job that reached your process, short-circuited or not. That is where you observe this.
+- **busybee logs it** at `info`: `Skipping perform for <type> job #<key>, already resolved by a hook`, or, when a perform hook registered for that job didn't fire, `Skipping perform and one or more perform hooks for <type> job #<key>, already resolved by a hook`.
 
 Two things to know before you reach for this:
 
 **Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
 
 **After `perform` has returned, its result wins.** A `complete!` from post-yield `around_perform` transmits the value `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went.
+
+### Gates Before, Middleware Around
+
+**Put skip logic in `before_perform`, and resources in `around_perform`.** The `around_perform` chain opens only once every `before_perform` hook has let the job through, so middleware that checks out a connection, takes a lock or opens a transaction never does it for a job that isn't going to run.
+
+The flip side: `before_perform` runs *before* that chain, so a `before_perform` hook can't rely on anything `around_perform` middleware sets up, such as a checked-out connection, an open transaction, or a tenant or locale context. A gate that needs a resource checks it out and releases it on its own:
+
+```ruby
+config.before_perform(job_type: "ship_order") do |job|
+  paused = Tenant.connection_pool.with_connection do
+    Tenant.exists?(id: job.variables["tenant_id"], paused: true)
+  end
+  job.fail!("tenant paused for maintenance") if paused
+end
+```
 
 ### Watching the System Lifecycle
 
@@ -712,7 +728,7 @@ Two exceptions to the swallowing:
 
 **Both exceptions stop applying once the worker is already shutting down.** `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown` all fire during teardown, where a `Shutdown` and a `shutdown_on` match are logged and swallowed like any other hook error, and handed to `on_worker_shutdown` as `status.error` when the exception the worker is actually exiting on isn't already there. The rest of the shutdown still runs: the drain that hands jobs back, the moments after it, and the worker's own record of having stopped. An error other than a `StandardError` or a `Shutdown`, such as a `NoMemoryError`, is different. It tells every worker in the process to exit immediately, as that error does anywhere, then propagates from the thread the hook ran on, crashing the process and taking the rest of that worker's shutdown with it. The exception is `on_worker_stop_requested` on a streaming or hybrid worker's stream reader, which hands it to `on_worker_shutdown` instead (see [Stop Reasons](#stop-reasons)). `on_worker_started` is unaffected: an escalation there still aborts the start.
 
-**An escalation ends that moment's run.** Hooks registered for the same moment run in registration order, and one that escalates, or raises anything that propagates, stops the ones after it from firing at all. If you rely on an observer seeing every event, don't register it behind a hook that might declare the worker unhealthy.
+**An escalation ends that moment's run.** Hooks registered for the same moment run in registration order, and one that escalates, or raises anything that propagates, stops the ones after it from firing at all. If you rely on an observer seeing every event, don't register it behind a hook that might declare the worker unhealthy. A `before_perform` hook that [resolves the job](#short-circuiting-a-job) ends its moment's run the same way.
 
 ### What the Swallow Doesn't Cover
 
@@ -842,6 +858,7 @@ end
 - The carrier is a `Busybee::Job`, `Busybee::Worker::Status` or `Busybee::Client::Call`, whichever the moment's hooks receive; `build_test_job`, `build_test_worker_status` and `build_test_call` build each. For worker moments you can also pass a test worker from `start_test_worker`, which stands in for its current status. A carrier of the wrong kind raises `ArgumentError`.
 - For an `around_*` moment, the block is what your hook wraps: `fire_busybee_hooks(:around_perform, job) { expect(Order.connection.transaction_open?).to be(true) }`.
 - An error your hook raises propagates to the example.
+- At `before_perform`, a hook that resolves the job skips the ones registered after it, as in a worker. A job you build already resolved fires every one.
 - It fires only the moment you name, and only your hooks for it. `without_busybee_hooks` still applies; if it has silenced the moment entirely, `fire_busybee_hooks` raises rather than quietly running nothing.
 
 **Run the whole worker with `execute_worker`.** When the question is about your worker, with your middleware around it, `execute_worker` runs it the way a worker process does and every hook fires in the order shown in [Two Lifecycles, One Naming Rule](#two-lifecycles-one-naming-rule) and [The Four Moments](#the-four-moments). Subtract the ones that aren't the point of the spec with `without_busybee_hooks(:job, :worker, :call)`, or the `without_busybee_hooks:` metadata for a whole group, which works in any spec, tagged `:busybee` or not; your `perform` hooks keep wrapping `perform`. To see what your hooks do when the broker misbehaves, program the call on a `build_test_client`, as in `client.on(:complete_job) { raise GRPC::Unavailable }`, and build the job on that client.

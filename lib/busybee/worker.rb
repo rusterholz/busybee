@@ -54,9 +54,7 @@ module Busybee
       @job = job
     end
 
-    def perform
-      raise NotImplementedError, "#{self.class.name} must implement `perform`"
-    end
+    def perform = raise(NotImplementedError, "#{self.class.name} must implement `perform`")
 
     class << self
       # Entry point called by Runners: instantiates the worker, validates inputs,
@@ -162,36 +160,48 @@ module Busybee
       def handle_perform_exception(job, exception)
         job._record_error(Shutdown.unwrap(exception))
         handle_failure(job, exception, configuration)
-        raise exception if exception.is_a?(Shutdown)
-        raise Shutdown.new(worker_class: self), cause: exception if Shutdown.triggered_by?(exception, self)
+        escalate_unhealthy(exception)
       end
 
-      # Per-line-item gating: every step asks whether work is still on the table
-      # at the moment it arrives, not once on the way in. A hook that resolves
-      # the job therefore stops everything downstream of it, including the
-      # middleware that would otherwise wrap work no longer going to happen.
-      # The perform-like moments fire exactly when perform is attempted; an
-      # invalid job and a short-circuited one both skip the lot, and the system
-      # lifecycle hooks carry the observation instead.
+      # perform_and_resolve's usercode stage: input validation, then the perform
+      # hooks around perform. Each step runs only while the job is unresolved,
+      # so a hook that resolves it stops everything after it; the system
+      # lifecycle hooks observe a job that never got this far.
+      #
+      # @return [Hash, nil] the job's result as it stood before auto-complete
       def run_hooked_perform(instance)
         job = instance.job
         validate_inputs!(instance, configuration) if job.ready?
-        Hooks.run(:before_perform, job) if job.ready?
-        Hooks.run_chain(:around_perform, job) { record_perform(instance) } if job.ready?
+        hooks_skipped = run_perform_hooks(instance)
         result = job.result # before auto-complete records its own vars
-        log_short_circuit(job)
+        log_short_circuit(job, hooks_skipped: hooks_skipped)
         validate_completion!(job, result, configuration)
         result
       end
 
-      # A hook resolved the job before perform could run. Reported here, not at
-      # a gate: skipping the around_perform chain skips perform's own gate, so no
-      # gate sees every short-circuit. An invalid job leaves raising MissingInput,
-      # so this non-raising path sees only the deliberate ones.
-      def log_short_circuit(job)
+      # before_perform, then the around_perform chain with perform at its core,
+      # each entered only on a job still unresolved.
+      #
+      # @return [Boolean] whether a matching before_perform or around_perform
+      #   hook stood down because the job was resolved before it
+      def run_perform_hooks(instance)
+        job = instance.job
+        skipped = job.ready? ? Hooks.run(:before_perform, job).positive? : Hooks.would_fire?(:before_perform, job)
+        return skipped || Hooks.would_fire?(:around_perform, job) unless job.ready?
+
+        Hooks.run_chain(:around_perform, job) { record_perform(instance) }
+        false
+      end
+
+      # The info line for a job a hook resolved before perform was attempted,
+      # naming whether perform hooks stood down with it. run_hooked_perform's
+      # non-raising end is the one place every such job passes; an invalid job
+      # leaves by MissingInput instead.
+      def log_short_circuit(job, hooks_skipped:)
         return unless job.resolved? && job.timestamps.perform_started_at.nil?
 
-        Logging.info("Skipping perform for #{job.type} job ##{job.key}, already resolved by a hook", job)
+        hooks = " and one or more perform hooks" if hooks_skipped || Hooks.would_fire?(:after_perform, job)
+        Logging.info("Skipping perform#{hooks} for #{job.type} job ##{job.key}, already resolved by a hook", job)
       end
 
       # The around_perform core: perform.call hands every hook the job's result.
@@ -240,34 +250,29 @@ module Busybee
         job.complete!(completion_vars(result))
       rescue StandardError, Shutdown => e
         job._record_error(Shutdown.unwrap(e)) # on the error axis, so after_perform and on_job_executed see why
-        escalate_resolution_error(e)
+        escalate_unhealthy(e)
         Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
 
       def auto_completes?(job, config) = config.complete_job_on_success && job.ready?
       def completion_vars(result) = result.is_a?(Hash) ? result : {}
 
-      # A failed resolution call's escalation (complete_automatically,
-      # attempt_auto_fail): a Shutdown re-raises, a shutdown_on match raises one,
-      # anything else returns. Call it from a rescue, so a wrap takes the error as
-      # its cause.
-      def escalate_resolution_error(error)
+      # The one escalation for a job's error, from perform (handle_perform_exception)
+      # or a failed resolution call (complete_automatically, attempt_auto_fail):
+      # a Shutdown re-raises, a shutdown_on match raises one, anything else returns.
+      def escalate_unhealthy(error)
         raise error if error.is_a?(Shutdown)
-        raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(error, self)
+        raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
       def handle_failure(job, error, config)
-        unless job.ready?
-          log_post_resolution_error(job, error)
-          return
-        end
+        return log_post_resolution_error(job, error) unless job.ready?
 
         attempt_auto_fail(job, error, config)
       end
 
       def log_post_resolution_error(job, error)
-        location = error.backtrace&.first
-        suffix = location ? ", at #{location}" : ""
+        suffix = error.backtrace&.first&.then { |location| ", at #{location}" }
         Logging.warn("Ignoring error from #{job.type} job ##{job.key}, already #{job.status}#{suffix}",
                      job, error: error)
       end
@@ -275,7 +280,7 @@ module Busybee
       def attempt_auto_fail(job, error, config)
         job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)
       rescue StandardError => e
-        escalate_resolution_error(e)
+        escalate_unhealthy(e)
         Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
     end

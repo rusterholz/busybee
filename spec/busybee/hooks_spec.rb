@@ -142,13 +142,79 @@ RSpec.describe Busybee::Hooks do
   describe ".run" do
     let(:job) { build_test_job(type: "test") }
 
-    it "calls matching hooks in FIFO order" do
-      results = []
-      Busybee.before_perform { results << :first }
-      Busybee.before_perform { results << :second }
+    %i[before_perform after_perform].each do |type|
+      it "calls matching #{type} hooks in registration order, however they were registered" do
+        results = []
+        Busybee.configure do |c|
+          c.public_send(type) { results << :first }
+          c.public_send(type, job_type: "other") { results << :filtered_out }
+          c.public_send(type) { results << :second }
+        end
+        Busybee.public_send(type) { results << :third }
+        Busybee.public_send(type, job_type: "test") { results << :fourth }
+        Busybee.configure do |c|
+          c.public_send(type, worker_class: "NoSuchWorker") { results << :filtered_out }
+          c.public_send(type) { results << :fifth }
+          c.public_send(type) { results << :sixth }
+        end
 
-      described_class.run(:before_perform, job)
-      expect(results).to eq(%i[first second])
+        described_class.run(type, job)
+        expect(results).to eq(%i[first second third fourth fifth sixth])
+      end
+    end
+
+    context "when a before_perform hook resolves the job" do
+      {
+        "complete!" => ->(job) { job.complete!(early: true) },
+        "fail!" => ->(job) { job.fail!("declined") },
+        "throw_bpmn_error!" => ->(job) { job.throw_bpmn_error!("DECLINED") }
+      }.each do |resolution, resolve|
+        it "skips the before_perform hooks registered after it, on #{resolution}" do
+          results = []
+          Busybee.before_perform { results << :first }
+          Busybee.before_perform do |j|
+            results << :resolving
+            resolve.call(j)
+          end
+          Busybee.before_perform { results << :later }
+          Busybee.before_perform { results << :last }
+
+          skipped = described_class.run(:before_perform, job)
+          expect(results).to eq(%i[first resolving])
+          expect(skipped).to eq(2)
+        end
+      end
+
+      it "counts only the later hooks whose filters match" do
+        Busybee.before_perform { |j| j.fail!("declined") }
+        Busybee.before_perform(job_type: "other") { nil }
+        Busybee.before_perform { nil }
+
+        expect(described_class.run(:before_perform, job)).to eq(1)
+      end
+
+      it "fires every hook for a job resolved before the moment began" do
+        results = []
+        Busybee.before_perform { results << :first }
+        Busybee.before_perform { results << :second }
+
+        skipped = described_class.run(:before_perform, build_test_job(type: "test", status: :failed))
+        expect(results).to eq(%i[first second])
+        expect(skipped).to eq(0)
+      end
+
+      it "leaves after_perform ungated: a later hook still fires" do
+        results = []
+        Busybee.after_perform do |j|
+          results << :resolving
+          j.fail!("too late")
+        end
+        Busybee.after_perform { |j| results << j.status }
+
+        skipped = described_class.run(:after_perform, job)
+        expect(results).to eq(%i[resolving failed])
+        expect(skipped).to eq(0)
+      end
     end
 
     it "passes the job to each hook" do
