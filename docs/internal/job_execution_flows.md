@@ -89,6 +89,7 @@ HOOK: after_perform (unsafe)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 ```
 
 **Walkthrough:**
@@ -158,6 +159,7 @@ HOOK: after_perform (unsafe)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 ```
 
 **Walkthrough:**
@@ -221,6 +223,7 @@ HOOK: after_perform (unsafe)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 ```
 
 **Walkthrough:**
@@ -274,6 +277,7 @@ C16. Continuing `Runner#execute_job(job)`:
     - TIMESTAMP: `executed_at`.
     - Job counters increment; a fresh `Worker::Status` is re-stamped onto the job (completion-time counters and buffer gauges for the hook below).
     - HOOKS: `on_job_executed` via `Hooks.run(:on_job_executed, job, safe: true)` (safe).
+  - The job's host-app boundary closes; a Shutdown leaves it as in E1.
 
 If a Shutdown left `perform_job` (C12 or C14), it bubbles up to the Runner after C16's ensure and begins terminating the runner. Otherwise, Runner continues to the next job.
 
@@ -296,6 +300,7 @@ HOOK: after_perform (unsafe)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 ```
 
 For the `throw_bpmn_error!` variant, substitute `GRPC: job error (throw_bpmn_error, engine sees it as terminated by BPMN error)` and `STATUS CHANGE: -> error` in the lines above.
@@ -351,6 +356,8 @@ So **every activated job fires exactly one of `on_job_executed` / `on_job_not_ex
 - An error other than a `StandardError` or a `Worker::Shutdown`, anywhere in the process, raises the fire alarm ([internal.md](../internal.md#run-lifecycle--worker-hooks)), after which every runner skips the drain, every handback and the job hooks, since its wire calls are the ones about to fail. Buffered jobs are left where they are, and so is a job whose `on_job_activated` raised the error (H3). The job whose own `perform` raised it raises the alarm in `execute_job`'s ensure and ends with no closer (H1), as does any other job still in flight once the alarm is up. An error of any class that ends the streaming pump raises it from `end_pump`, whether its claim wins the stop reason or it is a post-stop error. So does such an error from a teardown hook (T1, T2 or T3), which then propagates, ending the teardown, except on the pump, where a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
 - The `busybee` command abandoning a stop at `shutdown_wait_timeout` (`abandon_stop!`): `job_hooks_skipped?` is true from then on, so no handback runs and no job hook fires, and the process exits.
 
+One more case breaks the pairing for a single job: an error the host app's own code raises at a host-app boundary, such as a Rails executor callback raising as the boundary opens, escapes like a bug in busybee's own code and ends `run!` as `:crash`. The job whose boundary failed to open, for its execution or its handback, fires no closer and returns when its activation times out; the teardown then runs as for any crash.
+
 ### E. `Busybee::Worker::Shutdown` propagation
 
 `Busybee::Worker::Shutdown` (an `Exception`, outside `StandardError`) signals that the worker process is unhealthy and must terminate. It propagates past every safe layer: `Hooks.run(safe:)`, the safe chain's links and its classifying core all rescue only `StandardError`, so a Shutdown, raised there or traveling up from below, passes them untouched. Once Shutdown leaves `Runner#execute_job`, it bubbles to the Runner's run loop and terminates the runner thread.
@@ -372,6 +379,7 @@ HOOK: after_perform (contained: its error or Shutdown is logged behind the unwin
 MIDDLEWARE: around_job_execution finish (safe: Shutdown bypasses swallow, post-yield NOT run)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- Shutdown held inside the host-app boundary; the boundary closes, unreported; the Shutdown is raised again just outside --
 -- Shutdown bubbles to Runner's run loop, worker terminates --
 ```
 
@@ -397,6 +405,7 @@ HOOK: on_job_executed (safe)
     - TIMESTAMP: `executed_at`.
     - Job counters increment; fresh `Worker::Status` re-stamp.
     - HOOK: `on_job_executed` via `Hooks.run(:on_job_executed, job, safe: true)` (safe).
+  - `AppBoundary.around` rescues the Shutdown inside the host's wrapper, so the boundary closes as on a clean return and the host never reports it (under Rails, `Rails.error` sees nothing), then raises the same object again just outside ([internal.md](../internal.md#threading-model)).
   - Shutdown bubbles out of `Runner#execute_job` to the Runner's run loop, whose rescue claims the stop as `:unhealthy` (`declare_unhealthy`). A won claim begins terminating and raises the Shutdown at loop exit; one meeting a stop already under way is a post-stop error, never raised, reported at T3.
 
 **E2. Raised from an unsafe hook (`before_perform`, `around_perform` pre-yield, `around_perform` post-yield).**
@@ -465,6 +474,7 @@ LOG: info, perform skipped (and perform hooks, if any matched)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 -- Runner continues to the next job --
 ```
 
@@ -613,6 +623,7 @@ HOOK: after_perform (unsafe)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
+-- the job's host-app boundary closes --
 ```
 
 The at-a-glance above traces the **isolated transient** branch (autofail's `fail_job` succeeds); the **correlated outage** branch swallows at C12 and ends `:ready` → activation timeout → re-yield. See the prose below.
@@ -691,6 +702,7 @@ HOOK: after_perform (contained behind the in-flight error; the ensure runs for a
 -- fire alarm raised (exit immediately) --
 TIMESTAMP: executed_at
 -- on_job_executed NOT fired (the alarm is up) --
+-- the job's host-app boundary closes with the error in flight: the host runs its completion and may report it (Rails.error, on 7.2 and later) --
 -- non-StandardError exits Runner#execute_job; bubbles past the runner loop's Shutdown-scoped rescue (no match), into the supervising process --
 -- engine still sees the job as ACTIVATED; activation times out; re-yield as a fresh Job --
 ```
@@ -709,6 +721,7 @@ TIMESTAMP: executed_at
     - TIMESTAMP: `executed_at`.
     - Job counters increment.
     - HOOK: `on_job_executed`, **skipped**: the alarm is up.
+  - The error leaves the job's host-app boundary through the host's wrapper, which runs its completion with the error in flight; under Rails, `executor.wrap` reports it to `Rails.error` as unhandled on 7.2 and later (earlier versions report only `StandardError`s). The alarm was raised first, so later boundaries yield bare ([internal.md](../internal.md#threading-model)).
   - The non-`StandardError` exits `Runner#execute_job` and propagates past the runner's run-loop `rescue Busybee::Worker::Shutdown`, which matches Shutdown only, not arbitrary `Exception` descendants. The supervising process (typically the `busybee` command, or whatever embeds the runner) is the next catch site.
   - Engine-side, the activation lock was never released; the job remains ACTIVATED until the activation times out, then is re-yielded as a fresh Job. Retries count is intact (no `fail_job` call landed). If the supervising process restarts the runner cleanly, the next attempt at this same job picks up from the engine's untouched count.
 
