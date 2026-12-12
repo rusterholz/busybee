@@ -116,17 +116,18 @@ module Busybee
 
       # ===== Projections =====
 
-      # Low-cardinality projection (metric labels): worker + job *correlation*
-      # (curated to stable identity, not their lifecycle telemetry) under the
-      # call's own tags, which win. Computed live, since status/grpc_status evolve.
+      # Low-cardinality projection (metric labels): job + worker *correlation*
+      # (curated to stable identity, not their lifecycle telemetry; the worker's
+      # job_type wins) under the call's own tags, which win. Computed live, since
+      # status/grpc_status evolve.
       def context_tags
-        worker_correlation_tags.merge(job_correlation_tags).merge(own_context_tags).compact
+        job_correlation_tags.merge(worker_correlation_tags).merge(own_context_tags).compact
       end
 
       # High-cardinality projection (logs): a superset adding worker_name, the
       # job/instance keys, and the call's own attempts, durations and message.
       def logging_context
-        worker_correlation_logging.merge(job_correlation_logging).merge(own_logging_context).compact
+        job_correlation_logging.merge(worker_correlation_logging).merge(own_logging_context).compact
       end
 
       # ===== Execution seam =====
@@ -232,10 +233,12 @@ module Busybee
 
       # Correlation identity, not lifecycle timing. retries is excluded: it reads
       # like this call's attempts but means the engine's retry budget for the job.
+      # job_type covers a call with a job but no worker status.
       def job_correlation_tags
         return {} unless job
 
-        { bpmn_process_id: job.bpmn_process_id, source: job.source }
+        { job_type: job.job_type, bpmn_process_id: job.bpmn_process_id, element_id: job.element_id,
+          source: job.source }
       end
 
       def job_correlation_logging
@@ -243,7 +246,6 @@ module Busybee
 
         job_correlation_tags.merge(job_key: job.key,
                                    process_instance_key: job.process_instance_key,
-                                   element_id: job.element_id,
                                    process_instance_business_id: job.process_instance_business_id).compact
       end
 

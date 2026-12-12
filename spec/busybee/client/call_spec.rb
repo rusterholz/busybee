@@ -246,7 +246,7 @@ RSpec.describe Busybee::Client::Call do
       end
       let(:business_id) { nil }
       let(:job) do
-        instance_double(Busybee::Job, worker_status: worker_status,
+        instance_double(Busybee::Job, worker_status: worker_status, job_type: "process_order",
                                       bpmn_process_id: "order-flow", source: :poll,
                                       key: 123, process_instance_key: 456, element_id: "task-1",
                                       process_instance_business_id: business_id)
@@ -263,7 +263,7 @@ RSpec.describe Busybee::Client::Call do
       it "folds curated worker + job identity into context_tags, the call's own winning" do
         expect(call_in_context.context_tags).to include(
           worker_class: "CorrWorker", job_type: "process_order", worker_mode: :polling,
-          bpmn_process_id: "order-flow", source: :poll,
+          bpmn_process_id: "order-flow", element_id: "task-1", source: :poll,
           rpc: :complete_job, status: :pending
         )
       end
@@ -297,6 +297,23 @@ RSpec.describe Busybee::Client::Call do
 
         it "keeps it out of context_tags" do
           expect(call_in_context.context_tags).not_to have_key(:process_instance_business_id)
+        end
+      end
+    end
+
+    context "with a job" do
+      let(:job) { build_test_job(type: "ship_order", bpmn_process_id: "fulfillment", element_id: "ship-task") }
+
+      it "labels the call with the job's element_id" do
+        expect(build_test_call(:complete_job, job: job).context_tags).to include(element_id: "ship-task")
+      end
+
+      it "labels the call with the job's type when no worker status is in scope" do
+        call = build_test_call(:complete_job, job: job)
+
+        aggregate_failures do
+          expect(call.worker_status).to be_nil
+          expect(call.context_tags).to include(job_type: "ship_order", bpmn_process_id: "fulfillment")
         end
       end
     end
