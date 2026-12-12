@@ -80,6 +80,7 @@ module Busybee
           # The scopes production fires these moments in, so a call a hook makes
           # is attributed the same way.
           def correlating(type, target, &block)
+            return Client::Call.with_worker_status(target, &block) if target.is_a?(Busybee::Worker::Status)
             return yield unless target.is_a?(Busybee::Job)
 
             Client::Call.with_worker_status(target.worker_status) do

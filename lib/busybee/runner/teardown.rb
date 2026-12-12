@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "busybee/client/call"
 require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
@@ -68,7 +69,7 @@ module Busybee
       # closing moments run here before it propagates. A Shutdown meeting a stop
       # under way is post-stop, the start aborted all the same: false.
       def fire_worker_started
-        Hooks.run(:on_worker_started, worker_status, safe: true)
+        fire_worker_hooks(:on_worker_started, worker_status)
         true
       rescue Busybee::Worker::Shutdown => e
         won = declare_unhealthy(e)
@@ -89,7 +90,12 @@ module Busybee
 
         @worker_timestamps.stamp!(stamp)
         @teardown_moment.set(type.to_s)
-        contain_teardown_hooks(type) { Hooks.run(type, worker_status(error: error), safe: true) }
+        contain_teardown_hooks(type) { fire_worker_hooks(type, worker_status(error: error)) }
+      end
+
+      # Every worker moment's firing: a call its hooks make carries the status they got.
+      def fire_worker_hooks(type, status)
+        Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
       end
 
       # The ensure's other door: a failing wire call would otherwise skip the
