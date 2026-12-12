@@ -17,17 +17,16 @@ RSpec.describe Busybee::Testing do
   describe "which examples get the helpers" do
     def run_adopter_suite(name)
       suite = File.expand_path("testing/adopter_suites/#{name}.rb", __dir__)
+      formatter = File.expand_path("testing/adopter_suite_results.rb", __dir__)
       Dir.mktmpdir do |dir|
         _, err, = Open3.capture3(RbConfig.ruby, "-rbundler/setup", "-rrspec/core",
                                  "-e", "exit RSpec::Core::Runner.run(ARGV)",
-                                 suite, "--format", "json", "--out", "results.json",
-                                 chdir: dir)
+                                 suite, "--require", formatter, "--format", "AdopterSuiteResults",
+                                 "--out", "results.json", chdir: dir)
         results = File.join(dir, "results.json")
         raise "suite didn't run:\n#{err}" unless File.exist?(results)
 
-        JSON.parse(File.read(results))["examples"].to_h do |example|
-          [example["full_description"], example.dig("exception", "message") || example["status"]]
-        end
+        JSON.parse(File.read(results))
       end
     end
 

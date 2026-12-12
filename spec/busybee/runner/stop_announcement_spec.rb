@@ -7,6 +7,7 @@ require "concurrent"
 RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disable RSpec/DescribeClass
   let(:stream_gate) { Queue.new }
   let(:release) { Concurrent::Event.new }
+  let(:held_open) { Concurrent::Event.new }
   let(:moments) { Concurrent::Array.new }
   let(:runtime_config) { Busybee::RuntimeConfig.new.resolve_for(worker_class) }
   let(:shutdown_wait_timeout) { 3000 }
@@ -22,6 +23,7 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
 
   after do
     release.set
+    held_open.set
     stream_gate.close
   end
 
@@ -35,12 +37,16 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
     end
   end
 
-  # Holds on_worker_stop_requested open, ahead of the recording hook.
+  # Holds on_worker_stop_requested open, ahead of the recording hook, setting
+  # held_open as it begins.
   def hold_stop_requested(seconds)
     held = release
-    Busybee::Hooks.hooks_for(:on_worker_stop_requested).unshift(
-      { callback: ->(_status) { held.wait(seconds) }, filters: {} }
-    )
+    opened = held_open
+    hold = lambda do |_status|
+      opened.set
+      held.wait(seconds)
+    end
+    Busybee::Hooks.hooks_for(:on_worker_stop_requested).unshift({ callback: hold, filters: {} })
   end
 
   def elapsed
@@ -58,13 +64,29 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
   end
 
   # The gateway ends the stream, so the stream reader announces the stop on its
-  # own thread while the main thread heads for its teardown.
+  # own thread while the main thread heads for its teardown. The stream ends
+  # once job 1's perform has begun, and perform lasts until the announcement
+  # does, so the main thread gets there second.
   describe "made by a streaming worker's stream reader" do
-    let(:worker_class) { streaming_worker }
+    let(:worker_class) do
+      gate = stream_gate
+      opened = held_open
+      streaming_worker do
+        gate << :performing
+        opened.wait(5)
+        {}
+      end
+    end
     let(:runner) { Busybee::Runner::Streaming.new(worker_class, runtime_config: runtime_config, client: gateway.client) }
 
     before do
-      gateway.on(:stream_activated_jobs) { [wire_job(1)] }
+      gate = stream_gate
+      gateway.on(:stream_activated_jobs) do
+        Enumerator.new do |yielder|
+          yielder << wire_job(1)
+          gate.pop
+        end
+      end
       hold_stop_requested(0.3)
     end
 
@@ -90,8 +112,9 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
       before { hold_stop_requested(2) }
 
       it "is waited for no longer" do
+        opened = held_open
         killer = Thread.new do
-          sleep 0.005 until runner.stopping?
+          opened.wait(5)
           sleep 0.1
           runner.kill!
         end
@@ -105,7 +128,8 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
   end
 
   # The stop is asked for, and announced, on a thread of its own, the way a
-  # signal handler does; a kill arrives while the worker waits for it.
+  # signal handler does; a kill arrives while the worker waits for it. It is
+  # asked for during a poll the gateway holds until the announcement begins.
   describe "made on another thread when the worker is killed while waiting for it" do
     let(:worker_class) do
       Class.new(Busybee::Worker) do
@@ -118,9 +142,14 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
 
     let(:runner) { Busybee::Runner::Polling.new(worker_class, runtime_config: runtime_config, client: gateway.client) }
 
+    let(:polling) { Concurrent::Event.new }
+
     before do
+      in_poll = polling
+      opened = held_open
       gateway.on(:activate_jobs) do
-        sleep 0.05
+        in_poll.set
+        opened.wait(5)
         [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
       end
       hold_stop_requested(2)
@@ -128,11 +157,12 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
 
     it "is waited for no longer" do
       stopper = Thread.new do
-        sleep 0.005 until runner.running?
+        polling.wait(5)
         runner.stop!(reason: :sigterm)
       end
+      opened = held_open
       killer = Thread.new do
-        sleep 0.005 until runner.stopping?
+        opened.wait(5)
         sleep 0.2
         runner.kill!
       end
@@ -150,12 +180,11 @@ RSpec.describe "the announcement of a worker's stop", :gateway do # rubocop:disa
   # the process must exit immediately.
   describe "still under way when the process must exit immediately" do
     let(:worker_class) do
-      corridor_runner = -> { runner }
       gate = stream_gate
+      opened = held_open
       streaming_worker do
         gate << :performing # the gateway may end the stream only now
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
-        sleep 0.005 until corridor_runner.call.stopping? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        opened.wait(5)
         raise NoMemoryError, "failed to allocate memory"
       end
     end
