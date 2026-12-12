@@ -28,6 +28,10 @@ module Busybee
       before_call: :call, around_call: :call, after_call: :call
     }.freeze
 
+    # Moments whose remaining hooks stand down once one of them settles the
+    # carrier, by the carrier predicate that says it is still open.
+    STANDS_DOWN = { before_perform: :ready? }.freeze
+
     class << self
       # ====== Hook storage ======
 
@@ -66,13 +70,29 @@ module Busybee
 
       # ====== Invocation ======
 
-      # Run all matching hooks for the given type, each callback receiving the
-      # target. Error semantics (propagate by default, log-and-continue with
-      # safe: true, shutdown signals excepted) live in protect_allowing_shutdowns.
+      # Fires one non-around moment's matching hooks in registration order, for
+      # every runtime site and fire_busybee_hooks alike. Error semantics live
+      # in protect_allowing_shutdowns.
+      #
+      # @return [Integer] matching hooks a STANDS_DOWN moment skipped (else 0)
       def run(type, target, safe: false)
-        matching_hooks(type, target).each do |hook|
+        hooks = matching_hooks(type, target)
+        open = STANDS_DOWN[type]
+        armed = open && hooks.any? && target.public_send(open) # a target settled on entry fires them all
+        hooks.each_with_index do |hook, index|
+          return hooks.size - index if armed && !target.public_send(open)
+
           protect_allowing_shutdowns(target, safe: safe) { Metering.as_user_code { hook[:callback].call(target) } }
         end
+        0
+      end
+
+      # Whether a moment the target never reached would have fired a hook; the
+      # short-circuit report asks it of a resolved job. Keys the moment pins
+      # (Filters::MOMENTS) read as met: the target has moved past them.
+      def would_fire?(type, target)
+        pinned = Filters::MOMENTS.fetch(type, {}).keys
+        hooks_for(type).any? { |hook| Filters.matches?({ filters: hook[:filters].except(*pinned) }, target) }
       end
 
       # Catch-and-classify for a firing hook. Propagating chains (around_perform)

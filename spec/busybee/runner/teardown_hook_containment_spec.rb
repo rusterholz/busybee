@@ -94,7 +94,7 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
     let(:post_stop_line) { /Exiting process immediately: unrecoverable error while .* \(NoMemoryError: / }
 
     before do
-      gateway.on(:stream_activated_jobs) { [wire_job(1)] }
+      gateway.on(:stream_activated_jobs) { [] }
       Busybee.on_worker_stop_requested { |_status| raise NoMemoryError, "failed to allocate memory" }
     end
 

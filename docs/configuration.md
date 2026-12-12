@@ -455,6 +455,7 @@ All module-level configuration attributes can be set via `config.x.busybee.*`:
 | `config.x.busybee.default_job_timeout` | `Busybee.default_job_timeout` |
 | `config.x.busybee.default_worker_mode` | `Busybee.default_worker_mode` |
 | `config.x.busybee.default_max_jobs` | `Busybee.default_max_jobs` |
+| `config.x.busybee.default_max_poll_backoff` | `Busybee.default_max_poll_backoff` |
 | `config.x.busybee.default_buffer` | `Busybee.default_buffer` |
 | `config.x.busybee.default_buffer_throttle` | `Busybee.default_buffer_throttle` |
 | `config.x.busybee.default_backpressure_delay` | `Busybee.default_backpressure_delay` |
@@ -573,6 +574,20 @@ Default maximum number of jobs to fetch per polling request.
 
 ```ruby
 Busybee.default_max_jobs = 50
+```
+
+#### `default_max_poll_backoff`
+
+The longest a [hybrid worker](workers.md#hybrid) waits between polls that find no jobs. After an empty poll it waits 1 second, then 2, 4, 8 and so on, up to this; a poll that finds jobs starts over. A larger value sends the gateway fewer requests from idle workers, and takes longer to pick up a job whose `job_timeout` lapsed.
+
+| | |
+|--|--|
+| **Type** | A positive [duration](#how-busybee-reads-durations); zero or less raises `ArgumentError` |
+| **Default** | `60_000` (60 seconds) |
+
+```ruby
+Busybee.default_max_poll_backoff = 30_000
+Busybee.default_max_poll_backoff = 30.seconds
 ```
 
 #### `default_buffer`

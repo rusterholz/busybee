@@ -112,7 +112,7 @@ module Busybee
       unless busybee_conf.default_buffer_throttle.nil?
         config.default_buffer_throttle = busybee_conf.default_buffer_throttle
       end
-      %i[default_max_jobs default_worker_mode default_backpressure_delay].each do |attr|
+      %i[default_max_jobs default_worker_mode default_backpressure_delay default_max_poll_backoff].each do |attr|
         value = busybee_conf.public_send(attr)
         config.public_send(:"#{attr}=", value) if value.presence
       end

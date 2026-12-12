@@ -541,6 +541,8 @@ job_timeout 2.minutes  # same, with ActiveSupport
 
 Default: `60_000` ms (1 minute), configurable via [`Busybee.default_job_timeout`](configuration.md).
 
+The clock starts when the engine hands the job out, not when `perform` begins, so `job_timeout` also has to cover the time a job waits behind the others in hand. The last job of a full polled batch starts after the rest have run: at the defaults, for all 25 to start within their 60 seconds, each `perform` should average under about 2.4 seconds (60 s ÷ 25). A job that waits past its `job_timeout`, behind its batch or in the [buffer](#buffer-throttle), still runs, and busybee logs a warning as it starts, so you see when a worker falls behind (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
+
 #### `fail_job_backoff`
 
 How long the workflow engine should wait before making a failed job available for retry. Accepts an Integer (milliseconds) or `ActiveSupport::Duration`:
@@ -589,7 +591,7 @@ See [Worker Modes](#worker-modes) for what these options mean and when to use ea
 | `input` | name, `source:`, opts | | Declare an input from any source |
 | `output` | name, opts | | Declare an output |
 | `worker_mode` | Symbol | `:hybrid` | `:polling`, `:streaming`, or `:hybrid` |
-| `polling` | `max_jobs:`, `request_timeout:` | `25`, `60_000` | Polling mode options |
+| `polling` | `max_jobs:`, `request_timeout:`, `max_poll_backoff:` | `25`, `60_000`, `60_000` | Polling options (see [Polling](#polling) and [Hybrid](#hybrid)) |
 | `streaming` | `buffer:`, `buffer_throttle:` | `true`, `false` | Streaming mode options |
 | `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | `60_000` | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | `5_000` | Retry backoff delay (ms) |
@@ -737,6 +739,8 @@ In streaming mode, the busybee process for your worker opens a persistent [gRPC 
 
 This is the more modern mode, giving you the lowest possible latency for new jobs, and the lowest amount of network overhead to get them. But it has a major downside: streams only ever deliver jobs *created after the stream opens.* If there were jobs of that type already backlogged in the workflow engine, a worker in streaming mode won't ever see them. For that, you need polling or [hybrid mode](#hybrid).
 
+Streams also miss jobs that come back to the engine. On Camunda 8.8.15 and later (also 8.7.24 and 8.6.37 onward, and every release of 8.9 and 8.10), a job whose `job_timeout` lapsed, or one the engine couldn't deliver to a busy stream, goes only to a worker that polls for it. So a job type served only by streaming workers leaves those jobs waiting: give it at least one polling or hybrid worker as well.
+
 With default settings, a streaming worker accepts jobs from the workflow engine immediately, buffering them in memory in ruby prior to actual execution by your worker code. This helps ensure the stream stays responsive and enables [buffer throttling](#buffer-throttle) for controllable backpressure if the size of the in-memory buffer becomes too large. Jobs are still processed sequentially.
 
 **Options:**
@@ -746,7 +750,7 @@ With default settings, a streaming worker accepts jobs from the workflow engine 
 | Buffer mode | `streaming buffer: true/false` | `buffer` | `true` | Use the buffer. Set to `false` for inline (unbuffered) processing. |
 | Buffer throttle | `streaming buffer_throttle: N` | `buffer_throttle` | `false` | Delay between accepting jobs, in ms. See [Buffer Throttle](#buffer-throttle). |
 
-**When to Use:** Whenever you can guarantee that there will be no pre-existing backlog of available jobs. In practice, that guarantee can be difficult to meet, because it depends on human processes to ensure that workflows are never deployed or started before all of the workers they rely on are already running.
+**When to Use:** Whenever you can guarantee that there will be no pre-existing backlog of available jobs, and another worker polls for the job type. In practice, the first guarantee can be difficult to meet, because it depends on human processes to ensure that workflows are never deployed or started before all of the workers they rely on are already running.
 
 #### Hybrid
 
@@ -754,7 +758,7 @@ With default settings, a streaming worker accepts jobs from the workflow engine 
 worker_mode :hybrid
 ```
 
-In hybrid mode, busybee combines both approaches to avoid the downsides of either. It opens a stream to capture new jobs immediately, buffering them in memory, then also makes polling requests to drain any backlog. Once the backlog is caught up, it stops polling and continues stream-only processing.
+In hybrid mode, busybee combines both approaches to avoid the downsides of either. It opens a stream to capture new jobs immediately, buffering them in memory, and polls for every job the stream won't bring: the backlog waiting when it starts, and jobs that come back to the engine later.
 
 This is the default mode, and it should be set-and-forget in most cases.
 
@@ -762,9 +766,20 @@ Hybrid mode works in three phases:
 
 1. **Open Stream** - starts receiving new jobs immediately, into the buffer.
 2. **Drain Backlog** - polls for pre-existing jobs while also processing any stream jobs that arrive. Stream jobs always take priority (the backlog is only drained if the worker is keeping ahead of the new jobs in the stream).
-3. **Stream Only** - once the backlog is caught up, it stops polling, but continues processing jobs from the stream.
+3. **Stream and Check** - once a poll comes back empty, it works jobs from the stream as they arrive, and polls again whenever a check is due and its buffer is empty. Checks fall due 1 second after an empty poll, then 2, 4, 8 and so on, up to `max_poll_backoff`; a poll that finds jobs makes the next one due at once.
+
+The checks are how a hybrid worker gets jobs whose `job_timeout` lapsed, or that the engine couldn't deliver to a busy stream: on Camunda 8.8.15 and later (also 8.7.24 and 8.6.37 onward, and every release of 8.9 and 8.10) those go only to a worker that polls. Each check is one request the gateway answers at once, so an idle worker makes about one a minute at the default `max_poll_backoff`, and your [call hooks](hooks.md#call-hooks) see each as an `ActivateJobs` call. A worker kept busy by its stream checks only when its buffer empties. When checks keep finding jobs its stream didn't bring, it logs a warning (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
 
 All calls to your `perform` method happen on the main thread, maintaining the same sequential guarantee as the other modes.
+
+**Options:**
+
+| Option | DSL | YAML/CLI | Default | Description |
+|--------|-----|----------|---------|-------------|
+| Max jobs per request | `polling max_jobs: N` | `max_jobs` | `25` | Limit on how many jobs to fetch per poll |
+| Max poll backoff | `polling max_poll_backoff: N` | `max_poll_backoff` | `60_000` ms | Longest pause between checks that find nothing; hybrid mode only |
+
+A hybrid worker's polls always ask the gateway to answer at once, so it doesn't use `request_timeout`.
 
 **When to use:** Nearly always. This is the default and the right choice for most workloads. You get low latency for new jobs, low network load, *and* reliable backlog processing after deploys or restarts.
 
@@ -773,6 +788,8 @@ All calls to your `perform` method happen on the main thread, maintaining the sa
 When using hybrid mode, or streaming mode with the default `buffer: true`, jobs are consumed from the gRPC stream as soon as they are available, and are buffered in memory while they wait for your worker to process them. This design avoids applying any [backpressure](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure) to the gRPC gateway, so that the stream does not get marked as `not-ready` and end up missing future jobs (see that link for details).
 
 For most workloads, this arrangement should work smoothly. But if your worker processes jobs slowly while the workflow engine is pushing lots of jobs fast, then the buffer (and ruby heap size) can start to grow without bound.
+
+A healthy system runs at zero backpressure, with its buffers close to empty: the buffer absorbs a burst, it isn't somewhere for jobs to live. A job's [`job_timeout`](#job_timeout) keeps running while it waits there, and once that lapses the engine may hand the job to another worker as well. Busybee still runs it, and logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` as it starts (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
 
 The `buffer_throttle` option lets you address this situation by adding a sleep between accepting each job. This limits the rate at which busybee accepts jobs from the gRPC gateway, which limits how fast the buffer can grow.
 
@@ -798,7 +815,7 @@ However, there is an option that gives you a rate cap higher than this value wit
 
 #### Backpressure
 
-When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A worker told to stop stops waiting at once.
+When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A hybrid worker keeps working jobs from its stream while it waits, since the engine still takes their completions. A worker told to stop stops waiting at once.
 
 ```ruby
 backpressure_delay 10_000  # wait 10 seconds on backpressure
@@ -882,6 +899,7 @@ workers:
 | `worker_mode` | String | `polling`, `streaming`, or `hybrid` |
 | `max_jobs` | Integer | Max jobs per polling request |
 | `request_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Long-poll timeout (ms) |
+| `max_poll_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
 | `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Retry backoff (ms) |
 | `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
@@ -916,7 +934,7 @@ Gem Configuration & Defaults   (lowest priority)    `Busybee.default_max_jobs` (
 
 The first non-nil value wins. This means `0` and `false` are valid explicit values -- for example, `buffer_throttle: false` explicitly disables throttling even if a lower level sets it.
 
-The [per-worker settings](#yaml-reference) this applies to are: `worker_mode`, `max_jobs`, `request_timeout`, `job_timeout`, `fail_job_backoff`, `backpressure_delay`, `buffer`, and `buffer_throttle`.
+The [per-worker settings](#yaml-reference) this applies to are: `worker_mode`, `max_jobs`, `request_timeout`, `max_poll_backoff`, `job_timeout`, `fail_job_backoff`, `backpressure_delay`, `buffer`, and `buffer_throttle`.
 
 **Process-wide settings** (like `--log-format`, `--worker-name` and `--cluster-address`) follow a simpler chain: your app's configuration, then the CLI flag, then any environment variable and the default. A value your app set before the CLI ran stands over the flag. In a Rails app, which the CLI loads after applying its flags, a value from `config.x.busybee` or from `Busybee.configure` in an initializer replaces the flag's. busybee logs a line when a flag gives way to a value set before it, or to `config.x.busybee`:
 

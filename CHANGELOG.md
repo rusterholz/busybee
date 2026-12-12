@@ -24,16 +24,19 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - A sent request is sealed, so `after_call` reports exactly what the engine received; retries carry your rewrites
   - A client call from inside a call hook raises `Busybee::ReentrantCall`
 
-- **Perform Hooks That Fire When Your Code Runs** – `before_perform`, `around_perform` and `after_perform` fire only when `perform` is attempted:
+- **Perform Hooks That Follow Your Code** – `before_perform`, `around_perform` and `after_perform` belong to your `perform`; none fires on a job settled before `perform` is attempted:
   - `after_perform` runs however the attempt turned out, after automatic completion or failure
   - An error from any of the three takes the path an error from `perform` takes
 
-- **Short-Circuit a Job From a Hook** – Resolve a job from any job hook with `complete!`, `fail!` or `throw_bpmn_error!`, and busybee skips `perform`, input validation and automatic completion or failure:
+- **Short-Circuit a Job From a Hook** – Resolve a job from any job hook with `complete!`, `fail!` or `throw_bpmn_error!`, and busybee skips `perform` and automatic completion or failure:
+  - Gate jobs from `before_perform`: once one gate resolves the job, the `before_perform` hooks registered after it are skipped, so several gates never trip over each other
+  - Your `around_perform` middleware never checks out a resource for a job a gate turned away
   - Your middleware keeps calling `perform.call` as always; `on_job_activated`, `around_job_execution` and `on_job_executed` still bracket the job
+  - The `info` line reporting the skipped `perform` says when perform hooks were skipped with it
   - Resolving an already-resolved job still raises `Busybee::JobAlreadyHandled`
 
 - **Shutdowns Your Instrumentation Can Count On** – Job and worker brackets close on every graceful shutdown, so gauges stay true across a deploy:
-  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job, short of a stop that outlives `shutdown_wait_timeout`
+  - `on_job_not_executed` fires for a job handed back unworked; exactly one of it and `on_job_executed` fires per activated job, unless the stop is abandoned at `shutdown_wait_timeout`
   - Every worker that starts fires each of the four worker moments exactly once, unless its stop is abandoned at `shutdown_wait_timeout`, with `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown` in that order
   - An escalation from `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown` is recorded on `on_worker_shutdown`'s `status.error` while the shutdown finishes
   - An error arriving once a graceful stop is under way lets that stop finish; one other than a `StandardError` or a `Shutdown` makes the `busybee` command exit with status 1
@@ -61,6 +64,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - A `Duration` reaches the wire and the worker's backoff at its true length
 
 - **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds`, and still applies your value
+
+- **A Warning When a Job Starts Past Its Lease** – A worker logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` for a job that waited longer than its `job_timeout`, behind its polled batch or in the buffer, so a worker falling behind its jobs shows in your logs; the job still runs
 
 - **The Client, Right From `perform`** – `client` (delegating to `job.client`) makes any other gRPC call from inside your worker
 
@@ -101,15 +106,21 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 ### Bug Fixes:
 
+- **Hybrid Workers Pick Up Jobs That Come Back** – On Camunda 8.8.15 and later (also 8.7.24 and 8.6.37 onward, and every 8.9 and 8.10), a job whose `job_timeout` lapsed, or that the engine couldn't deliver to a busy stream, goes only to a worker that polls; hybrid workers now poll for their whole run, so those jobs get worked instead of waiting:
+  - A poll goes out only once the buffer is empty: at once after one that found jobs, otherwise after 1 second, then 2, 4 and so on up to `max_poll_backoff` (default 60 seconds), so an idle worker sends about one request a minute
+  - Set it with `polling max_poll_backoff:`, YAML, `Busybee.default_max_poll_backoff` or `config.x.busybee.default_max_poll_backoff`
+  - A warning names the worker when its polls keep finding jobs its stream didn't bring, so a stream that may have dropped shows in your logs
+  - Streaming workers still don't poll: give a job type they serve at least one polling or hybrid worker
 - **Workers Survive Gateway Backpressure** – `RESOURCE_EXHAUSTED` no longer crashes a polling or hybrid worker and its siblings; it arrives as a `Busybee::GRPC::Error`, and the worker backs off and retries
   - `Client#with_each_job` raises `Busybee::GRPC::Error` for every gateway status, as documented
+  - A hybrid worker keeps working jobs from its stream while it backs off, including one started under backpressure
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
 - **Extending a Job's Lock in a Test Accepts a Duration** – The testing module's `update_timeout(5.minutes)` asks for five minutes
 - **Job Matchers Accept a Regexp or Any Matcher** – In `have_received_variables` and `have_received_headers`
 - **Workflow Tests Leave No Instance Behind, Nested or Not** – Each `with_process_instance` cancels its own instance and restores the outer one; `assert_process_completed!` outside one raises `Busybee::Testing::NoCurrentProcessInstance`
 - **`not_to have_available_jobs` No Longer Passes on an Error** – Only `NoJobsAvailable` counts as no jobs; any other error raises through
 - **A Failing Worker Can No Longer Take a Container Down Quietly** – A worker dying of an error outside `StandardError` in a multi-worker process is logged, stops its siblings and ends the process
-- **A Deploy's Shutdown Stays Graceful** – A gateway error or unhealthy declaration during a stop is logged and reported to `on_worker_shutdown`, not raised as a crash; a backpressure backoff ends when a stop arrives
+- **A Deploy's Shutdown Stays Graceful** – A gateway error or unhealthy declaration during a stop is logged and reported to `on_worker_shutdown`, not raised as a crash; a backpressure backoff ends when a stop arrives; a job that reaches a streaming or hybrid worker as its stop begins is handed back rather than left for its `job_timeout`
 - **A Streaming Worker Stops Even While It Connects** – A stop that arrives while the job stream opens takes effect at once
 - **An Unreachable Gateway Reads as a Gateway Error** – `Client#open_job_stream` raises `Busybee::GRPC::Error`, and the worker stops as `:gateway_error`
 - **A Worker Whose Stream Ends Takes the Process Down With It** – In a multi-worker process, the others stop too, so your orchestrator replaces the process
