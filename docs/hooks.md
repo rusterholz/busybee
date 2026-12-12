@@ -340,6 +340,15 @@ end
 
 Which of the two you want follows from the naming rule: a transaction belongs around *your code* (`around_perform`: an auto-fail gRPC call has no business inside it), while an APM span usually wants the *whole story* (`around_job_execution`, including validation failures and automatic resolution).
 
+Scoping a job to its tenant works the same way. In a Rails app each job starts with fresh `Current` attributes ([Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work)), so a tenant set in middleware lasts for that job alone:
+
+```ruby
+config.around_job_execution do |job, perform|
+  Current.tenant_id = job.variables["tenant_id"]
+  perform.call
+end
+```
+
 Rules of the middleware road:
 
 - **The return value is safe.** Your worker's result is harvested from the job itself, not from the chain's return value, so middleware can't lose it by returning something else.
@@ -645,8 +654,11 @@ config.before_call(rpc: :fail_job) do |call|
   call.request.retries = call.job.retries if call.job&.error.is_a?(Errno::ECONNREFUSED)
 end
 
-# Send your own correlation id along, so what the engine records points back at the request that started it
+# Send your own correlation id along, so what the engine records points back at the request that started it.
+# A call hook sees the Current of whatever made the call: a request's, or a job's, which starts empty.
 config.before_call(rpc: :create_process_instance) do |call|
+  next unless Current.request_id
+
   variables = JSON.parse(call.request.variables)
   call.request.variables = variables.merge("correlationId" => Current.request_id).to_json
 end

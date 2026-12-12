@@ -27,6 +27,7 @@ GRPC: job yielded (engine sees it as activated)
 TIMESTAMP: activated_at
 HOOK: on_job_activated (safe)
 -- possible buffer delay (streamed/buffered runners) --
+-- the job's host-app boundary opens --
 MIDDLEWARE: around_job_execution start (safe)
 -- warning, if job_timeout has passed since the job arrived --
 TIMESTAMP: execution_started_at
@@ -43,9 +44,10 @@ TIMESTAMP: perform_started_at
 2. `Runner#activate_job(job, source:, buffered:)`:
    - TIMESTAMP: `activated_at`.
    - `job.set_context(source:, buffered:, worker_class:)` routes through Job's typed POROs; `source`/`buffered`/`worker_class` land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
-   - HOOKS: `on_job_activated` (safe: errors are logged and swallowed). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
+   - HOOKS: `on_job_activated` (safe: errors are logged and swallowed), in a host-app boundary of its own (`fire_job_hooks`; see [internal.md](../internal.md#threading-model)). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
 3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. A job the pump reads as a stop begins is pushed too, and the drain's sweep hands it back. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
 4. `Runner#execute_job(job)`:
+   - Opens the job's host-app boundary (`AppBoundary.around("job.busybee")`), which holds everything through the ensure block's `on_job_executed`.
    - HOOKS: `around_job_execution` middleware, portions before yield (safe: errors are logged and swallowed; downstream still runs via the called-flag pattern in `Chain.build_safe`).
    - The chain descends unconditionally, even for a job step 2 already resolved: middleware brackets every job that was activated, and only the innermost gate decides whether work happens.
 5. Inside the `around_job_execution` middleware chain core:
@@ -131,6 +133,7 @@ A14. Continuing `Runner#execute_job(job)`:
     - TIMESTAMP: `executed_at`.
     - Job counters increment; a fresh `Worker::Status` is re-stamped onto the job (completion-time counters and buffer gauges for the hook below).
     - HOOKS: `on_job_executed` via `Hooks.run(:on_job_executed, job, safe: true)` (safe).
+  - The job's host-app boundary closes.
 
 Runner continues to the next job.
 
@@ -195,6 +198,7 @@ B14. Continuing `Runner#execute_job(job)`:
     - TIMESTAMP: `executed_at`.
     - Job counters increment; a fresh `Worker::Status` is re-stamped onto the job (completion-time counters and buffer gauges for the hook below).
     - HOOKS: `on_job_executed` via `Hooks.run(:on_job_executed, job, safe: true)` (safe).
+  - The job's host-app boundary closes.
 
 Runner continues to the next job.
 
@@ -331,6 +335,7 @@ D13. Continuing `Runner#execute_job(job)`:
     - TIMESTAMP: `executed_at`.
     - Job counters increment; a fresh `Worker::Status` is re-stamped onto the job (completion-time counters and buffer gauges for the hook below).
     - HOOKS: `on_job_executed` via `Hooks.run(:on_job_executed, job, safe: true)` (safe).
+  - The job's host-app boundary closes.
 
 Runner continues to the next job.
 
