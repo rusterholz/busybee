@@ -316,6 +316,19 @@ RSpec.describe Busybee::Client::Call do
           expect(call.context_tags).to include(job_type: "ship_order", bpmn_process_id: "fulfillment")
         end
       end
+
+      it "takes the worker's job_type over the job's when both are in scope" do
+        worker_class = stub_const("PackOrderWorker", Class.new(Busybee::Worker) { job_type "pack_order" })
+        status = build_test_worker_status(worker_class: worker_class)
+        job = build_test_job(type: "ship_order", worker_status: status)
+
+        call = build_test_call(:complete_job, job: job)
+
+        aggregate_failures do
+          expect(call.context_tags[:job_type]).to eq("pack_order")
+          expect(call.logging_context[:job_type]).to eq("pack_order")
+        end
+      end
     end
   end
 
