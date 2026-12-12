@@ -34,7 +34,8 @@ RSpec.describe Busybee::Runner do
   end
 
   let(:job) { Busybee::Job.new(raw_job, client: client) }
-  let(:runner) { described_class.new(worker_class, client: client) }
+  let(:runtime_config) { Busybee::RuntimeConfig.new(job_timeout: 60_000) } # execute_job reads the resolved one
+  let(:runner) { described_class.new(worker_class, client: client, runtime_config: runtime_config) }
 
   describe "#initialize" do
     it "exposes the worker class it runs" do
@@ -57,7 +58,7 @@ RSpec.describe Busybee::Runner do
 
   describe "#run!" do
     it "raises NotImplementedError, the base leaving run_loop to its subclasses" do
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
       expect { runner.run! }.to raise_error(NotImplementedError)
     end
 
@@ -368,7 +369,11 @@ RSpec.describe Busybee::Runner do
       end
     end
 
-    before { allow(worker_class).to receive(:perform_job) }
+    before do
+      allow(worker_class).to receive(:perform_job)
+      runner.send(:activate_job, job, source: :poll) # every runner activates a job before executing it
+    end
+
     around { |example| isolate_busybee_hooks { example.run } }
 
     it "calls @worker_class.perform_job(job)" do
@@ -393,18 +398,7 @@ RSpec.describe Busybee::Runner do
       expect(fired).to be(true)
     end
 
-    it "passes the activated Job to around_job_execution callbacks" do
-      runner.send(:activate_job, job, source: :poll)
-      received = nil
-      Busybee.around_job_execution do |arg, process|
-        received = arg
-        process.call
-      end
-      runner.send(:execute_job, job)
-      expect(received).to be(job)
-    end
-
-    it "passes the Job to around_job_execution callbacks even without prior activate_job" do
+    it "passes the activated Job itself to around_job_execution callbacks, still ready" do
       received = nil
       Busybee.around_job_execution do |arg, process|
         received = arg
@@ -415,7 +409,7 @@ RSpec.describe Busybee::Runner do
         expect(received).to be(job)
         expect(received.type).to eq("process_order")
         expect(received.status).to eq(:ready)
-        expect(received.source).to be_nil
+        expect(received.source).to eq(:poll)
       end
     end
 
@@ -471,7 +465,6 @@ RSpec.describe Busybee::Runner do
         fired << :stream
         p.call
       end
-      runner.send(:activate_job, job, source: :poll)
       runner.send(:execute_job, job)
       expect(fired).to eq([:poll])
     end
@@ -489,6 +482,7 @@ RSpec.describe Busybee::Runner do
 
     def exercise(&work)
       allow(worker_class).to receive(:perform_job) { work.call }
+      runner.send(:activate_job, job, source: :poll)
       runner.send(:execute_job, job)
     end
 
@@ -505,7 +499,7 @@ RSpec.describe Busybee::Runner do
     # A fresh runner per turn: run! is single-use (the second call would take
     # `return if stopping?` and never reach the work).
     def exercise(&work)
-      described_class.new(worker_class, client: client).tap do |fresh|
+      described_class.new(worker_class, client: client, runtime_config: runtime_config).tap do |fresh|
         allow(fresh).to receive(:run_loop) { work.call }
       end.run!
     end
@@ -584,6 +578,11 @@ RSpec.describe Busybee::Runner do
 
     around { |example| isolate_busybee_hooks { example.run } }
 
+    def activate_and_execute(job)
+      runner.send(:activate_job, job, source: :poll)
+      runner.send(:execute_job, job)
+    end
+
     # Resolving from a hook is how a hook short-circuits a job. The claim in
     # each case is that the engine really was told, not merely that nothing
     # raised.
@@ -604,7 +603,7 @@ RSpec.describe Busybee::Runner do
         process.call
       end
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       aggregate_failures do
         expect(job).to be_completed
@@ -618,7 +617,7 @@ RSpec.describe Busybee::Runner do
         job.complete!(late: true)
       end
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(job).to be_completed
     end
@@ -626,7 +625,7 @@ RSpec.describe Busybee::Runner do
     it "lets on_job_executed resolve the job" do
       Busybee.on_job_executed { |job| job.complete!(late: true) }
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(job).to be_completed
     end
@@ -634,6 +633,7 @@ RSpec.describe Busybee::Runner do
     # The chain always descends, one level up: middleware brackets every job
     # that was activated, whether or not there is still work left inside.
     it "still descends into the worker for a job resolved before execution" do
+      runner.send(:activate_job, job, source: :poll)
       job.complete!(skipped: true)
       middleware = []
       Busybee.around_job_execution do |_job, process|
@@ -668,7 +668,7 @@ RSpec.describe Busybee::Runner do
       # the middle of the runner's own handling of that job.
       Busybee.on_job_executed { deferred.join }
 
-      runner.send(:execute_job, job)
+      activate_and_execute(job)
 
       expect(outcome).to be(:resolved)
     end
@@ -684,6 +684,8 @@ RSpec.describe Busybee::Runner do
         def self.perform_job(_job); end
       end
     end
+
+    before { runner.send(:activate_job, job, source: :poll) } # every runner activates a job before executing it
 
     around { |example| isolate_busybee_hooks { example.run } }
 
@@ -826,7 +828,7 @@ RSpec.describe Busybee::Runner do
           job_type "executed_at_fail"
           define_method(:perform) { raise "boom" }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         runner.send(:execute_job, job)
         expect(job.executed_at).to be_a(Time)
@@ -847,7 +849,7 @@ RSpec.describe Busybee::Runner do
           job_type "exec_fail"
           define_method(:perform) { raise "boom" }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         captured = nil
         Busybee.on_job_executed { |job| captured = job }
@@ -860,7 +862,7 @@ RSpec.describe Busybee::Runner do
           job_type "exec_bpmn"
           define_method(:perform) { throw_bpmn_error!(:not_found, "missing") }
         end)
-        runner = described_class.new(worker_class, client: client)
+        runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
         job = build_test_job(type: worker_class.job_type)
         captured = nil
         Busybee.on_job_executed { |job| captured = job }
@@ -1052,7 +1054,7 @@ RSpec.describe Busybee::Runner do
         strict_outputs false
         define_method(:perform) { { ok: true } }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       3.times { runner.send(:execute_job, build_test_job(type: "count_total")) }
 
@@ -1064,7 +1066,7 @@ RSpec.describe Busybee::Runner do
         job_type "count_fail"
         define_method(:perform) { raise "boom" }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       runner.send(:execute_job, build_test_job(type: "count_fail"))
 
@@ -1079,7 +1081,7 @@ RSpec.describe Busybee::Runner do
         job_type "count_bpmn"
         define_method(:perform) { throw_bpmn_error!(:rejected, "no") }
       end)
-      runner = described_class.new(worker_class, client: client)
+      runner = described_class.new(worker_class, client: client, runtime_config: runtime_config)
 
       runner.send(:execute_job, build_test_job(type: "count_bpmn"))
 

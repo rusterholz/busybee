@@ -33,8 +33,10 @@ module Busybee
         return unless buffer?
 
         @job_buffer = Queue.new
+        @streamed_job_count = Concurrent::AtomicFixnum.new(0) # every job the pump has read
         @buffered_job_count = Concurrent::AtomicFixnum.new(0)
         @peak_buffer_size = Concurrent::AtomicFixnum.new(0)
+        @job_handoff_lock = Monitor.new # the pump's job in hand (@pump_job) and the one taken (@pump_job_taken)
       end
 
       def kill!(...)
@@ -72,11 +74,7 @@ module Busybee
         @stop_lock.synchronize { @stream = stream }
         return cease_intake if intake_closed? # flagged before cease_intake locks: a close that missed the stream shows
 
-        if buffer?
-          run_with_buffer
-        else
-          run_inline
-        end
+        buffer? ? run_with_buffer : run_inline
       end
 
       # Stop new jobs arriving: close the stream (unblocking stream.each via
@@ -97,14 +95,35 @@ module Busybee
         nil
       end
 
-      # When buffered, join the pump thread and hand back the jobs still buffered.
-      # A pump error like NoMemoryError says to exit immediately, so each handback
-      # declines and the engine's activation timeout returns those jobs.
+      # When buffered, join the pump and hand back its job and the buffered ones.
+      # After a pump error like NoMemoryError each declines: activation timeouts return them.
       def drain_on_shutdown
         return unless buffer?
 
         @pump_thread&.join(teardown_seconds_left)
+        hand_back_job_the_pump_holds
         handle_remaining_jobs_in_buffer
+      end
+
+      # Hands back the job a pump still in on_job_activated holds unbuffered, once the
+      # drain's join gives up on it. The teardown closed the stream, so none follows.
+      def hand_back_job_the_pump_holds
+        held = @job_handoff_lock.synchronize { @pump_job if @pump_job && take_job(@pump_job) } # one hold: read and take
+        handle_shutdown_job(held) if held
+      end
+
+      # The pump's job between its reading and its buffering goes to whichever
+      # takes it first: the buffer, its activation's own handback, or a drain
+      # done waiting for the pump. Every other job is the caller's.
+      def take_job(job)
+        return true unless buffer?
+
+        @job_handoff_lock.synchronize do # re-entered from the pump and drain; activate_job's handback takes it fresh
+          next true unless job.equal?(@pump_job)
+          next false if job.equal?(@pump_job_taken)
+
+          @pump_job_taken = job
+        end
       end
 
       def current_buffer_size = @buffered_job_count&.value
@@ -133,7 +152,7 @@ module Busybee
 
       def run_with_buffer
         @pump_thread = Thread.new { pump_stream_into_buffer }
-        process_buffered_jobs(blocking: true)
+        process_buffered_jobs
         raise_exit_error
       end
 
@@ -174,18 +193,16 @@ module Busybee
         stop!(reason: ending_reason(otherwise: :gateway_closed)) unless closed_by_sibling?
       end
 
-      # Pump the stream into the buffer until stopped. Whatever ends it, whatever
-      # its class, goes to end_pump under its discerned reason (Shutdown→:unhealthy,
-      # gRPC→:gateway_error, else :crash), ahead of the ensure's default. Clean
-      # closes arrive as Cancelled and are absorbed.
+      # Pump the stream into the buffer until it closes, a job read as a stop begins
+      # included. An error ending it goes to end_pump; a clean close is absorbed.
       def pump_jobs
         delay = @runtime_config.buffer_throttle
 
         each_streamed_job do |job|
-          break if intake_closed?
-
+          @streamed_job_count.increment
+          @job_handoff_lock.synchronize { @pump_job = job }
           activate_job(job, source: :stream, buffered: true)
-          buffer_job(job)
+          @job_handoff_lock.synchronize { buffer_job(job) if take_job(job) } # unless the drain took it, as one step
           sleep(Busybee::Durations.seconds_from(delay)) if delay
         end
       end
@@ -212,24 +229,18 @@ module Busybee
       # Reentrant, so a claim's own record may take it again.
       def synchronize_claim(&) = @stop_lock.synchronize(&)
 
-      # Process jobs from the buffer.
-      # blocking: false drains all currently-buffered jobs, returns if/when empty.
-      # blocking: true blocks on pop until :stop sentinel or intake_closed?.
-      def process_buffered_jobs(blocking:)
+      # The main thread's one place to work the buffer, until intake closes. With
+      # a deadline (monotonic seconds) it also returns once that has passed with
+      # the buffer empty; a deadline already past works what is buffered now.
+      def process_buffered_jobs(wait_until: nil)
         loop do
           break if intake_closed?
 
-          job = @job_buffer.pop(!blocking)
-          break if job == :stop
+          job = @job_buffer.pop(timeout: wait_until && [wait_until - monotonic_now, 0].max)
+          break if job.nil? || job == :stop # nil: due, nothing buffered
 
           @buffered_job_count.decrement # a real job has left the buffer
-          if intake_closed?
-            handle_shutdown_job(job)
-          else
-            execute_job(job)
-          end
-        rescue ThreadError
-          break # buffer empty (non-blocking only)
+          intake_closed? ? handle_shutdown_job(job) : execute_job(job)
         rescue Busybee::Worker::Shutdown => e
           declare_unhealthy(e)
         end

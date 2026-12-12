@@ -71,6 +71,10 @@ module Busybee
       @default_polling_request_timeout || Defaults::DEFAULT_POLLING_REQUEST_TIMEOUT_MS
     end
 
+    def default_max_poll_backoff
+      @default_max_poll_backoff || Defaults::DEFAULT_MAX_POLL_BACKOFF_MS
+    end
+
     def default_message_ttl
       @default_message_ttl || Defaults::DEFAULT_MESSAGE_TTL_MS
     end

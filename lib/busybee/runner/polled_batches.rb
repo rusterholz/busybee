@@ -7,7 +7,7 @@ require "busybee/logging"
 
 module Busybee
   class Runner
-    # For runners that fetch by polling (Polling, and Hybrid's backlog drain): a
+    # For runners that fetch by polling (Polling, and Hybrid's polls): a
     # kill partway through a fetched batch leaves its unstarted jobs to the
     # engine's timeout, and says so, uncounted.
     #
