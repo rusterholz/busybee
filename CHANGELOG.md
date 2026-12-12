@@ -50,7 +50,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - A multi-worker process stops taking jobs on every worker as soon as any worker's stop begins, leaving each only the `perform` it has in progress
   - Also `config.x.busybee.shutdown_wait_timeout` and top-level YAML
 
-- **Dropped Connections Can't Stall a Stream** – HTTP/2 keepalive pings surface a silently dropped streaming connection as a recoverable gateway error:
+- **Dropped Connections Can't Stall a Stream** – HTTP/2 keepalive pings surface a silently dropped connection as a gateway error within about one interval plus one timeout (65 seconds at the defaults), so the worker stops and your orchestrator's restart reconnects it, instead of waiting on a dead stream forever:
+  - Calls with no deadline, such as completing or failing a job, end the same way
   - On by default; tune with `Busybee.grpc_keepalive_interval` (45 seconds) and `Busybee.grpc_keepalive_timeout` (20 seconds), or set both to `false`
 
 - **Structured Logs** – Every line follows your `log_format` and starts with `[busybee]`, so one parser handles them all:
@@ -130,6 +131,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
+- **Credentials Can Be Built by Hand** – `Busybee::Credentials::Insecure`, `TLS`, `OAuth` and `CamundaCloud` are available after `require "busybee"`, so `Credentials::TLS.new(...)` works without a `NameError`
 
 ### Breaking Changes:
 

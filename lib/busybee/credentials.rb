@@ -108,12 +108,10 @@ module Busybee
       end
 
       def build_insecure(cluster_address: nil, **_)
-        require "busybee/credentials/insecure"
         Insecure.new(cluster_address: cluster_address)
       end
 
       def build_tls(cluster_address: nil, certificate_file: nil, **_)
-        require "busybee/credentials/tls"
         TLS.new(cluster_address: cluster_address, certificate_file: certificate_file)
       end
 
@@ -127,7 +125,6 @@ module Busybee
         certificate_file: nil,
         **_
       )
-        require "busybee/credentials/oauth"
         OAuth.new(
           cluster_address: cluster_address,
           token_url: token_url,
@@ -139,9 +136,8 @@ module Busybee
         )
       end
 
-      # NOTE: cluster_address is intentionally omitted - CamundaCloud constructs it from cluster_id and region
+      # Takes no cluster_address: CamundaCloud derives it from cluster_id and region.
       def build_camunda_cloud(client_id: nil, client_secret: nil, cluster_id: nil, region: nil, scope: nil, **_) # rubocop:disable Metrics/ParameterLists
-        require "busybee/credentials/camunda_cloud"
         CamundaCloud.new(
           client_id: client_id,
           client_secret: client_secret,
@@ -151,20 +147,18 @@ module Busybee
         )
       end
 
-      # Attempt to extract credentials from environment variables, if present.
+      # build's params when the caller gave none, for autodetection to choose a type
+      # from; a blank variable counts as unset.
       def extract_possible_credential_params_from_env
         {
-          # Camunda Cloud params
-          client_id: ENV.fetch("CAMUNDA_CLIENT_ID", nil),
+          client_id: ENV.fetch("CAMUNDA_CLIENT_ID", nil), # Camunda Cloud, and OAuth's id and secret
           client_secret: ENV.fetch("CAMUNDA_CLIENT_SECRET", nil),
           cluster_id: ENV.fetch("CAMUNDA_CLUSTER_ID", nil),
           region: ENV.fetch("CAMUNDA_CLUSTER_REGION", nil),
-          # OAuth params
-          token_url: ENV.fetch("ZEEBE_TOKEN_URL", nil),
+          token_url: ENV.fetch("ZEEBE_TOKEN_URL", nil), # OAuth
           audience: ENV.fetch("ZEEBE_AUDIENCE", nil),
           scope: ENV.fetch("ZEEBE_SCOPE", nil),
-          # TLS params
-          certificate_file: ENV.fetch("ZEEBE_CERTIFICATE_FILE", nil)
+          certificate_file: ENV.fetch("ZEEBE_CERTIFICATE_FILE", nil) # TLS
         }.reject { |_, value| value.blank? }
       end
     end
@@ -199,20 +193,18 @@ module Busybee
 
     private
 
-    # Not user-tunable — pinned to the values keepalive needs to actually work.
-    # permit_without_calls lets pings flow with no RPC in flight (parity with other
-    # Zeebe clients; the open stream already counts as one). max_pings_without_data 0
-    # is load-bearing: its default (2) makes the core stop pinging after two pings
-    # with no data written — which is exactly an idle activation stream, so keepalive
-    # would silently disarm itself in the one scenario it exists for.
-    KEEPALIVE_PERMIT_WITHOUT_CALLS = 1
+    # Not user-tunable: pinned to the values keepalive needs to work.
+    # permit_without_calls 0: no pings with no call in flight, so an idle client stays
+    # under the gateway's ping limit; an open job stream is a call and keeps pinging.
+    # max_pings_without_data 0 is load-bearing: its default (2) stops the pings after
+    # two with no data written, which is exactly an idle job stream.
+    KEEPALIVE_PERMIT_WITHOUT_CALLS = 0
     KEEPALIVE_MAX_PINGS_WITHOUT_DATA = 0
     private_constant :KEEPALIVE_PERMIT_WITHOUT_CALLS, :KEEPALIVE_MAX_PINGS_WITHOUT_DATA
 
-    # HTTP/2 keepalive channel args from the gem-level knobs, or {} when disabled.
-    # Both knobs false disables it; exactly one false is an incoherent half-config
-    # and raises. Resolved here (stub-build time) rather than in the setters, which
-    # are assigned one at a time during configure and would cross-check too early.
+    # The channel args grpc_stub opens its channel with: keepalive from the gem-level
+    # knobs, or {} when both are false. Exactly one false raises ArgumentError, here at
+    # stub-build time, since configure assigns the knobs one at a time.
     def keepalive_channel_args
       interval = Busybee.grpc_keepalive_interval
       timeout = Busybee.grpc_keepalive_timeout
@@ -224,10 +216,16 @@ module Busybee
               "got interval=#{interval.inspect}, timeout=#{timeout.inspect}"
       end
 
+      timeout_ms = Busybee::Durations.milliseconds_from(timeout)
       { "grpc.keepalive_time_ms" => Busybee::Durations.milliseconds_from(interval),
-        "grpc.keepalive_timeout_ms" => Busybee::Durations.milliseconds_from(timeout),
+        "grpc.keepalive_timeout_ms" => timeout_ms,
+        "grpc.http2.ping_timeout_ms" => timeout_ms, # ack wait on grpc 1.81.1, 1.85.0, 1.86.0 (60 s without it)
         "grpc.keepalive_permit_without_calls" => KEEPALIVE_PERMIT_WITHOUT_CALLS,
         "grpc.http2.max_pings_without_data" => KEEPALIVE_MAX_PINGS_WITHOUT_DATA }
     end
   end
 end
+
+require "busybee/credentials/insecure"
+require "busybee/credentials/oauth"
+require "busybee/credentials/tls"

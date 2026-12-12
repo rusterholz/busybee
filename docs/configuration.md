@@ -241,7 +241,7 @@ Busybee.backpressure_statuses = %i[resource_exhausted unavailable]
 
 ### GRPC Keepalive
 
-HTTP/2 keepalive pings on the gRPC channel. Their purpose is the streaming worker's job-activation stream: it has no request deadline, so a transport that dies silently (a suspended host, a connection reset a proxy swallowed) would otherwise leave the worker blocked on the stream forever, healthy to a liveness probe but activating nothing. Keepalive pings detect the dead transport and raise it as a gateway error the runner recovers from. Busybee's other calls, such as completing or failing a job, carry no deadline either, so keepalive is what ends a wait on a dead transport for them too: within about one interval plus one timeout. Enabled by default.
+HTTP/2 keepalive pings on the gRPC channel. Their purpose is the streaming worker's job-activation stream: it has no request deadline, so a transport that dies silently (a suspended host, a connection reset a proxy swallowed) would otherwise leave the worker blocked on the stream forever, healthy to a liveness probe but activating nothing. Keepalive pings detect the dead transport and surface it as a gateway error, and the worker stops with `gateway_error`: your orchestrator's restart is the reconnect (see [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away)). Busybee's other calls, such as completing or failing a job, carry no deadline either, so keepalive is what ends a wait on a dead transport for them too. Either way, the wait ends within about one interval plus one timeout of the transport going silent: 65 seconds at the defaults. Enabled by default.
 
 Both knobs take a [duration](#how-busybee-reads-durations); `nil` restores the default. Setting **both** to `false` disables keepalive; setting only one is an error.
 
@@ -260,7 +260,7 @@ Busybee.grpc_keepalive_interval = 60.seconds
 
 #### `grpc_keepalive_timeout`
 
-How long a ping waits for its acknowledgement before the transport is declared dead.
+How long a ping waits for its acknowledgment before the transport is declared dead.
 
 | | |
 |--|--|
