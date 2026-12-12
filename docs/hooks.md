@@ -92,8 +92,18 @@ Job hooks get the **live Job** because they are a control seam where middleware 
 
 All three carriers expose the same pair of projections, so one observation pattern works everywhere:
 
-- **`context_tags`**: a low-cardinality Hash, safe to use as **metric labels**. Identity and outcome only: job type, worker class, status, error class name. Nothing unbounded.
+- **`context_tags`**: a low-cardinality Hash, safe to use as **metric labels**: names (job type, BPMN process and element ids, worker class and mode, RPC) and outcomes (status, stop reason, gRPC status, error class name). High-cardinality values such as keys, counts, timestamps, the hostname and messages are in its sibling, `logging_context`. A key with no value is left out.
 - **`logging_context`**: a high-cardinality superset of `context_tags`, meant for **structured log fields**: keys, timestamps, durations, counters, and an error as `error_class` and `error_message`. A job's `logging_context` never carries its `result`, which holds workflow-instance data; log what you need from it deliberately. It is also what busybee's own JSON log lines carry for the job, worker or call they concern.
+
+Each carrier's `context_tags` keys:
+
+| Carrier | `context_tags` keys |
+|---------|---------------------|
+| `Job` | `job_type`, `bpmn_process_id`, `element_id`, `worker_class`, `source`, `buffered`, `status`, `error_class` |
+| `Worker::Status` | `worker_class`, `job_type`, `worker_mode`, `reason`, `error_class` |
+| `Client::Call` | `rpc`, `status`, `grpc_status`, `error_class` |
+| `Client::Call` inside a running worker | adds `worker_class`, `job_type`, `worker_mode` |
+| `Client::Call` made with a job | adds `job_type`, `bpmn_process_id`, `element_id`, `source` |
 
 ```ruby
 config.on_job_executed do |job|
@@ -208,7 +218,7 @@ Two details to keep straight:
 - **Name matchers don't see ancestry.** `error: "StandardError"` matches only an error whose class is literally named `StandardError`; to match a hierarchy, pass the Class itself. This mirrors `rescue`: hierarchy matching needs the live constant.
 - With **no error present**, only `false` matches; every other matcher requires an error to exist.
 
-The carriers also expose an `error_class` *reader*, which exists for projections (a class name makes a good metric label); filtering always goes through `error:`, matched against the exception itself.
+Each carrier also has an `error_class` reader (the error's Class, or nil). Its name is the `error_class` label of [`context_tags`](#metrics-and-logs-the-two-projections). Filtering always goes through `error:`, matched against the exception itself.
 
 ### Filter Scope by Moment
 
@@ -443,7 +453,7 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 
 `job.worker_status` is how job hooks see worker-level gauges (buffer depth, job counters) continuously, rather than only at the four worker-lifecycle moments.
 
-**Outcome:** `job.status`, `job.result`, `job.error`, `job.error_message`, `job.error_code`, and the predicates (`ready?`, `complete?`, `failed?`, `error?`, `resolved?`).
+**Outcome:** `job.status`, `job.result`, `job.error`, `job.error_class`, `job.error_message`, `job.error_code`, and the predicates (`ready?`, `complete?`, `failed?`, `error?`, `resolved?`).
 
 **Timestamps:** each lifecycle moment, readable as UTC (default) or monotonic (`job.executed_at(:monotonic)`); `nil` until stamped:
 
@@ -619,7 +629,7 @@ The `rpc` values mirror the engine's gateway API:
 | Process control | `:create_process_instance`, `:cancel_process_instance`, `:assign_process_instance_business_id`, `:deploy_resource` |
 | Variables & incidents | `:set_variables`, `:resolve_incident` |
 
-Correlation is automatic: a call made during `perform` (including automatic completion/failure, and `job.complete!` from any thread) carries its `call.job`, and any call made inside a running worker carries `call.worker_status`. A fetch call that precedes any job carries only the worker. The call's own `context_tags`/`logging_context` fold in a curated slice of both identities, so tagging a metric with `call.context_tags` already says which worker and job type produced it.
+Correlation is automatic: a call made during `perform` (including automatic completion/failure, and `job.complete!` from any thread) carries its `call.job`, and any call made inside a running worker carries `call.worker_status`, a worker hook's carrying the status that hook received. A fetch call that precedes any job carries only the worker. The call's own `context_tags`/`logging_context` fold in a curated slice of both identities, so tagging a metric with `call.context_tags` already says which worker and job type produced it.
 
 ### Changing the Request Before It's Sent
 

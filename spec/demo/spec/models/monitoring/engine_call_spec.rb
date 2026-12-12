@@ -29,7 +29,7 @@ RSpec.describe Monitoring::EngineCall, :busybee do
       expect(described_class.sole).to have_attributes(
         rpc: "complete_job", status: "succeeded", grpc_status: "ok", error_class: nil,
         worker_class: "Oms::UpdateOrderStatusWorker", job_type: "update_order_status",
-        worker_mode: "hybrid", bpmn_process_id: "ship-order", source: nil
+        worker_mode: "hybrid", bpmn_process_id: "ship-order", element_id: job(476).element_id, source: nil
       )
     end
 
@@ -40,7 +40,7 @@ RSpec.describe Monitoring::EngineCall, :busybee do
 
       expect(described_class.sole).to have_attributes(
         worker_name: Busybee.worker_name, job_key: 476, process_instance_key: recorded.job.process_instance_key,
-        element_id: recorded.job.element_id, attempts: 1, network_ms: recorded.network_ms,
+        attempts: 1, network_ms: recorded.network_ms,
         total_ms: recorded.total_ms, seq: 1.0, at: be_within(0.001).of(recorded.resolved_at)
       )
       expect(recorded.network_ms).to be > 0
