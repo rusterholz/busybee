@@ -7,6 +7,7 @@ require "busybee/configure"
 require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
+require "busybee/runner/app_boundary"
 require "busybee/runner/exit_immediately"
 require "busybee/runner/handback"
 require "busybee/runner/stopping"
@@ -176,7 +177,7 @@ module Busybee
       job.timestamps.stamp!(:activated_at)
       job.set_context(source: source, buffered: buffered, worker_class: @worker_class)
       Logging.debug("Activated #{job.type} job ##{job.key}", job)
-      with_fresh_worker_status(job) { Hooks.run(:on_job_activated, job, safe: true) } unless job_hooks_skipped?
+      fire_job_hooks(:on_job_activated, job) unless job_hooks_skipped?
     rescue Busybee::Worker::Shutdown => e
       declare_unhealthy(e)
       handle_shutdown_job(job) if take_job(job) # a drain done waiting may have handed it back
@@ -195,12 +196,22 @@ module Busybee
       Client::Call.with_worker_status(job.worker_status, &)
     end
 
-    # Runs an activated job: perform_job inside the around_job_execution chain,
-    # then, whatever it raised (run_chain's Shutdown re-raise included), stamps
+    # A job hook's firing outside the job's unit of work, in a host-app boundary of its own.
+    def fire_job_hooks(type, job, error: nil)
+      AppBoundary.around("job.busybee") do
+        with_fresh_worker_status(job, error: error) { Hooks.run(type, job, safe: true) }
+      end
+    end
+
+    # Runs an activated job, its whole unit of work in one host-app boundary.
+    def execute_job(job) = AppBoundary.around("job.busybee") { run_unit_of_work(job) }
+
+    # execute_job's: perform_job inside the around_job_execution chain, then,
+    # whatever it raised (run_chain's Shutdown re-raise included), stamps
     # executed_at and fires on_job_executed. The chain always descends, even for
     # a job a hook already resolved: middleware brackets every activated job, and
     # only the innermost gate decides whether work happens.
-    def execute_job(job)
+    def run_unit_of_work(job)
       with_fresh_worker_status(job) do
         Hooks.run_chain(:around_job_execution, job, safe: true) do
           warn_of_late_start(job)

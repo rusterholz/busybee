@@ -3,6 +3,7 @@
 require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
+require "busybee/runner/app_boundary"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -68,7 +69,7 @@ module Busybee
       # closing moments run here before it propagates. A Shutdown meeting a stop
       # under way is post-stop, the start aborted all the same: false.
       def fire_worker_started
-        Hooks.run(:on_worker_started, worker_status, safe: true)
+        fire_worker_hooks(:on_worker_started, worker_status)
         true
       rescue Busybee::Worker::Shutdown => e
         won = declare_unhealthy(e)
@@ -89,7 +90,12 @@ module Busybee
 
         @worker_timestamps.stamp!(stamp)
         @teardown_moment.set(type.to_s)
-        contain_teardown_hooks(type) { Hooks.run(type, worker_status(error: error), safe: true) }
+        contain_teardown_hooks(type) { fire_worker_hooks(type, worker_status(error: error)) }
+      end
+
+      # A worker moment's firing, T0 to T3, in a host-app boundary of its own.
+      def fire_worker_hooks(type, status)
+        AppBoundary.around("worker.busybee") { Hooks.run(type, status, safe: true) }
       end
 
       # The ensure's other door: a failing wire call would otherwise skip the

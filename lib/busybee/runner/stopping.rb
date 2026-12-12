@@ -5,7 +5,6 @@ require "concurrent"
 
 require "busybee/durations"
 require "busybee/grpc/error"
-require "busybee/hooks"
 require "busybee/logging"
 require "busybee/runner/teardown_clock"
 require "busybee/worker/shutdown"
@@ -90,7 +89,7 @@ module Busybee
           cease_intake # before the line, whose write may be slow, and before T1 fires (close-before-fire)
           Logging.info("Stopping #{logged_worker_name} (#{@stop_reason.get})", lifecycle_carrier)
           t1 = :on_worker_stop_requested
-          contain_teardown_hooks(t1) { Hooks.run(t1, worker_status, safe: true) }
+          contain_teardown_hooks(t1) { fire_worker_hooks(t1, worker_status) }
         ensure
           @stop_announced.set # the teardown waits on it, so T1 also comes before T2
         end
