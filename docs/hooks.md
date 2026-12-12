@@ -629,7 +629,7 @@ The `rpc` values mirror the engine's gateway API:
 | Process control | `:create_process_instance`, `:cancel_process_instance`, `:assign_process_instance_business_id`, `:deploy_resource` |
 | Variables & incidents | `:set_variables`, `:resolve_incident` |
 
-Correlation is automatic: a call made during `perform` (including automatic completion/failure, and `job.complete!` from any thread) carries its `call.job`, and any call made inside a running worker carries `call.worker_status`, a worker hook's carrying the status that hook received. A fetch call that precedes any job carries only the worker. The call's own `context_tags`/`logging_context` fold in a curated slice of both identities, so tagging a metric with `call.context_tags` already says which worker and job type produced it.
+Correlation is automatic: a call made during `perform` (including automatic completion/failure, and `job.complete!` from any thread) carries its `call.job`, and any call made inside a running worker carries `call.worker_status`; a call from a worker hook carries the status that hook received. A fetch call that precedes any job carries only the worker. The call's own `context_tags`/`logging_context` fold in a curated slice of both identities, so tagging a metric with `call.context_tags` already says which worker and job type produced it.
 
 ### Changing the Request Before It's Sent
 
