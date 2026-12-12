@@ -8,7 +8,7 @@ RSpec.describe Busybee::Testing::HookRegistry do
   # The gem registers no hooks of its own, so isolating is enough for a clean slate.
   around { |example| described_class.isolated { example.run } }
 
-  def run(type) = Busybee::Hooks.run(type, nil)
+  def run(type) = Busybee::Hooks.run(type, build_test_job)
 
   describe ".isolated" do
     it "discards registrations made inside the block" do

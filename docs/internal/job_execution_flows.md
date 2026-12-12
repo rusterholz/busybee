@@ -53,11 +53,11 @@ TIMESTAMP: perform_started_at
    - `Worker.perform_job(job)`:
      - TIMESTAMP: `execution_started_at`.
      - `job.set_context(worker: instance)` captures the worker instance on `Activation` so hooks can see it.
-6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what make the perform-like moments fire exactly when perform is attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
+6. `run_hooked_perform(instance)`: **every step here is gated on `job.ready?`, asked afresh at each one.** The gates are what keep every perform-like hook off a job settled before perform was attempted; a hook that resolves the job stops everything below it, and an invalid job stops at the first gate that follows validation.
    - GATE: `job.ready?`, false only if step 2 or step 4 already resolved the job.
    - VALIDATION: required inputs (errors here propagate, jumping to Variant C and failing the job).
-   - GATE: `job.ready?`.
-   - HOOKS: `before_perform` (unsafe: errors propagate, jump to Variant C, and fail the job, as if they were from inside perform). May resolve the job → **Variant F**.
+   - GATE: `job.ready?` (in `run_perform_hooks`), then again before each `before_perform` hook (in `Hooks.run`): once one resolves the job, every hook registered after it is skipped.
+   - HOOKS: `before_perform`, in registration order, each behind that gate (unsafe: errors propagate, jump to Variant C, and fail the job, as if they were from inside perform). May resolve the job → **Variant F**.
    - GATE: `job.ready?`, false if `before_perform` just resolved, in which case the `around_perform` chain is not entered at all.
    - HOOKS: `around_perform` middleware, portions before yield (unsafe: errors propagate, jump to Variant C, and fail the job). May resolve the job → **Variant F**.
 7. Inside the `around_perform` middleware chain core:
@@ -430,13 +430,16 @@ A job hook may call `complete!` / `fail!` / `throw_bpmn_error!`. That is the sup
 
 **The rule in one line: the chain always descends, and `ready?` decides whether work happens.** The middleware chain is never skipped and never canceled: a hook that returns without calling `perform.call` gets a forced continuation and a warning, in both `Chain.build_safe` and `Chain.build_propagating`. What a short-circuit changes is not the shape of the traversal but whether each gated step finds anything left to do.
 
-**Which moments are gated, and why those.** `validate_inputs!`, `before_perform`, the `around_perform` chain, and `timed_perform` each ask `job.ready?` at the moment they arrive; `after_perform` asks only `perform_started_at`. Together these give one invariant: **perform-like hooks fire exactly when perform is attempted.** Input validation is a precondition of the work, not a member of the perform triple, so an invalid job doesn't get the triple either (see the note at the end of this section). The system-lifecycle hooks (`on_job_activated`, `around_job_execution`, `on_job_executed`) are ungated and fire for every job that was activated, whatever became of it. They are where a short-circuited job is observed.
+**Which moments are gated, and why those.** `validate_inputs!`, each `before_perform` hook, the `around_perform` chain, and `timed_perform` each ask `job.ready?` at the moment they arrive; `after_perform` asks only `perform_started_at`. Together these give one invariant: **no perform-like hook fires on a job settled before perform was attempted.** Input validation is a precondition of the work, not a member of the perform triple, so an invalid job doesn't get the triple either (see the note at the end of this section). The system-lifecycle hooks (`on_job_activated`, `around_job_execution`, `on_job_executed`) are ungated and fire for every job that was activated, whatever became of it. They are where a short-circuited job is observed.
 
 **Reporting.** `Worker.log_short_circuit` emits one `:info` line when the job settled without perform being attempted:
 
 ```
 [busybee] Skipping perform for <type> job #<key>, already resolved by a hook
+[busybee] Skipping perform and one or more perform hooks for <type> job #<key>, already resolved by a hook
 ```
+
+The second form appears when a matching perform-family hook didn't fire: a later `before_perform` that `Hooks.run` skipped, an `around_perform` in a chain that was never entered, or any `after_perform`, which never fires here. Hooks that never got the chance are matched by `Hooks.would_fire?`, which reads `status:` and `error:` filters on `before_perform` and `around_perform` as met, since those can only ever see a ready job; `after_perform` filters are matched against the job as it settled.
 
 It fires from `run_hooked_perform`'s non-raising path, which is what separates a deliberate short-circuit from an invalid job; the latter leaves by way of `MissingInput` and is reported as a failure instead. There is no single gate every short-circuit passes through (skipping the `around_perform` chain means perform's own gate is never evaluated), which is why the line lives at the end of the method rather than at a gate.
 
@@ -449,10 +452,11 @@ HOOK: before_perform (unsafe), calls job.complete!(vars)
 GRPC: job completed (engine sees it as completed)
 TIMESTAMP: resolved_at
 STATUS CHANGE: -> complete
+-- later before_perform hooks skipped --
 -- around_perform chain not entered --
 -- perform not attempted; no perform_started_at --
 -- after_perform does not fire --
-LOG: info, perform skipped
+LOG: info, perform skipped (and perform hooks, if any matched)
 MIDDLEWARE: around_job_execution finish (safe)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
@@ -465,8 +469,9 @@ HOOK: on_job_executed (safe)
   - HOOKS: `before_perform`. The hook calls `job.complete!(vars)`; `ensure_resolvable!` finds the job `:ready` and permits it.
     - `resolution.set_result(vars)`: the result axis is unclaimed, so the hook's variables are what the engine receives.
     - GRPC CALL: `client.complete_job(key, vars:)`. TIMESTAMP: `resolved_at`. STATUS CHANGE: `-> complete`.
-  - GATE: `job.ready?` is now false, so the `around_perform` chain **is not entered at all**: no pre-yield middleware, no core, no post-yield middleware.
-  - `log_short_circuit(job)` fires: resolved, and `perform_started_at` is nil.
+  - GATE (in `Hooks.run`): `job.ready?` is false before the next `before_perform` hook, so it and every hook registered after it are skipped; `run` returns how many. A second gate that would have called `fail!` never runs, so no `JobAlreadyHandled`.
+  - GATE: `job.ready?` is still false, so the `around_perform` chain **is not entered at all**: no pre-yield middleware, no core, no post-yield middleware.
+  - `log_short_circuit` fires: resolved, and `perform_started_at` is nil. It names skipped perform hooks if `run` skipped any, or a matching `around_perform` or `after_perform` is registered.
   - `complete_automatically` returns immediately (`job.ready?` is false), so there is no second completion.
   - `run_perform_envelope`'s ensure: `after_perform` does **not** fire: `perform_started_at` is nil, so perform was never attempted and no perform-like hook belongs here.
   - MIDDLEWARE: `around_job_execution` finish (safe), unaffected; it brackets every activated job.
@@ -477,7 +482,7 @@ HOOK: on_job_executed (safe)
 
 The chain **was** entered (the gate before it saw a ready job), so the resolving middleware's own pre-yield code ran. Everything after it stands down: inner middleware links still run (the chain descends), but the core's own gate finds the job resolved and skips `timed_perform`, so `perform_started_at` is never stamped. Post-yield halves of every link run as normal: they are ordinary Ruby returning through the stack.
 
-From here, **the trace continues as F1** from "`log_short_circuit(job)` fires".
+From here, **the trace continues as F1** from "`log_short_circuit` fires", where only a matching `after_perform` can name skipped hooks: every `before_perform` and `around_perform` hook ran.
 
 Distinguishing detail: if the resolving hook returns *without* calling `perform.call`, the forced continuation runs the rest of the chain anyway and logs the "returned without yielding" warning. The warning fires for a short-circuit too: resolving is the idiom, skipping the yield is not, and the two are independent choices.
 
@@ -499,7 +504,7 @@ Perform ran and returned, so this is not a short-circuit at all: the work happen
 
 The job is resolved before `Worker.perform_job` is ever called. `execute_job` still descends (the `around_job_execution` chain runs, `perform_job` runs), and every gate inside `run_hooked_perform` finds the job resolved, so **`validate_inputs!` does not run either**. That last part matters: without the gate, an invalid job that a hook had legitimately short-circuited would raise `MissingInput`, and `handle_perform_exception` sets the error axis unconditionally, so observers would see a failure that never happened.
 
-From here, **the trace continues as F1** from "`log_short_circuit(job)` fires".
+From here, **the trace continues as F1** from "`log_short_circuit` fires", where any matching hook of the perform triple names skipped hooks: none of them ran.
 
 Thread note for `on_job_activated`: under buffered streaming this hook fires on the **pump thread**, so a resolution from it is a wire call from that thread. The job then sits in the buffer before a runner thread takes it, so the resolution lands first. Nothing guards a hook that resolves *asynchronously*.
 
