@@ -102,9 +102,8 @@ module Busybee
         return if undeclared.empty?
 
         names = undeclared.map { |k| ":#{k}" }.join(", ")
-        raise Busybee::UndeclaredOutput,
-              "Undeclared outputs for #{config.job_type} worker: #{names}. " \
-              "Declare with `output :name` or set `strict_outputs false`"
+        raise Busybee::UndeclaredOutput, "Undeclared outputs for #{config.job_type} worker: #{names}. " \
+                                         "Declare with `output :name` or set `strict_outputs false`"
       end
 
       private
@@ -127,16 +126,20 @@ module Busybee
 
       # perform and its automatic resolution: auto-complete on success, or, on
       # perform's error, handle_perform_exception's auto-fail and escalation.
+      # Both run past perform's rescue, so nothing they raise takes perform's
+      # error as its cause.
       def perform_and_resolve(job)
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
+        begin
+          result = run_hooked_perform(instance)
+        rescue StandardError, Shutdown => e
+          error = e
+        end
+        return handle_perform_exception(job, error) if error
 
-        result = run_hooked_perform(instance)
-      rescue StandardError, Shutdown => e
-        handle_perform_exception(job, e)
-      else
-        complete_automatically(job, result, configuration) # outside the rescue: its failure never fails the job
+        complete_automatically(job, result, configuration) # its failure never fails the job
         result
       end
 
@@ -157,8 +160,7 @@ module Busybee
       def handle_perform_exception(job, exception)
         job._record_error(Shutdown.unwrap(exception))
         handle_failure(job, exception, configuration)
-        raise if exception.is_a?(Shutdown)
-        raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(exception, self)
+        escalate_unhealthy(exception)
       end
 
       # perform_and_resolve's usercode stage: input validation, then the perform
@@ -248,20 +250,19 @@ module Busybee
         job.complete!(completion_vars(result))
       rescue StandardError, Shutdown => e
         job._record_error(Shutdown.unwrap(e)) # on the error axis, so after_perform and on_job_executed see why
-        escalate_resolution_error(e)
+        escalate_unhealthy(e)
         Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
 
       def auto_completes?(job, config) = config.complete_job_on_success && job.ready?
       def completion_vars(result) = result.is_a?(Hash) ? result : {}
 
-      # A failed resolution call's escalation (complete_automatically,
-      # attempt_auto_fail): a Shutdown re-raises, a shutdown_on match raises one,
-      # anything else returns. Call it from a rescue, so a wrap takes the error as
-      # its cause.
-      def escalate_resolution_error(error)
+      # The one escalation for a job's error, from perform (handle_perform_exception)
+      # or a failed resolution call (complete_automatically, attempt_auto_fail):
+      # a Shutdown re-raises, a shutdown_on match raises one, anything else returns.
+      def escalate_unhealthy(error)
         raise error if error.is_a?(Shutdown)
-        raise Shutdown.new(worker_class: self) if Shutdown.triggered_by?(error, self)
+        raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
       def handle_failure(job, error, config)
@@ -279,7 +280,7 @@ module Busybee
       def attempt_auto_fail(job, error, config)
         job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)
       rescue StandardError => e
-        escalate_resolution_error(e)
+        escalate_unhealthy(e)
         Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)
       end
     end

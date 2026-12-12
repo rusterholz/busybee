@@ -200,7 +200,7 @@ bin/rails demo:run_orders[10]          # Quick smoke test
 
 **Expected timing**: At speed 1, each order takes roughly 30–60 seconds to complete. At speed 50, orders complete in ~1–2 seconds. The task uses a polling timeout of `count * 300 / speed` seconds (clamped to a minimum of 30s).
 
-**How outer busybee specs connect**: The busybee gem's Railtie specs already load the demo app's environment (`spec/demo/config/environment.rb`), under its `railtie_fixture` env, whose dummy `config.x.busybee` values they assert. The demo's own busybee settings live in `config/application.rb`, shared by the running stack and the test env. The rake task can be invoked from busybee's spec suite:
+**How outer busybee specs connect**: The busybee gem's Rails integration specs already load the demo app's environment (`spec/demo/config/environment.rb`), under its `railtie_fixture` env: dummy `config.x.busybee` values for the Railtie specs to assert, and an in-memory SQLite database for specs that need ActiveRecord. The demo's own busybee settings live in `config/application.rb`, shared by the running stack and the test env. The rake task can be invoked from busybee's spec suite:
 
 ```ruby
 system("cd spec/demo && bin/rails demo:run_orders[100]") or fail "Demo orders did not complete"

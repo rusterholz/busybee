@@ -121,6 +121,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **`not_to have_available_jobs` No Longer Passes on an Error** – Only `NoJobsAvailable` counts as no jobs; any other error raises through
 - **A Failing Worker Can No Longer Take a Container Down Quietly** – A worker dying of an error outside `StandardError` in a multi-worker process is logged, stops its siblings and ends the process
 - **A Deploy's Shutdown Stays Graceful** – A gateway error or unhealthy declaration during a stop is logged and reported to `on_worker_shutdown`, not raised as a crash; a backpressure backoff ends when a stop arrives; a job that reaches a streaming or hybrid worker as its stop begins is handed back rather than left for its `job_timeout`
+- **`shutdown_on` Catches the Errors ActiveRecord Wraps** – An error matches when it, or any error down its `cause` chain, is one you listed, so `shutdown_on PG::ConnectionBad` stops the worker whether ActiveRecord raises `ConnectionNotEstablished` at connect or `ConnectionFailed` mid-query
 - **A Streaming Worker Stops Even While It Connects** – A stop that arrives while the job stream opens takes effect at once
 - **An Unreachable Gateway Reads as a Gateway Error** – `Client#open_job_stream` raises `Busybee::GRPC::Error`, and the worker stops as `:gateway_error`
 - **A Worker Whose Stream Ends Takes the Process Down With It** – In a multi-worker process, the others stop too, so your orchestrator replaces the process

@@ -125,12 +125,11 @@ module Busybee
 
       def add_shutdown_on(*exception_classes)
         exception_classes.each do |klass|
-          unless klass.is_a?(Class) && klass <= StandardError
-            raise InvalidWorkerDefinition,
-                  "`shutdown_on` expects StandardError subclasses, got #{klass.inspect}"
-          end
-          refusal = Configure.gateway_error_refusal(klass, "`shutdown_on`")
+          refusal = Configure.shutdown_on_refusal(klass, "`shutdown_on`")
           raise InvalidWorkerDefinition, refusal if refusal
+          next if klass.is_a?(Class) && klass <= StandardError
+
+          raise InvalidWorkerDefinition, "`shutdown_on` expects StandardError subclasses, got #{klass.inspect}"
         end
 
         @shutdown_on |= exception_classes

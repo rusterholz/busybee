@@ -713,7 +713,7 @@ RSpec.describe Busybee do
 
     it "rejects Shutdown itself, which stops the worker without an entry" do
       expect { described_class.shutdown_on_errors = [Busybee::Worker::Shutdown] }.to raise_error(
-        ArgumentError, /shutdown_on_errors.*StandardError/
+        ArgumentError, /shutdown_on_errors doesn't accept Busybee::Worker::Shutdown: it stops the worker wherever/
       )
     end
 
