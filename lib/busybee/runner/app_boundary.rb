@@ -13,6 +13,8 @@ module Busybee
     module AppBoundary
       extend ExitImmediately
 
+      private_class_method(*ExitImmediately.instance_methods - [:exit_immediately?])
+
       PASS_THROUGH = ->(_source, &block) { block.call }
 
       @wrapper = PASS_THROUGH

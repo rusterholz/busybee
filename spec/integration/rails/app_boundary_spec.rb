@@ -69,7 +69,8 @@ RSpec.describe "the Rails executor around each unit of work", :rails do
     expect(cache).to eq([true, true, true])
   end
 
-  it "keeps a Shutdown that stops the worker out of the error reporter" do
+  # Before 7.2 the executor reports only StandardErrors, so this holds there with or without the carry.
+  it "keeps a Shutdown that stops the worker out of the error reporter, which reports every exception from 7.2 on" do
     worker = start_test_worker(worker_class { raise Busybee::Worker::Shutdown, "replica lag" })
     expect { worker.activate([build_test_job(type: "app_boundary", client: worker.client)]) }.
       to raise_error(Busybee::Worker::Shutdown)

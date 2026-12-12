@@ -79,4 +79,8 @@ RSpec.describe Busybee::Runner::AppBoundary do
       expect(entries).to be_empty
     end
   end
+
+  it "reads the fire alarm without offering to raise it" do
+    expect(described_class).not_to respond_to(:exit_immediately!, :exit_immediately_reason, :pulls_fire_alarm?)
+  end
 end
