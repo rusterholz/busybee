@@ -872,6 +872,7 @@ end
 - An error your hook raises propagates to the example.
 - At `before_perform`, a hook that resolves the job skips the ones registered after it, as in a worker. A job you build already resolved fires every one.
 - It fires only the moment you name, and only your hooks for it. `without_busybee_hooks` still applies; if it has silenced the moment entirely, `fire_busybee_hooks` raises rather than quietly running nothing.
+- In a Rails app, a job or worker moment fires inside your app's executor, as it does in a worker ([Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work)), so your hook sees fresh `Current` attributes, not ones your example set before the call. Call moments get no unit of work of their own, as in a worker.
 
 **Run the whole worker with `execute_worker`.** When the question is about your worker, with your middleware around it, `execute_worker` runs it the way a worker process does and every hook fires in the order shown in [Two Lifecycles, One Naming Rule](#two-lifecycles-one-naming-rule) and [The Four Moments](#the-four-moments). Subtract the ones that aren't the point of the spec with `without_busybee_hooks(:job, :worker, :call)`, or the `without_busybee_hooks:` metadata for a whole group, which works in any spec, tagged `:busybee` or not; your `perform` hooks keep wrapping `perform`. To see what your hooks do when the broker misbehaves, program the call on a `build_test_client`, as in `client.on(:complete_job) { raise GRPC::Unavailable }`, and build the job on that client.
 

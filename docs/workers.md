@@ -1177,6 +1177,8 @@ end
 
 Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives, and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
 
+In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
+
 ### Passing Your Own Jobs
 
 When you need so many variables or headers that passing them inline becomes unreadable, or you want to run several jobs through one worker, build them first and pass them in. `execute_worker` hands back what you gave it:

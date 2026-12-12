@@ -46,6 +46,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Each job starts with fresh `Current` attributes and the query cache on, and gives its database connection back when it ends
   - Your `around_job_execution` hooks, `perform` and `on_job_executed` share the job's unit of work; `on_job_activated`, `on_job_not_executed` and each worker hook get one of their own
   - A worker stopping through a `Busybee::Worker::Shutdown` never reaches `Rails.error` as an unhandled error
+  - `execute_worker` and `fire_busybee_hooks` run your code inside the executor too, so your specs see what production does; pass per-job data in job variables or `job.context`, not a `Current` set before the call
 
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
