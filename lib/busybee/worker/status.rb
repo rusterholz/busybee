@@ -70,18 +70,18 @@ module Busybee
           worker_class: worker_class.name,
           job_type: job_type,
           worker_mode: worker_mode,
-          worker_name: worker_name,
           reason: reason,
           error_class: error_class&.name
         }.compact
       end
 
-      # High-cardinality projection (log fields): a superset adding lifecycle
-      # timestamps, durations, counters, buffer gauges, and the error message.
+      # High-cardinality projection (log fields): a superset adding the worker_name,
+      # lifecycle timestamps, durations, counters, buffer gauges, and the error message.
       def logging_context
         context_tags.
           merge(timestamps.timestamp_hash).
           merge(
+            worker_name: worker_name,
             stop_duration_ms: stop_duration_ms,
             stop_latency_ms: stop_latency_ms,
             uptime_s: uptime_s,
