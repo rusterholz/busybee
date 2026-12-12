@@ -203,31 +203,37 @@ module Busybee
       end
     end
 
-    # Runs an activated job, its whole unit of work in one host-app boundary.
-    def execute_job(job) = AppBoundary.around("job.busybee") { run_unit_of_work(job) }
-
-    # execute_job's: perform_job inside the around_job_execution chain, then,
-    # whatever it raised (run_chain's Shutdown re-raise included), stamps
-    # executed_at and fires on_job_executed. The chain always descends, even for
-    # a job a hook already resolved: middleware brackets every activated job, and
-    # only the innermost gate decides whether work happens.
-    def run_unit_of_work(job)
-      with_fresh_worker_status(job) do
-        Hooks.run_chain(:around_job_execution, job, safe: true) do
-          warn_of_late_start(job)
-          @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
+    # Runs an activated job, its whole unit of work in one host-app boundary:
+    # perform_job inside the around_job_execution chain, then, whatever it raised
+    # (run_chain's Shutdown re-raise included), stamps executed_at and fires
+    # on_job_executed. The chain always descends, even for a job a hook already
+    # resolved: middleware brackets every activated job, and only the innermost
+    # gate decides whether work happens.
+    def execute_job(job)
+      AppBoundary.around("job.busybee") do
+        with_fresh_worker_status(job) do
+          Hooks.run_chain(:around_job_execution, job, safe: true) do
+            warn_of_late_start(job)
+            @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
+          end
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          error = e
+          raise
+        ensure
+          close_execution(job, error)
         end
-      rescue Exception => e # rubocop:disable Lint/RescueException
-        error = e
-        raise
-      ensure
-        exit_immediately!(reason: reason_for(error)) if error && pulls_fire_alarm?(error) # the first point it passes
-        job.timestamps.stamp!(:executed_at)
-        @total_job_count.increment
-        @failed_job_count.increment if job.failed?
-        # re-stamped, so the final activation stays observable and its gauges read as of completion
-        with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
       end
+    end
+
+    # execute_job's ensure, inside the job's boundary; error is what the job's
+    # unit of work raised, if anything.
+    def close_execution(job, error)
+      exit_immediately!(reason: reason_for(error)) if error && pulls_fire_alarm?(error) # the first point it passes
+      job.timestamps.stamp!(:executed_at)
+      @total_job_count.increment
+      @failed_job_count.increment if job.failed?
+      # re-stamped, so the final activation stays observable and its gauges read as of completion
+      with_fresh_worker_status(job) { Hooks.run(:on_job_executed, job, safe: true) } unless job_hooks_skipped?
     end
 
     # execute_job's, as a job starts: one that waited out its lease, in the buffer
