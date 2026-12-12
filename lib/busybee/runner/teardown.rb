@@ -93,9 +93,12 @@ module Busybee
         contain_teardown_hooks(type) { fire_worker_hooks(type, worker_status(error: error)) }
       end
 
-      # Every worker moment's firing: a call its hooks make carries the status they got.
+      # Every worker moment's firing: a call its hooks make carries the status they
+      # got, and no job, even when a stop from perform fires it inside the job's window.
       def fire_worker_hooks(type, status)
-        Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
+        Client::Call.with_job(nil) do
+          Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
+        end
       end
 
       # The ensure's other door: a failing wire call would otherwise skip the
