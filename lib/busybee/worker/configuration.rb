@@ -14,7 +14,7 @@ module Busybee
     class Configuration # rubocop:disable Metrics/ClassLength
       VALID_TYPES = %w[string integer decimal boolean datetime duration uuid null].freeze
       VALID_SOURCES = %i[variable header].freeze
-      VALID_POLLING_KWARGS = %i[max_jobs request_timeout].freeze
+      VALID_POLLING_KWARGS = %i[max_jobs request_timeout max_poll_backoff].freeze
       VALID_STREAMING_KWARGS = %i[buffer buffer_throttle].freeze
 
       # Represents a declared input (from variable, header, or both).
@@ -66,16 +66,11 @@ module Busybee
       end
 
       def polling_config=(kwargs)
-        unknown = kwargs.keys - VALID_POLLING_KWARGS
-        if unknown.any?
-          raise InvalidWorkerDefinition,
-                "Unknown polling config: #{unknown.map(&:inspect).join(', ')}. " \
-                "Valid: #{VALID_POLLING_KWARGS.map(&:inspect).join(', ')}"
-        end
-
-        # Negative is legal: -1 is Zeebe's "answer immediately, don't long-poll".
-        timeout = kwargs[:request_timeout]
+        validate_polling_keys!(kwargs)
+        timeout = kwargs[:request_timeout] # negative is legal: -1 is Zeebe's "answer immediately"
         kwargs[:request_timeout] = validate_duration!(:request_timeout, timeout) unless timeout.nil?
+        backoff = kwargs[:max_poll_backoff]
+        kwargs[:max_poll_backoff] = validate_duration!(:max_poll_backoff, backoff, positive: true) unless backoff.nil?
 
         @polling_config = kwargs
       end
@@ -262,6 +257,15 @@ module Busybee
         raise InvalidWorkerDefinition, "Output :#{name} is already declared"
       end
 
+      def validate_polling_keys!(kwargs)
+        unknown = kwargs.keys - VALID_POLLING_KWARGS
+        return if unknown.empty?
+
+        raise InvalidWorkerDefinition,
+              "Unknown polling config: #{unknown.map(&:inspect).join(', ')}. " \
+              "Valid: #{VALID_POLLING_KWARGS.map(&:inspect).join(', ')}"
+      end
+
       def validate_buffer_option!(kwargs)
         return if [true, false].include?(kwargs[:buffer])
 
@@ -295,8 +299,8 @@ module Busybee
 
       # The gem-wide duration contract (Durations), re-raised in the DSL's own
       # error vocabulary. Returns the value to assign (numeric Strings coerce).
-      def validate_duration!(attr, value)
-        Busybee::Durations.validate!(attr, value)
+      def validate_duration!(attr, value, positive: false)
+        positive ? Busybee::Durations.validate_positive!(attr, value) : Busybee::Durations.validate!(attr, value)
       rescue ArgumentError => e
         raise InvalidWorkerDefinition, e.message
       end

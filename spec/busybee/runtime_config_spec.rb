@@ -16,7 +16,7 @@ RSpec.describe Busybee::RuntimeConfig do
   # Save/restore gem-level config that tests may modify
   around do |example|
     saved = %i[
-      @default_worker_mode @default_backpressure_delay @default_buffer_throttle
+      @default_worker_mode @default_backpressure_delay @default_buffer_throttle @default_max_poll_backoff
       @shutdown_wait_timeout @log_format @worker_name @cluster_address
     ].to_h { |ivar| [ivar, Busybee.instance_variable_get(ivar)] }
     example.run
@@ -247,6 +247,32 @@ RSpec.describe Busybee::RuntimeConfig do
       end
     end
 
+    context "with max_poll_backoff precedence (4-level: RC per-worker → RC global → DSL → gem)" do
+      it "uses per-worker override" do
+        worker_class.polling max_poll_backoff: 8_000
+        config = described_class.new(
+          max_poll_backoff: 6_000,
+          workers: { "TestWorker" => { max_poll_backoff: 2_000 } }
+        )
+        expect(config.resolve_for(worker_class).max_poll_backoff).to eq(2_000)
+      end
+
+      it "uses global RC override" do
+        config = described_class.new(max_poll_backoff: 6_000)
+        expect(config.resolve_for(worker_class).max_poll_backoff).to eq(6_000)
+      end
+
+      it "falls back to worker DSL" do
+        worker_class.polling max_poll_backoff: 8_000
+        expect(described_class.new.resolve_for(worker_class).max_poll_backoff).to eq(8_000)
+      end
+
+      it "falls back to gem default" do
+        Busybee.default_max_poll_backoff = 30_000
+        expect(described_class.new.resolve_for(worker_class).max_poll_backoff).to eq(30_000)
+      end
+    end
+
     context "with request_timeout precedence" do
       it "uses per-worker override over global" do
         config = described_class.new(
@@ -430,6 +456,7 @@ RSpec.describe Busybee::RuntimeConfig do
         backpressure_delay: 3000
         max_jobs: 10
         request_timeout: 30000
+        max_poll_backoff: 20000
         buffer: true
         buffer_throttle: 500
         job_timeout: 90000
@@ -441,11 +468,20 @@ RSpec.describe Busybee::RuntimeConfig do
         backpressure_delay: 3000,
         max_jobs: 10,
         request_timeout: 30_000,
+        max_poll_backoff: 20_000,
         buffer: true,
         buffer_throttle: 500,
         job_timeout: 90_000,
         fail_job_backoff: 15_000
       )
+    end
+
+    it "rejects a zero, negative or non-duration max_poll_backoff, top level or per worker" do
+      ["max_poll_backoff: 0\n", "max_poll_backoff: false\n",
+       "workers:\n  - OrderProcessor:\n      max_poll_backoff: -5\n"].each_with_index do |yaml, i|
+        path = write_yaml("poll_backoff_#{i}.yml", yaml)
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, /max_poll_backoff/)
+      end
     end
 
     it "parses a top-level shutdown_wait_timeout" do
@@ -469,12 +505,13 @@ RSpec.describe Busybee::RuntimeConfig do
           - OrderProcessor:
               worker_mode: polling
               max_jobs: 5
+              max_poll_backoff: 30000
           - NotificationSender:
               worker_mode: streaming
       YAML
       result = described_class.parse_yaml(path)
       expect(result[:workers]).to eq(
-        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5 },
+        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5, max_poll_backoff: 30_000 },
         "NotificationSender" => { worker_mode: "streaming" }
       )
     end

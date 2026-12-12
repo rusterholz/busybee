@@ -231,6 +231,30 @@ RSpec.describe Busybee::Worker::Configuration do
       expect(config.polling_config[:request_timeout]).to eq(30_000)
     end
 
+    it "reads max_poll_backoff: on the shared duration contract" do
+      config.polling_config = { max_poll_backoff: 30.seconds }
+      expect(config.polling_config[:max_poll_backoff]).to eq(30.seconds)
+
+      config.polling_config = { max_poll_backoff: "30000" }
+      expect(config.polling_config[:max_poll_backoff]).to eq(30_000)
+    end
+
+    it "raises on a max_poll_backoff: that is not a duration" do
+      [["a minute", /non-numeric String/], [false, /got FalseClass/]].each do |value, message|
+        expect { config.polling_config = { max_poll_backoff: value } }.to raise_error(
+          Busybee::InvalidWorkerDefinition, /max_poll_backoff.*#{message}/
+        )
+      end
+    end
+
+    it "raises on a zero or negative max_poll_backoff:" do
+      [0, -1_000].each do |value|
+        expect { config.polling_config = { max_poll_backoff: value } }.to raise_error(
+          Busybee::InvalidWorkerDefinition, /max_poll_backoff must be positive, got #{value}/
+        )
+      end
+    end
+
     it "raises on a request_timeout: that is not a duration" do
       expect { config.polling_config = { request_timeout: "5 minutes" } }.to raise_error(
         Busybee::InvalidWorkerDefinition, /request_timeout.*non-numeric String/

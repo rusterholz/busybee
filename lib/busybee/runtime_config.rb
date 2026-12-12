@@ -3,6 +3,7 @@
 require "yaml"
 
 require "busybee/configure"
+require "busybee/durations"
 
 module Busybee
   # Operator-specified runtime configuration, typically from CLI flags or YAML.
@@ -20,7 +21,7 @@ module Busybee
   #
   # Runners hold the resolved config at runtime.
   class RuntimeConfig
-    WORKER_SCOPED_KEYS = %i[worker_mode backpressure_delay max_jobs request_timeout
+    WORKER_SCOPED_KEYS = %i[worker_mode backpressure_delay max_jobs request_timeout max_poll_backoff
                             buffer buffer_throttle job_timeout fail_job_backoff].freeze
     # Process-wide settings, in the order the CLI applies them, --log-format first;
     # YAML may set the one in PROCESS_WIDE_YAML_KEYS, the rest are CLI flags only.
@@ -43,7 +44,7 @@ module Busybee
         if sym_key == :workers
           result[:workers] = parse_workers(value)
         else
-          result[sym_key] = value
+          result[sym_key] = validate_yaml_value!(sym_key, value)
         end
       end
 
@@ -61,6 +62,12 @@ module Busybee
     end
     private_class_method :validate_yaml_key!
 
+    # Raw YAML types flow on to the constructor, except where a value can only be refused.
+    def self.validate_yaml_value!(key, value)
+      key == :max_poll_backoff ? Durations.validate_positive!(key, value) : value
+    end
+    private_class_method :validate_yaml_value!
+
     def self.parse_workers(workers_list)
       return {} unless workers_list
 
@@ -70,7 +77,7 @@ module Busybee
                           when Hash   then extract_worker_entry(entry)
                           end
         validate_worker_override_keys!(name, overrides)
-        acc[name.to_s] = overrides
+        acc[name.to_s] = overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] }
       end
     end
     private_class_method :parse_workers
@@ -100,14 +107,14 @@ module Busybee
     private_class_method :validate_worker_override_keys!
 
     # Worker-scoped fields (CLI: worker_mode only; all configurable via YAML)
-    attr_reader :worker_mode, :backpressure_delay, :max_jobs, :request_timeout,
+    attr_reader :worker_mode, :backpressure_delay, :max_jobs, :request_timeout, :max_poll_backoff,
                 :buffer, :buffer_throttle, :job_timeout, :fail_job_backoff
 
     # Process-wide fields
     attr_reader :log_format, :worker_name, :cluster_address, :shutdown_wait_timeout
 
     def initialize(worker_mode: nil, backpressure_delay: nil, max_jobs: nil, # rubocop:disable Metrics/AbcSize,Metrics/ParameterLists
-                   request_timeout: nil, buffer: nil, buffer_throttle: nil,
+                   request_timeout: nil, max_poll_backoff: nil, buffer: nil, buffer_throttle: nil,
                    job_timeout: nil, fail_job_backoff: nil,
                    log_format: nil, worker_name: nil, cluster_address: nil, shutdown_wait_timeout: nil,
                    workers: {})
@@ -115,6 +122,7 @@ module Busybee
       @backpressure_delay = backpressure_delay
       @max_jobs = max_jobs
       @request_timeout = request_timeout
+      @max_poll_backoff = max_poll_backoff
       @buffer = buffer
       @buffer_throttle = buffer_throttle
       @job_timeout = job_timeout
@@ -151,6 +159,7 @@ module Busybee
         backpressure_delay: first_non_nil(wo[:backpressure_delay], @backpressure_delay, dsl.backpressure_delay, Busybee.default_backpressure_delay),
         max_jobs:           first_non_nil(wo[:max_jobs], @max_jobs, dsl.polling_config[:max_jobs], Busybee.default_max_jobs),
         request_timeout:    first_non_nil(wo[:request_timeout], @request_timeout, dsl.polling_config[:request_timeout], Busybee.default_polling_request_timeout),
+        max_poll_backoff:   first_non_nil(wo[:max_poll_backoff], @max_poll_backoff, dsl.polling_config[:max_poll_backoff], Busybee.default_max_poll_backoff),
         buffer:     first_non_nil(wo[:buffer], @buffer, dsl.streaming_config[:buffer], Busybee.default_buffer),
         buffer_throttle:    first_non_nil(wo[:buffer_throttle], @buffer_throttle, dsl.streaming_config[:buffer_throttle], Busybee.default_buffer_throttle),
         job_timeout:        first_non_nil(wo[:job_timeout], @job_timeout, dsl.job_timeout, Busybee.default_job_timeout),
