@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 require "busybee/credentials/camunda_cloud"
 
 RSpec.describe Busybee::Credentials::CamundaCloud do
@@ -35,7 +37,7 @@ RSpec.describe Busybee::Credentials::CamundaCloud do
       ).
       to_return(
         status: 200,
-        body: token_response.to_json,
+        body: JSON.generate(token_response),
         headers: { "Content-Type" => "application/json" }
       )
   end
@@ -90,7 +92,7 @@ RSpec.describe Busybee::Credentials::CamundaCloud do
         ).
         to_return(
           status: 200,
-          body: token_response.to_json,
+          body: JSON.generate(token_response),
           headers: { "Content-Type" => "application/json" }
         )
 

@@ -6,10 +6,9 @@
 # When adding/removing Rails versions, update the matrix in .github/workflows/ci.yml too.
 
 # ActiveSupport passes `quirks_mode:` to JSON.generate until 8.1, and json 3.0
-# removed the keyword, so every to_json raises on the older rows. Pinned per row
-# rather than globally, so each row keeps resembling the app it simulates: an app
-# on Rails 8.0 or earlier is pinning json itself right now, while one on 8.1 is
-# free to take json 3 — and these rows should be where we find out that it works.
+# removed the keyword, so Rails' own to_json raises on the older Rails rows: those
+# pin json < 3, as an app on Rails 8.0 or earlier must. The base rows run unpinned,
+# so base-concurrent-1.1 (ActiveSupport 7.x, no Rails) runs on json 3.
 ACTIVESUPPORT_PRE_8_1_JSON = "< 3"
 
 # The Rails rows whose ActiveSupport still passes the keyword.
@@ -38,8 +37,6 @@ ALL_RAILS = RAILS_COMPATIBLE_WITH_CR_1_0.merge(RAILS_REQUIRING_CR_1_3).freeze
 CONCURRENT_RUBY_VERSIONS.each do |cr_name, cr_version|
   appraise "base-#{cr_name}" do
     gem "concurrent-ruby", cr_version
-    # The 1.1 floor backtracks ActiveSupport to 7.x even with no Rails pinned.
-    gem "json", ACTIVESUPPORT_PRE_8_1_JSON if cr_name == "concurrent-1.1"
   end
 end
 
