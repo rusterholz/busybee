@@ -264,9 +264,10 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
     end
   end
 
-  # A signal's thread asks every worker to stop; the first worker's stop
-  # requested hook fails there, before the other hears of the stop. That other
-  # waits on an idle stream's buffer, so nothing but a stop wakes it.
+  # A signal's thread asks every worker to stop, and the first worker's stop
+  # requested hook fails there: that worker's poll holds until its hook begins,
+  # so only the signal thread can run it. The other waits on an idle stream's
+  # buffer, so nothing but a stop wakes it.
   describe "at on_worker_stop_requested, on a multi-worker process's signal thread" do
     let(:worker_classes) do
       { "alpha" => :polling, "beta" => :streaming }.map do |type, mode|
@@ -281,10 +282,12 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
 
     let(:runner) { Busybee::Runner::Multi.new(worker_classes, client: gateway.client) }
     let(:started) { Concurrent::CountDownLatch.new(2) }
+    let(:alpha_announcing) { Concurrent::Event.new }
 
     before do
+      announcing = alpha_announcing
       gateway.on(:activate_jobs) do
-        sleep 0.05
+        announcing.wait(5)
         [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
       end
       gate = stream_gate
@@ -292,6 +295,7 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
       latch = started
       alpha_class = worker_classes.first
       Busybee.on_worker_started { |status| latch.count_down if status.worker_class == alpha_class }
+      Busybee.on_worker_stop_requested { |status| announcing.set if status.worker_class == alpha_class }
       runner.runners.last.singleton_class.prepend(Module.new do
         define_method(:process_buffered_jobs) do |**options|
           latch.count_down
