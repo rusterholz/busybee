@@ -388,6 +388,7 @@ In a Rails app, Busybee loads a Railtie, whether busybee or Rails is required fi
 
 1. Sets `Busybee.logger` to `Rails.logger`, unless you configured a logger before boot (`nil` included, which keeps logging off) or set `config.x.busybee.logger` (see "Logger behavior", below)
 2. Applies each `config.x.busybee.*` setting you make, and leaves every other setting as it was
+3. Runs each job inside your app's executor, so it starts with fresh `Current` attributes and the query cache on (see [Workers: Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work))
 
 ### Basic Rails Setup
 

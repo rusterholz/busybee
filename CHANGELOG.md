@@ -42,6 +42,12 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - An error arriving once a graceful stop is under way lets that stop finish; one other than a `StandardError` or a `Shutdown` makes the `busybee` command exit with status 1
   - A forced stop, a stop that outlives `shutdown_wait_timeout`, or an error other than a `StandardError` or a `Shutdown` may skip hooks to get out fast
 
+- **Every Job Its Own Rails Unit of Work** – In a Rails app, each job runs inside your app's executor, the way a request does, so a tenant your middleware sets in `Current` lasts for that job alone:
+  - Each job starts with fresh `Current` attributes and the query cache on, and gives its database connection back when it ends
+  - Your `around_job_execution` hooks, `perform` and `on_job_executed` share the job's unit of work; `on_job_activated`, `on_job_not_executed` and each worker hook get one of their own, unless fired from inside a job's, which they then join
+  - A worker stopping through a `Busybee::Worker::Shutdown` never reaches `Rails.error` as an unhandled error
+  - `execute_worker` and `fire_busybee_hooks` run your code inside the executor too, so your specs see what production does; pass per-job data in job variables or `job.context`, not a `Current` set before the call
+
 - **Choose What Counts as Backpressure** – `Busybee.backpressure_statuses` (default `[:resource_exhausted]`) names the gRPC statuses that make polling and hybrid workers back off for `backpressure_delay` and retry
 
 - **Stops With a Deadline** – A hook that never returns can't hold a deploy hostage: once `perform` finishes, a worker's stop gets `Busybee.shutdown_wait_timeout` (default 20 seconds), teardown hooks included:

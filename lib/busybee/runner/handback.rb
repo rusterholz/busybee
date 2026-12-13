@@ -24,7 +24,7 @@ module Busybee
         await_stop_before_handback
         timing_hooks_alone do
           error = hand_back(job)
-          with_fresh_worker_status(job, error: error) { Hooks.run(:on_job_not_executed, job, safe: true) }
+          fire_job_hooks(:on_job_not_executed, job, error: error)
         end
       rescue Busybee::Worker::Shutdown => e
         declare_unhealthy(e) # a stop is already under way: post-stop, and the handbacks carry on

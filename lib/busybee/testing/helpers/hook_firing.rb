@@ -3,6 +3,7 @@
 require "busybee/client/call"
 require "busybee/hooks"
 require "busybee/job"
+require "busybee/runner/app_boundary"
 require "busybee/testing/hook_registry"
 require "busybee/testing/runner"
 require "busybee/worker/status"
@@ -22,6 +23,7 @@ module Busybee
         CARRIERS = { job: Busybee::Job, worker: Busybee::Worker::Status, call: Busybee::Client::Call }.freeze
         PERFORM_TYPES = %i[before_perform around_perform after_perform].freeze
         AROUND_TYPES = %i[around_perform around_job_execution around_call].freeze
+        BOUNDARY_SOURCES = { job: "job.busybee", worker: "worker.busybee" }.freeze
 
         # Errors a hook raises propagate. Respects without_busybee_hooks, but raises
         # rather than run nothing when it has suppressed the whole moment.
@@ -37,7 +39,7 @@ module Busybee
         def fire_busybee_hooks(type, carrier, &continuation)
           target = HookFiring.target_for(type, carrier)
           HookFiring.refuse_silenced!(type)
-          HookFiring.correlating(type, target) do
+          HookFiring.within_app_boundary(type, target) do
             if AROUND_TYPES.include?(type)
               Hooks.run_chain(type, target) { HookFiring.continue(target, continuation) }
             else
@@ -75,6 +77,15 @@ module Busybee
 
             target._record_result(value)
             target.result
+          end
+
+          # The host app's boundary production fires job and worker moments in,
+          # around correlating; call hooks run in whatever makes the call.
+          def within_app_boundary(type, target, &)
+            source = BOUNDARY_SOURCES[Hooks::HOOK_NOUN.fetch(type)]
+            return correlating(type, target, &) unless source
+
+            Runner::AppBoundary.around(source) { correlating(type, target, &) }
           end
 
           # The scopes production fires these moments in, so a call a hook makes

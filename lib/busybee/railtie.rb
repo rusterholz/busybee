@@ -5,6 +5,7 @@ require "active_support/core_ext/object/blank"
 require "rails"
 require "busybee"
 
+require "busybee/runner/app_boundary"
 require "busybee/runtime_config"
 
 module Busybee
@@ -67,6 +68,21 @@ module Busybee
 
         # Worker defaults
         Busybee::Railtie.configure_worker_defaults(config, busybee_conf)
+      end
+    end
+
+    # Each job and hook moment a runner fires runs inside the app's executor.
+    initializer "busybee.app_boundary" do |app|
+      Busybee::Runner::AppBoundary.wrapper = Busybee::Railtie.executor_wrapper(app.executor)
+    end
+
+    # The executor's wrap, naming the boundary's source where wrap takes one (7.1 on).
+    # @api private
+    def self.executor_wrapper(executor)
+      if executor.method(:wrap).arity.zero?
+        ->(_source, &block) { executor.wrap(&block) }
+      else
+        ->(source, &block) { executor.wrap(source: source, &block) }
       end
     end
 

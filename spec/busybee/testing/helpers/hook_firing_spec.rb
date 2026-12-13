@@ -211,6 +211,37 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
       end
     end
 
+    describe "the host app's boundary" do
+      around do |example|
+        original = Busybee::Runner::AppBoundary.wrapper
+        Busybee::Runner::AppBoundary.wrapper = lambda do |source, &block|
+          (Thread.current[:spec_app_boundary] ||= []).push(source)
+          block.call
+        ensure
+          Thread.current[:spec_app_boundary].pop
+        end
+        example.run
+      ensure
+        Busybee::Runner::AppBoundary.wrapper = original
+      end
+
+      it "fires job and worker moments inside it, as production does, and call moments in none of their own" do
+        carriers = {
+          job: build_test_job(type: "fired"),
+          worker: build_test_worker_status(worker_class: worker_class),
+          call: build_test_call(:complete_job)
+        }
+        Busybee::Hooks::HOOK_TYPES.each do |type|
+          Busybee::Hooks.register(type, ->(*) { seen << [type, (Thread.current[:spec_app_boundary] || []).dup] })
+        end
+
+        Busybee::Hooks::HOOK_NOUN.each { |type, noun| fire_busybee_hooks(type, carriers.fetch(noun)) }
+
+        expected = { job: ["job.busybee"], worker: ["worker.busybee"], call: [] }
+        expect(seen).to eq(Busybee::Hooks::HOOK_NOUN.map { |type, noun| [type, expected.fetch(noun)] })
+      end
+    end
+
     it "can fire every one of the 14 moments with a buildable carrier" do
       carriers = {
         job: build_test_job(type: "fired"),

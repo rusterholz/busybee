@@ -692,6 +692,23 @@ BUSYBEE_SKIP_RAILS=1 bundle exec busybee MyWorker
 
 (This one can't be set through Rails configuration, since the CLI decides whether to load Rails before that configuration exists.)
 
+#### Each Job in Its Own Unit of Work
+
+In a Rails app, each job runs inside your app's executor, the way Rails runs each request: it starts with fresh `Current` attributes and the query cache on, and gives its database connection back when it ends. The job's unit of work holds everything busybee runs for it on the worker's thread: your `around_job_execution` hooks, input validation, the perform hooks and `perform`, automatic completion or failure, and `on_job_executed`. Each firing of `on_job_activated` and `on_job_not_executed`, and each worker hook, from `on_worker_started` to `on_worker_shutdown`, runs in a short unit of work of its own, unless it fires from inside a job's, as `on_worker_stop_requested` does when `perform` stops a test worker, and joins that one. Call hooks run in the unit of work of whatever makes the call: the job's, from inside a worker; your request's, from a controller.
+
+- **Set per-job state where the job runs.** `Current` set in `on_job_activated` never reaches `perform`: activation is a unit of work of its own, and for a buffered job it runs on another thread. Set `Current` in `around_job_execution` or `before_perform`, and carry anything from activation onward on [`job.context`](hooks.md#reading-the-job).
+- **`on_job_executed` runs in the job's unit of work.** It sees the job's `Current` and still holds the database connection `perform` used, so keep it fast, and send metrics through a buffered client.
+- **Busybee wraps jobs in the executor, not the reloader.** A worker keeps the worker classes it started with; restart it to pick up code you change in development.
+- **A worker started inside a running executor** (inside `Rails.application.executor.wrap`, say) runs the jobs on that thread inside the executor already running, so they get no per-job reset. The `busybee` command starts outside one.
+
+Rails reports what escapes its executor to `Rails.error`. busybee handles a failed job itself, so job failures don't reach your error reporter on their own ([Hooks at a Glance](hooks.md#hooks-at-a-glance) reports them from `after_perform`), and neither does a worker's stop through a `Busybee::Worker::Shutdown`. What can: an error busybee can't recover from, such as a `NoMemoryError` (on Rails 7.2 and later; earlier versions report only a `StandardError`), or an error in busybee itself. To see unhealthy stops in your error tracker, report them from `on_worker_shutdown`:
+
+```ruby
+config.on_worker_shutdown(reason: :unhealthy) do |worker|
+  Rails.error.report(worker.error, handled: true, context: worker.logging_context)
+end
+```
+
 ### Signal Handling
 
 The worker process responds to standard Unix signals:
@@ -1161,6 +1178,8 @@ end
 ```
 
 Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives, and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
+
+In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 
 ### Passing Your Own Jobs
 
