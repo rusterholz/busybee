@@ -4,7 +4,7 @@ require "concurrent"
 require "grpc"
 
 require "busybee"
-require "busybee/credentials/insecure" # lazily required by Credentials.build, so name it here
+require "busybee/credentials/insecure"
 
 # An in-process Zeebe gateway that returns whatever a spec programs it to return,
 # so error paths run through busybee's real public API with nothing of busybee's

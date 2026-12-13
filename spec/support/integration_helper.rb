@@ -4,6 +4,9 @@
 # RUN_INTEGRATION_TESTS=1 bundle exec rspec --tag integration. They skip when
 # Zeebe is down, or fail with ZEEBE_REQUIRED=1 (CI).
 
+require "busybee"
+require "busybee/testing/helpers"
+
 module IntegrationHelpers
   # Skips (or, with ZEEBE_REQUIRED=1, fails) when Zeebe is unreachable.
   def skip_unless_zeebe_available
@@ -51,8 +54,6 @@ module IntegrationHelpers
 
   def camunda_cloud_credentials
     @camunda_cloud_credentials ||= begin
-      require "busybee/credentials/camunda_cloud"
-
       fail_if_cloud_credentials_absent!
 
       Busybee::Credentials::CamundaCloud.new(

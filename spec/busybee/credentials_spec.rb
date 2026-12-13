@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "active_support/core_ext/numeric/time"
+require "open3"
+require "rbconfig"
 
 require "busybee/credentials/camunda_cloud"
 require "busybee/credentials/insecure"
@@ -8,6 +10,19 @@ require "busybee/credentials/oauth"
 require "busybee/credentials/tls"
 
 RSpec.describe Busybee::Credentials do
+  describe "cold load" do
+    # A fresh process, since this suite has already loaded every credential type.
+    it "resolves every credential type after require \"busybee\"" do
+      script = 'require "busybee"; ' \
+               "puts %w[Insecure TLS OAuth CamundaCloud].map { |name| Busybee::Credentials.const_get(name).name }"
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-rbundler/setup", "-e", script)
+
+      expect(status).to be_success, "credential types failed to resolve:\n#{stderr}"
+      expect(stdout.split).to eq(%w[Busybee::Credentials::Insecure Busybee::Credentials::TLS
+                                    Busybee::Credentials::OAuth Busybee::Credentials::CamundaCloud])
+    end
+  end
+
   describe ".build" do
     # As new credential types are added (OAuth, CamundaCloud, etc.),
     # add tests here to verify .build returns the correct type based on provided config.
@@ -312,7 +327,8 @@ RSpec.describe Busybee::Credentials do
         with("test:26500", :this_channel_is_insecure, channel_args: hash_including(
           "grpc.keepalive_time_ms" => 45_000,
           "grpc.keepalive_timeout_ms" => 20_000,
-          "grpc.keepalive_permit_without_calls" => 1,
+          "grpc.http2.ping_timeout_ms" => 20_000,
+          "grpc.keepalive_permit_without_calls" => 0,
           "grpc.http2.max_pings_without_data" => 0
         )).
         and_return(stub_double)
@@ -328,7 +344,9 @@ RSpec.describe Busybee::Credentials do
 
       expect(Busybee::GRPC::Gateway::Stub).to receive(:new). # rubocop:disable RSpec/StubbedMock, RSpec/MessageSpies
         with("test:26500", :this_channel_is_insecure, channel_args: hash_including(
-          "grpc.keepalive_time_ms" => 30_000, "grpc.keepalive_timeout_ms" => 5_000
+          "grpc.keepalive_time_ms" => 30_000,
+          "grpc.keepalive_timeout_ms" => 5_000,
+          "grpc.http2.ping_timeout_ms" => 5_000
         )).
         and_return(instance_double(Busybee::GRPC::Gateway::Stub))
 
@@ -341,7 +359,7 @@ RSpec.describe Busybee::Credentials do
       allow(creds).to receive(:grpc_channel_credentials).and_return(:this_channel_is_insecure)
 
       expect(Busybee::GRPC::Gateway::Stub).to receive(:new) do |_addr, _creds, channel_args:| # rubocop:disable RSpec/MessageSpies
-        expect(channel_args.keys).to all(satisfy { |k| !k.start_with?("grpc.keepalive", "grpc.http2.max_pings") })
+        expect(channel_args).to eq({})
         instance_double(Busybee::GRPC::Gateway::Stub)
       end
 

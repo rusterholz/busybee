@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "active_support/testing/time_helpers"
+require "json"
 require "tempfile"
 
 require "busybee/credentials/oauth"
@@ -44,7 +45,7 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       ).
       to_return(
         status: 200,
-        body: token_response.to_json,
+        body: JSON.generate(token_response),
         headers: { "Content-Type" => "application/json" }
       )
   end
@@ -122,7 +123,7 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       stub_request(:post, token_url).
         to_return(
           status: 200,
-          body: { access_token: "short-token", expires_in: 60 }.to_json,
+          body: JSON.generate({ access_token: "short-token", expires_in: 60 }),
           headers: { "Content-Type" => "application/json" }
         )
 
@@ -146,7 +147,7 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       stub_request(:post, token_url).
         to_return(
           status: 200,
-          body: { access_token: "no-expiry-token" }.to_json,
+          body: JSON.generate({ access_token: "no-expiry-token" }),
           headers: { "Content-Type" => "application/json" }
         )
 

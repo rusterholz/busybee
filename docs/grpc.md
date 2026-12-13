@@ -30,7 +30,7 @@ stub = Busybee::GRPC::Gateway::Stub.new(
 )
 
 # or, equivalently:
-require "busybee/credentials"
+require "busybee"
 stub = Busybee::Credentials::Insecure.new(cluster_address: "localhost:26500").grpc_stub
 
 # example: check cluster topology:
@@ -50,7 +50,7 @@ end
 For local development with an insecure connection, you can create a stub instance directly, as shown above. For TLS- or OAuth-secured clusters (like Camunda Cloud), while you _can_ construct appropriate channel credentials at the GRPC level (refer to the [grpc gem documentation](https://grpc.io/docs/languages/ruby/basics/) for details), it's easier to construct an instance of Busybee::Credentials and then obtain a correctly-configured stub instance directly from that:
 
 ```ruby
-require "busybee/credentials"
+require "busybee"
 
 credentials = Busybee::Credentials::CamundaCloud.new(
   client_id: "my-client-id",          # these can also be configured by the Railtie

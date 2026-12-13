@@ -18,17 +18,20 @@ module Busybee
           "test-process-#{SecureRandom.hex(6)}"
         end
 
+        # The process id deploy_process hands back for BPMN deployed as-is, from its bytes:
+        # a UTF-8 String, as every gRPC string field and the caller's own literal are.
         def extract_process_id(bpmn_content)
           match = bpmn_content.match(/<bpmn:process id="([^"]+)"/)
-          match ? match[1] : nil
+          match && match[1].force_encoding(Encoding::UTF_8)
         end
 
+        # The file's bytes, ready to deploy, with its process and diagram plane renamed
+        # to process_id (deploy_process's uniquify:).
         def bpmn_with_unique_id(bpmn_path, process_id)
-          bpmn_content = File.read(bpmn_path)
-          bpmn_content.
-            gsub(/(<bpmn:process id=")[^"]+/, "\\1#{process_id}").
-            # Possessive quantifiers (++, *+) prevent polynomial backtracking
-            gsub(/(<bpmndi:BPMNPlane\s++[^>]*+bpmnElement=")[^"]++/, "\\1#{process_id}")
+          id = process_id.b
+          File.binread(bpmn_path).
+            gsub(/<bpmn:process id="\K[^"]+/) { id }. # a block, so a backslash in the id is literal
+            gsub(/<bpmndi:BPMNPlane\s[^>]*?\bbpmnElement="\K[^"]++/) { id } # lazy within one tag: linear
         end
 
         # A failure to cancel fails the example, unless the example already failed:
