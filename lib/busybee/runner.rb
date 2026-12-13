@@ -63,8 +63,9 @@ module Busybee
     end
 
     # Signals graceful shutdown, recording why. Thread-safe: the CLI runs signal
-    # handlers on their own thread. The set-once reason is the gate: only the call
-    # setting it announces, unless no run was accepted first, when none ever will be.
+    # handlers on their own thread. The set-once reason is the gate: the call
+    # setting it announces, unless another of the worker's threads got there
+    # first, or no run was accepted first, when none ever will be.
     def stop!(reason: :signal)
       raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
       return unless claim_reason(reason)

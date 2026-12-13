@@ -13,17 +13,18 @@ require "busybee/worker/shutdown"
 module Busybee
   class Runner
     # How a stop is claimed, announced and given its reason. The set-once reason
-    # is the claim: its setter owns the stop, records its error in the exit slot
-    # (a loser's goes to the post-stop slot) and announces it, or, ahead of any
+    # is the claim: its setter owns the stop and records its error in the exit
+    # slot (a loser's goes to the post-stop slot). It then announces the stop,
+    # unless another of the worker's threads got there first, or, ahead of any
     # accepted run, logs that the worker never started. reason_for,
     # pulls_fire_alarm? and the fire alarm decide the reason; last, the fetch loops'
     # gRPC policy: claim the stop, or wait out backpressure_delay unless announced.
     module Stopping
-      # A stop! in two halves, for Multi to close every child's intake before any
-      # child's on_worker_stop_requested runs. The first claims the stop and
-      # closes intake, firing nothing; the second announces what the first
-      # claimed, or is a plain stop!. A kill!, or the worker itself once it needs
-      # it, may announce it first.
+      # A stop! in two halves, for Multi to close every child's intake before it
+      # announces any. The first claims the stop and closes intake, firing nothing;
+      # the second announces what the first claimed, or is a plain stop!. A kill!,
+      # or the worker itself once it needs it, may announce it first, even before
+      # Multi has closed the next child's.
       def stop_intake!(reason:)
         raise ArgumentError, "stop reason must be a Symbol, got #{reason.class}" unless reason.is_a?(Symbol)
 
@@ -48,7 +49,7 @@ module Busybee
       end
 
       # Multi's: called with this runner on whichever thread wins its stop's
-      # claim, before any hook of that stop runs.
+      # claim, right after it; another thread may announce the stop meanwhile.
       def when_stop_claimed(&block) = (@when_stop_claimed = block)
 
       # The busybee command's exit: no teardown or job hook runs after, on any thread.
@@ -134,7 +135,7 @@ module Busybee
       # :refused, :owed, or nil when the claim was lost.
       def claim_stop_unannounced(reason)
         @run_lock.synchronize do # deciding the run and the debt together
-          next unless claim_reason(reason, report: false) # Multi's own: it has closed every intake
+          next unless claim_reason(reason, report: false) # no report: Multi's own loop claims every child
           next :refused if @run_state.compare_and_set(nil, :refused)
 
           @announcement_owed.make_true
@@ -146,7 +147,7 @@ module Busybee
       # stopping thread's finish_stop!, a kill!, or the worker itself.
       def deliver_owed_announcement = (announce_stop if @announcement_owed.make_false)
 
-      # The worker's own: fired on this thread, unless another already claimed it.
+      # The worker's own: fired on this thread, unless another thread got there first.
       def announce_stop_here
         deliver_owed_announcement
         announce_stop
