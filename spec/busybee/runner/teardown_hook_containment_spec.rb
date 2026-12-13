@@ -267,7 +267,8 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
   # A signal's thread asks every worker to stop, and the first worker's stop
   # requested hook fails there: that worker's poll holds until its hook begins,
   # so only the signal thread can run it. The other waits on an idle stream's
-  # buffer, so nothing but a stop wakes it.
+  # buffer, so nothing but a stop wakes it, and its own hook fails only once the
+  # first's has begun.
   describe "at on_worker_stop_requested, on a multi-worker process's signal thread" do
     let(:worker_classes) do
       { "alpha" => :polling, "beta" => :streaming }.map do |type, mode|
@@ -295,14 +296,16 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
       latch = started
       alpha_class = worker_classes.first
       Busybee.on_worker_started { |status| latch.count_down if status.worker_class == alpha_class }
-      Busybee.on_worker_stop_requested { |status| announcing.set if status.worker_class == alpha_class }
       runner.runners.last.singleton_class.prepend(Module.new do
         define_method(:process_buffered_jobs) do |**options|
           latch.count_down
           super(**options)
         end
       end)
-      Busybee.on_worker_stop_requested { |_status| raise NoMemoryError, "failed to allocate memory" }
+      Busybee.on_worker_stop_requested do |status|
+        status.worker_class == alpha_class ? announcing.set : announcing.wait(5)
+        raise NoMemoryError, "failed to allocate memory"
+      end
     end
 
     it "still ends every worker, raising the error on both threads" do

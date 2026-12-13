@@ -40,10 +40,23 @@ def before_matching(callback, &work)
   end)
 end
 
+# Sets event once worker_class's runner takes no more jobs: its own stop claimed
+# (a signal's first pass), or a sibling's claim closing its intake.
+def on_intake_closed(worker_class, event)
+  Busybee::Runner.prepend(Module.new do
+    %i[stop_intake! close_intake!].each do |name|
+      define_method(name) do |**options|
+        super(**options).tap { event.set if self.worker_class == worker_class }
+      end
+    end
+  end)
+end
+
 scenario = ARGV.fetch(0)
 multi = scenario.start_with?("multi_") # OtherWorker runs beside StopClaimsWorker
 
-stop_begun = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun, every intake closed
+stop_begun = Concurrent::Event.new # StopClaimsWorker's on_worker_stop_requested has begun
+sibling_closed = Concurrent::Event.new # OtherWorker takes no more jobs
 sibling_stopping = Concurrent::Event.new # OtherWorker's on_worker_stop_requested has begun
 claimer_performing = Concurrent::Event.new # StopClaimsWorker is in a perform
 other_performing = Concurrent::Event.new # OtherWorker is in a perform
@@ -151,11 +164,13 @@ Object.const_set(:OtherWorker, Class.new(Busybee::Worker) do
     claimer_performing.wait(5) if slow_sibling # both in perform by this one's START line
     mark("OTHER PERFORM START")
     other_performing.set
-    stop_begun.wait(5) if polling_sibling || slow_sibling # in perform as the stop begins
+    sibling_closed.wait(5) if polling_sibling # in perform until its intake closes
+    stop_begun.wait(5) if slow_sibling # in perform as the stop begins
     sleep(other_perform_seconds.fetch(scenario, 0))
     {}
   end
 end)
+on_intake_closed(OtherWorker, sibling_closed) if polling_sibling
 
 # The jobs queued before the run. StopClaimsWorker gets #1 to #3 unless its
 # scenario wants none, one, or a stream that fails at once.
