@@ -129,6 +129,56 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
 
       it_behaves_like "a failed job that stops the worker", "db gone"
     end
+
+    context "when a listed error arrives wrapped, as a database adapter raises it" do
+      let(:connection_failed) { stub_const("ConnectionFailed", Class.new(StandardError)) }
+      let(:wrapped_db_gone) do
+        wrapper = connection_failed
+        proc do
+          raise IOError, "db gone"
+        rescue IOError
+          raise wrapper, "IOError: db gone"
+        end
+      end
+
+      context "when perform raises it" do
+        let(:klass) { worker_class(shutdown_on: [IOError], &wrapped_db_gone) }
+
+        it_behaves_like "a failed job that stops the worker", "IOError: db gone"
+
+        it "records the wrapper, not the listed error, on the job" do
+          expect(run_three(klass)[:jobs].first.error).to be_a(connection_failed)
+        end
+      end
+
+      context "when a perform hook raises it" do
+        let(:klass) { worker_class(shutdown_on: [IOError]) }
+
+        before do
+          raising = wrapped_db_gone
+          Busybee.around_perform { raising.call }
+        end
+
+        it_behaves_like "a failed job that stops the worker", "IOError: db gone"
+      end
+    end
+  end
+
+  describe "past an on_job_executed that raises" do
+    it "keeps the shutdown_on match as the stop's error, logging the hook's own" do
+      errors = []
+      Busybee.on_job_executed { raise "metrics backend down" }
+      Busybee.on_worker_shutdown { |status| errors << status.error }
+      klass = worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" }
+      outcome = nil
+      log = capture_busybee_log { outcome = run_three(klass) }
+
+      aggregate_failures do
+        expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(IOError)])
+        expect(errors).to match([an_instance_of(IOError)])
+        expect(log.grep(/Ignoring error raised by a hook.*RuntimeError: metrics backend down/).size).to eq(1)
+      end
+    end
   end
 
   describe "during automatic completion" do
@@ -194,6 +244,37 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
 
       expect(run_three(worker_class(shutdown_on: [Busybee::Error]) { raise "perform broke" })[:reason]).
         to eq(:unhealthy)
+    end
+
+    # What fail! raises must not take perform's error, still in flight, as its cause.
+    context "when perform's error is listed and failing the job fails too" do
+      shared_examples "a stop on perform's error" do
+        it "stops the worker on perform's error, logging the failed fail" do
+          errors = []
+          Busybee.on_worker_shutdown { |status| errors << status.error }
+          klass = worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" }
+          outcome = nil
+          log = capture_busybee_log { outcome = run_three(klass) }
+
+          aggregate_failures do
+            expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(IOError)])
+            expect(errors).to match([an_instance_of(IOError)])
+            expect(log.grep(/Failed to fail shutdown_propagation job #1, will time out/).size).to eq(1)
+          end
+        end
+      end
+
+      context "with the engine refusing the call" do
+        before { client.on(:fail_job) { raise GRPC::Unavailable, "gateway gone" } }
+
+        it_behaves_like "a stop on perform's error"
+      end
+
+      context "with before_call raising on it" do
+        before { Busybee.before_call(rpc: :fail_job) { raise "call hook broke" } }
+
+        it_behaves_like "a stop on perform's error"
+      end
     end
   end
 

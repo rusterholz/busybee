@@ -2,8 +2,8 @@
 
 require "busybee/credentials"
 require "busybee/durations"
-require "busybee/grpc/error"
 require "busybee/logging"
+require "busybee/worker/shutdown"
 
 module Busybee
   # Validated setters for gem-level configuration.
@@ -14,14 +14,13 @@ module Busybee
     VALID_LOG_FORMATS = %i[text json].freeze
     VALID_WORKER_MODES = %i[polling streaming hybrid].freeze
 
-    # Why shutdown_on and shutdown_on_errors refuse a gateway error class, or nil
-    # for one they take. Ancestors (StandardError, Busybee::Error) still match one.
-    def self.gateway_error_refusal(klass, setting)
-      return unless klass.is_a?(Class) && klass <= Busybee::GRPC::Error
+    # Why shutdown_on and shutdown_on_errors refuse a class busybee handles on its
+    # own, or nil for one they take. Ancestors (StandardError, Busybee::Error) still match one.
+    def self.shutdown_on_refusal(klass, setting)
+      return unless klass.is_a?(Class)
 
-      "#{setting} doesn't accept #{klass}: busybee already stops a worker whose job fetching fails, " \
-        "with reason :gateway_error, and its own calls raise Busybee::GRPC::Error in routine cases, " \
-        "such as completing a job whose process instance was canceled (NOT_FOUND)"
+      _, why = Busybee::Worker::Shutdown::HANDLED_BY_BUSYBEE.find { |handled, _| klass <= handled }
+      "#{setting} doesn't accept #{klass}: #{why}" if why
     end
 
     # --- String configs ---
@@ -194,12 +193,12 @@ module Busybee
     def shutdown_on_errors=(value)
       coerced = Array(value)
       coerced.each do |klass|
-        unless klass.is_a?(Class) && klass <= StandardError
-          raise ArgumentError,
-                "shutdown_on_errors expects StandardError subclasses, got #{klass.inspect} (#{klass.class})"
-        end
-        refusal = Configure.gateway_error_refusal(klass, "shutdown_on_errors")
+        refusal = Configure.shutdown_on_refusal(klass, "shutdown_on_errors")
         raise ArgumentError, refusal if refusal
+        next if klass.is_a?(Class) && klass <= StandardError
+
+        raise ArgumentError,
+              "shutdown_on_errors expects StandardError subclasses, got #{klass.inspect} (#{klass.class})"
       end
       @shutdown_on_errors = coerced
     end

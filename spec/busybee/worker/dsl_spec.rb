@@ -690,7 +690,8 @@ RSpec.describe Busybee::Worker::DSL do
         stub_const("ShutdownShutdownWorker", Class.new(Busybee::Worker) do
           shutdown_on Busybee::Worker::Shutdown
         end)
-      end.to raise_error(Busybee::InvalidWorkerDefinition, /shutdown_on.*StandardError/)
+      end.to raise_error(Busybee::InvalidWorkerDefinition,
+                         /`shutdown_on` doesn't accept Busybee::Worker::Shutdown: it stops the worker wherever/)
     end
 
     it "raises on Busybee::GRPC::Error and its subclasses, saying why" do
