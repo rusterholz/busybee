@@ -3,20 +3,25 @@
 require "concurrent"
 
 # A streaming worker whose pump is still inside job 2's on_job_activated when
-# the teardown stops waiting for it. Job 1's perform stops the worker; job 2's
-# hook holds until the run has returned.
+# the teardown stops waiting for it. Job 1's perform stops the worker once job 2's
+# hook has begun; that hook holds until the run has returned.
 RSpec.describe "a pump job held past the drain's wait", :gateway do # rubocop:disable RSpec/DescribeClass
+  let(:hook_began) { Concurrent::Event.new }
   let(:release) { Concurrent::Event.new }
   let(:hook_done) { Concurrent::Event.new }
   let(:not_executed) { Concurrent::Array.new }
 
   let(:worker_class) do
+    began = hook_began
     stop = -> { runner.stop! }
     Class.new(Busybee::Worker) do
       job_type "pump_join_timeout"
       worker_mode :streaming
 
-      define_method(:perform) { stop.call }
+      define_method(:perform) do
+        began.wait(5) # a stop before the pump reads job 2 would leave it on the wire
+        stop.call
+      end
     end
   end
 
@@ -44,11 +49,13 @@ RSpec.describe "a pump job held past the drain's wait", :gateway do # rubocop:di
   end
 
   def hold_activation(&after_release)
+    began = hook_began
     held = release
     done = hook_done
     Busybee.on_job_activated do |job|
       next unless job.key == 2
 
+      began.set
       held.wait(5)
       done.set
       after_release&.call
