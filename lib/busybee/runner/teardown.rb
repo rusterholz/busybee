@@ -95,12 +95,10 @@ module Busybee
       end
 
       # Fires a worker moment's hooks, on_worker_started through on_worker_shutdown,
-      # so that the calls they make are the worker's, not a job's.
+      # each in a host-app boundary of its own; a call they make carries this status.
       def fire_worker_hooks(type, status)
-        AppBoundary.around("worker.busybee") do # joins the job's, if fired from inside one
-          Client::Call.with_job(nil) do # a stop! from perform fires this inside its job's window
-            Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
-          end
+        AppBoundary.around("worker.busybee") do
+          Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
         end
       end
 
