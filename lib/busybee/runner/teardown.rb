@@ -4,6 +4,7 @@ require "busybee/client/call"
 require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
+require "busybee/runner/app_boundary"
 require "busybee/worker/shutdown"
 
 module Busybee
@@ -93,11 +94,14 @@ module Busybee
         contain_teardown_hooks(type) { fire_worker_hooks(type, worker_status(error: error)) }
       end
 
-      # Every worker moment's firing: a call its hooks make carries the status they
-      # got, and no job, even when a stop from perform fires it inside the job's window.
+      # Every worker moment's firing, T0 to T3, in a host-app boundary (a job's, when a
+      # stop from perform fires it inside one): a call its hooks make carries the
+      # status they got, and no job.
       def fire_worker_hooks(type, status)
-        Client::Call.with_job(nil) do
-          Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
+        AppBoundary.around("worker.busybee") do
+          Client::Call.with_job(nil) do
+            Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
+          end
         end
       end
 

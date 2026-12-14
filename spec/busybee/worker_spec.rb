@@ -769,6 +769,114 @@ RSpec.describe Busybee::Worker do
         expect(described_class.triggered_by?(RuntimeError.new("x"), nil)).to be false
         expect(described_class.triggered_by?(RuntimeError.new("x"), Object)).to be false
       end
+
+      context "with an error that wraps another" do
+        let(:db_worker) do
+          stub_const("PG::ConnectionBad", Class.new(StandardError))
+          stub_const("DbWorker", Class.new(Busybee::Worker) { shutdown_on PG::ConnectionBad })
+        end
+
+        # Each wrapper raised from inside the rescue of the one before, as an
+        # adapter does, so Ruby sets every cause.
+        def raise_chain(inner, outers)
+          raise inner, "connection to server lost" if outers.empty?
+
+          begin
+            raise_chain(inner, outers[0...-1])
+          rescue StandardError, described_class
+            raise outers.last, "wrapped"
+          end
+        end
+
+        def wrapped(inner, *outers)
+          raise_chain(inner, outers)
+        rescue StandardError, described_class => e
+          e
+        end
+
+        it "matches a listed error down the cause chain, as ActiveRecord raises it" do
+          db_worker
+          connection_failed = stub_const("ConnectionFailed", Class.new(StandardError))
+          query_error = stub_const("QueryError", Class.new(StandardError))
+
+          aggregate_failures do
+            expect(described_class.triggered_by?(wrapped(PG::ConnectionBad, connection_failed), db_worker)).to be true
+            expect(described_class.triggered_by?(wrapped(PG::ConnectionBad, connection_failed, query_error),
+                                                 db_worker)).to be true
+          end
+        end
+
+        it "doesn't match a chain with no listed error in it" do
+          error = wrapped(IOError, RuntimeError, ArgumentError)
+
+          expect(described_class.triggered_by?(error, db_worker)).to be false
+        end
+
+        it "stops at a Shutdown in the chain, so an error raised while one unwinds isn't taken for its trigger" do
+          db_worker
+          hook_bug = stub_const("HookBug", Class.new(StandardError))
+          error = wrapped(PG::ConnectionBad, described_class, hook_bug)
+
+          aggregate_failures do
+            expect(error.cause.cause).to be_a(PG::ConnectionBad)
+            expect(described_class.triggered_by?(error, db_worker)).to be false
+          end
+        end
+
+        context "with a gRPC error class listed" do
+          let(:grpc_worker) do
+            stub_const("GrpcWorker", Class.new(Busybee::Worker) { shutdown_on GRPC::Unavailable })
+          end
+
+          it "doesn't look inside busybee's own gateway error" do
+            error = Busybee::GRPC::Error.wrap(GRPC::Unavailable.new("gateway gone"))
+
+            aggregate_failures do
+              expect(error.cause).to be_a(GRPC::Unavailable)
+              expect(described_class.triggered_by?(error, grpc_worker)).to be false
+            end
+          end
+
+          it "matches one raised by your own code, bare or wrapped by your own error" do
+            own_wrapper = stub_const("PaymentsDown", Class.new(StandardError))
+
+            aggregate_failures do
+              expect(described_class.triggered_by?(wrapped(GRPC::Unavailable), grpc_worker)).to be true
+              expect(described_class.triggered_by?(wrapped(GRPC::Unavailable, own_wrapper), grpc_worker)).to be true
+            end
+          end
+        end
+
+        it "walks past an error equal to one already seen, though distinct" do
+          db_worker
+          error = wrapped(PG::ConnectionBad, RuntimeError, RuntimeError)
+          [error, error.cause].each { |link| link.set_backtrace(["db.rb:1"]) } # == compares class, message, backtrace
+
+          aggregate_failures do
+            expect([error == error.cause, error.equal?(error.cause)]).to eq([true, false])
+            expect(described_class.triggered_by?(error, db_worker)).to be true
+          end
+        end
+
+        it "ends on a cause cycle" do
+          looping = Class.new(StandardError) do # Ruby refuses to raise a circular cause; a custom #cause can still loop
+            attr_writer :cause
+
+            def cause
+              @reads = (@reads || 0) + 1
+              raise "walked the cycle #{@reads} times" if @reads > 10 # fails fast, never hangs
+
+              @cause
+            end
+          end
+          first = looping.new("a")
+          second = looping.new("b")
+          first.cause = second
+          second.cause = first
+
+          expect(described_class.triggered_by?(first, db_worker)).to be false
+        end
+      end
     end
   end
 

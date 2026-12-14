@@ -388,6 +388,7 @@ In a Rails app, Busybee loads a Railtie, whether busybee or Rails is required fi
 
 1. Sets `Busybee.logger` to `Rails.logger`, unless you configured a logger before boot (`nil` included, which keeps logging off) or set `config.x.busybee.logger` (see "Logger behavior", below)
 2. Applies each `config.x.busybee.*` setting you make, and leaves every other setting as it was
+3. Runs each job inside your app's executor, so it starts with fresh `Current` attributes and the query cache on (see [Workers: Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work))
 
 ### Basic Rails Setup
 
@@ -687,4 +688,6 @@ Exception classes that trigger a graceful worker shutdown when raised during `pe
 Busybee.shutdown_on_errors = [PG::ConnectionBad, Redis::ConnectionError]
 ```
 
-Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully. `Busybee::GRPC::Error` and its subclasses raise `ArgumentError` too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).
+An error matches when it, or any error down its `cause` chain, is a listed class, so `PG::ConnectionBad` matches inside ActiveRecord's `ConnectionNotEstablished` and `ConnectionFailed`. See [Shutdown Handling](workers.md#shutdown-handling).
+
+Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully. `Busybee::GRPC::Error` and its subclasses raise `ArgumentError` too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`). A gRPC status class you list, such as `GRPC::Unavailable`, matches errors from your own gRPC calls, never busybee's own gateway errors; see [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away) for what a worker does when it loses the gateway.
