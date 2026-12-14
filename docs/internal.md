@@ -620,7 +620,7 @@ The chain also descends at most once per link invocation, in both builders. A li
 
 Two cardinality-aware projections aggregate state across the POROs for instrumentation:
 
-- `job.context_tags`: low-cardinality, safe for metric labels (the per-carrier key sets are the table in [hooks.md](hooks.md#metrics-and-logs-the-two-projections), pinned by `spec/busybee/hooks/context_tags_table_spec.rb`); never `retries`, which changes within one job's life
+- `job.context_tags`: low-cardinality, safe for metric labels (the per-carrier key sets are the table in [hooks.md](hooks.md#metrics-and-logs-the-two-projections), pinned by `spec/busybee/hooks/context_tags_table_spec.rb`)
 - `job.logging_context`: high-cardinality superset, for structured log fields; never the `result` (workflow-instance data), and an error as `error_class` + `error_message`, like `Client::Call`
 
 ### Job Lifecycle Timestamps
