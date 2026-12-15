@@ -30,8 +30,18 @@ module Busybee
     PROCESS_WIDE_FLAGS = (PROCESS_WIDE_SETTINGS - PROCESS_WIDE_YAML_KEYS).freeze
     # Top-level keys allowed in YAML config.
     VALID_YAML_KEYS = (WORKER_SCOPED_KEYS + PROCESS_WIDE_YAML_KEYS + %i[workers]).freeze
-    YAML_DURATION_KEYS = %i[backpressure_delay request_timeout job_timeout fail_job_backoff].freeze
-    private_constant :YAML_DURATION_KEYS
+    # Each worker-scoped YAML key's reader, the one its Busybee.* setter (or flag) uses.
+    YAML_READERS = {
+      worker_mode: ->(_, value) { coerce_symbol!(value, Configure::VALID_WORKER_MODES, "worker mode") },
+      max_jobs: ->(key, value) { Configure.validate_positive_integer!(key, value) },
+      buffer: ->(_, value) { Configure.boolean_from(value) },
+      buffer_throttle: ->(key, value) { Configure.validate_buffer_throttle!(key, value) },
+      max_poll_backoff: ->(key, value) { Durations.validate_positive!(key, value) },
+      **%i[backpressure_delay request_timeout job_timeout fail_job_backoff].to_h do |key|
+        [key, ->(name, value) { Durations.validate!(name, value) }]
+      end
+    }.freeze
+    private_constant :YAML_READERS
 
     # Parses a YAML config file into kwargs for RuntimeConfig.new(**result), each
     # value validated and converted as its Busybee.* setter would; raises ArgumentError.
@@ -75,18 +85,9 @@ module Busybee
     # A YAML value read by the validator its Busybee.* setter uses, so YAML accepts
     # and refuses what the setter does. shutdown_wait_timeout reads in its setter,
     # which the CLI applies.
-    def self.validate_yaml_value!(key, value) # rubocop:disable Metrics/CyclomaticComplexity
-      return value if value.nil? # an empty YAML value leaves the key unset
-
-      case key
-      when :worker_mode then coerce_symbol!(value, Configure::VALID_WORKER_MODES, "worker mode")
-      when :max_jobs then Configure.validate_positive_integer!(key, value)
-      when :buffer then Configure.boolean_from(value)
-      when :buffer_throttle then Configure.validate_buffer_throttle!(key, value)
-      when :max_poll_backoff then Durations.validate_positive!(key, value)
-      when *YAML_DURATION_KEYS then Durations.validate!(key, value)
-      else value
-      end
+    def self.validate_yaml_value!(key, value)
+      reader = YAML_READERS[key]
+      value.nil? || reader.nil? ? value : reader.call(key, value) # an empty YAML value leaves the key unset
     end
     private_class_method :validate_yaml_value!
 
