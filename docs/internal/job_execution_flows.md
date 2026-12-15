@@ -110,12 +110,12 @@ A9. Continuing `run_hooked_perform`:
 
 A10. `validate_completion!(job, result, config)`, again:
   - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
-  - Exits early on A8's condition.
+  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
   - VALIDATION: required outputs, then undeclared outputs (errors propagate, jump to Variant C, fail the job).
 
 A11. `complete_automatically(job, result, config)`:
   - Called by `perform_and_resolve` after perform's rescue has closed, only once everything through A10 has returned without raising, so it sits outside that rescue: a failed completion never fails the job.
-  - Exits early on A10's condition (`complete_job_on_success` off, or the job no longer `ready?`).
+  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
   - Calls `job.complete!` (A12) with the result, or `{}` in place of a non-Hash.
   - If `job.complete!` raises (G1), the job is still `:ready`; the rescue records the error on its error axis, then:
     - re-raises a `Shutdown` (from a `complete_job` call hook), or wraps and raises an error matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (`escalate_unhealthy`, the check C14 makes for perform's own errors): either stops the worker, and the trace continues as E1 from `after_perform`;
@@ -671,7 +671,7 @@ Distinctive state at C10 (contrast G2):
 
   - EARLY ERROR CAPTURE: `job._record_error(grpc_error)`: **silent no-op.** The error axis already carries the user's intended error data from D8 (set-once). The Job permanently records what the worker meant to signal, not the transport failure that blocked it.
   - `attempt_auto_fail` retries the fail with the *GRPC error*: `job.fail!(grpc_error)`; its internal `set_error` no-ops again.
-  - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields after the backoff. The engine's failure message is the GRPC error's (`"[Busybee::GRPC::Error] ..."`), a transport failure external monitoring can alert on, while the Job's error axis carries the user's original `fail!` data. The user's original `retries:`/`backoff:` arguments are silently dropped on autofail recovery (they live nowhere on the Job; autofail substitutes `config.fail_job_backoff` and the standard decrement).
+  - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields after the backoff. The engine's failure message is the GRPC error's (`"[Busybee::GRPC::Error] ..."`), a transport failure external monitoring can alert on, while the Job's error axis carries the user's original `fail!` data. The user's original `retries:`/`backoff:` arguments are silently dropped on autofail recovery (they live nowhere on the Job; autofail sends the worker's resolved `fail_job_backoff`, handed over at step 2, and the standard decrement).
   - **Correlated outage** (this `fail_job` also fails): same tail as G3: `:ready`, `after_perform` fires, activation timeout, engine re-yields with retries intact.
   - Result axis: unset. Perform aborted at the `fail!` call site, so, unlike a successful Variant D, there is no D10 partial-payload capture (`job._record_result` is bypassed by the propagating error).
   - C14 `shutdown_on` interaction: same as G2.
