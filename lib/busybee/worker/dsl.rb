@@ -147,7 +147,7 @@ module Busybee
       def strict_required!(required, kind, name)
         return required if [true, false].include?(required)
 
-        raise InvalidWorkerDefinition, "`required:` on #{kind} :#{name} requires a boolean, got #{required.inspect}"
+        raise InvalidWorkerDefinition, "`required:` on #{kind} :#{name} accepts true or false, got #{required.inspect}"
       end
 
       def validate_required_default_exclusivity!(name, required, default)

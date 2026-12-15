@@ -260,7 +260,8 @@ RSpec.describe Busybee::Worker::DSL do
       ["false", "yes", 1, nil].each do |value|
         it "raises on #{declared_as} required: #{value.inspect}" do
           expect { Class.new(Busybee::Worker) { instance_exec(value, &declare) } }.to raise_error(
-            Busybee::InvalidWorkerDefinition, "`required:` on #{declared_as} requires a boolean, got #{value.inspect}"
+            Busybee::InvalidWorkerDefinition,
+            "`required:` on #{declared_as} accepts true or false, got #{value.inspect}"
           )
         end
       end
