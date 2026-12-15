@@ -484,6 +484,66 @@ RSpec.describe Busybee::RuntimeConfig do
       end
     end
 
+    it "reads numeric Strings as the setters do, top level and per worker" do # rubocop:disable RSpec/ExampleLength
+      path = write_yaml("strings.yml", <<~YAML)
+        max_jobs: "32"
+        backpressure_delay: "2000"
+        request_timeout: "30000"
+        job_timeout: "90000"
+        fail_job_backoff: "1500"
+        buffer_throttle: "2"
+        workers:
+          - TunedWorker:
+              max_jobs: "8"
+              job_timeout: "120000"
+      YAML
+      expect(described_class.parse_yaml(path)).to eq(
+        max_jobs: 32, backpressure_delay: 2000, request_timeout: 30_000, job_timeout: 90_000,
+        fail_job_backoff: 1500, buffer_throttle: 2,
+        workers: { "TunedWorker" => { max_jobs: 8, job_timeout: 120_000 } }
+      )
+    end
+
+    it "reads buffer_throttle's three states as the setter does" do
+      path = write_yaml("throttle_true.yml", "buffer_throttle: true\n")
+      expect(described_class.parse_yaml(path)).to eq(buffer_throttle: 0)
+      path = write_yaml("throttle_false.yml", "buffer_throttle: false\n")
+      expect(described_class.parse_yaml(path)).to eq(buffer_throttle: false)
+    end
+
+    it "leaves an empty value unset" do
+      path = write_yaml("null.yml", "max_jobs:\njob_timeout:\nbuffer:\n")
+      expect(described_class.parse_yaml(path)).to eq(max_jobs: nil, job_timeout: nil, buffer: nil)
+    end
+
+    {
+      "max_jobs: lots" => 'max_jobs accepts a positive Integer or numeric String, got "lots" (String)',
+      "max_jobs: 0" => "max_jobs must be positive, got 0",
+      "max_jobs: 32.0" => "max_jobs accepts a positive Integer or numeric String, got 32.0 (Float)",
+      'job_timeout: "30 seconds"' => "job_timeout accepts a number, ActiveSupport::Duration, or numeric String, " \
+                                     'got non-numeric String "30 seconds"',
+      "backpressure_delay: [2000]" => "backpressure_delay accepts a number, ActiveSupport::Duration, or numeric " \
+                                      "String, got Array",
+      'buffer: "false"' => 'buffer accepts true or false, got "false" (String)',
+      "buffer_throttle: -5" => "buffer_throttle must be non-negative, got -5"
+    }.each do |yaml, message|
+      it "refuses #{yaml} with the setter's message" do
+        path = write_yaml("refused.yml", "#{yaml}\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+      end
+
+      it "refuses #{yaml} in a workers: entry, naming the worker" do
+        path = write_yaml("refused_worker.yml", "workers:\n  - TunedWorker:\n      #{yaml}\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
+      end
+    end
+
+    it "warns of a duration that reads like seconds written as milliseconds" do
+      allow(Busybee::Logging).to receive(:warn)
+      described_class.parse_yaml(write_yaml("small.yml", "job_timeout: 30\n"))
+      expect(Busybee::Logging).to have_received(:warn).with(/job_timeout: 30ms seems unusually small/)
+    end
+
     it "parses a top-level shutdown_wait_timeout" do
       path = write_yaml("shutdown_wait.yml", "shutdown_wait_timeout: 8000\n")
       expect(described_class.parse_yaml(path)).to eq(shutdown_wait_timeout: 8000)

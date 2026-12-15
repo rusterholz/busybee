@@ -14,13 +14,48 @@ module Busybee
     VALID_LOG_FORMATS = %i[text json].freeze
     VALID_WORKER_MODES = %i[polling streaming hybrid].freeze
 
-    # Why shutdown_on and shutdown_on_errors refuse a class busybee handles on its
-    # own, or nil for one they take. Ancestors (StandardError, Busybee::Error) still match one.
-    def self.shutdown_on_refusal(klass, setting)
-      return unless klass.is_a?(Class)
+    class << self
+      # Why shutdown_on and shutdown_on_errors refuse a class busybee handles on its
+      # own, or nil for one they take. Ancestors (StandardError, Busybee::Error) still match one.
+      def shutdown_on_refusal(klass, setting)
+        return unless klass.is_a?(Class)
 
-      _, why = Busybee::Worker::Shutdown::HANDLED_BY_BUSYBEE.find { |handled, _| klass <= handled }
-      "#{setting} doesn't accept #{klass}: #{why}" if why
+        _, why = Busybee::Worker::Shutdown::HANDLED_BY_BUSYBEE.find { |handled, _| klass <= handled }
+        "#{setting} doesn't accept #{klass}: #{why}" if why
+      end
+
+      # The readers below back these setters and every other surface taking the same
+      # kind of value (YAML, the worker DSL): the value to assign, or ArgumentError.
+
+      def validate_boolean!(name, value)
+        return value if [true, false].include?(value)
+
+        raise ArgumentError, "#{name} accepts true or false, got #{value.inspect} (#{value.class})"
+      end
+
+      def validate_positive_integer!(name, value)
+        value = value.to_i if value.is_a?(String) && value.match?(/\A\d+\z/)
+        unless value.is_a?(Integer)
+          raise ArgumentError,
+                "#{name} accepts a positive Integer or numeric String, got #{value.inspect} (#{value.class})"
+        end
+        raise ArgumentError, "#{name} must be positive, got #{value}" unless value.positive?
+
+        value
+      end
+
+      # Three-state on top of the gem-wide duration contract: false means "no
+      # throttle", true means "yield without waiting", and anything else is a
+      # duration read like every other one.
+      def validate_buffer_throttle!(name, value)
+        return 0 if value == true
+        return false if value == false
+
+        throttle = Busybee::Durations.validate!(name, value)
+        raise ArgumentError, "#{name} must be non-negative, got #{value.inspect}" if throttle.negative?
+
+        throttle
+      end
     end
 
     # --- String configs ---
@@ -309,47 +344,14 @@ module Busybee
     # Durations (the gem-wide duration-input home).
     def validate_duration!(name, value) = Busybee::Durations.validate!(name, value)
 
-    def validate_boolean!(name, value)
-      return if [true, false].include?(value)
-
-      raise ArgumentError, "#{name} accepts true or false, got #{value.inspect} (#{value.class})"
-    end
-
-    def validate_positive_integer!(name, value)
-      if value.is_a?(Integer)
-        raise ArgumentError, "#{name} must be positive, got #{value}" unless value.positive?
-
-        return value
-      end
-
-      if value.is_a?(String) && value.match?(/\A\d+\z/)
-        int_value = value.to_i
-        raise ArgumentError, "#{name} must be positive, got #{int_value}" unless int_value.positive?
-
-        return int_value
-      end
-
-      raise ArgumentError,
-            "#{name} accepts a positive Integer or numeric String, got #{value.inspect} (#{value.class})"
-    end
+    def validate_boolean!(name, value) = Configure.validate_boolean!(name, value)
+    def validate_positive_integer!(name, value) = Configure.validate_positive_integer!(name, value)
+    def validate_buffer_throttle!(name, value) = Configure.validate_buffer_throttle!(name, value)
 
     def validate_string!(name, value)
       return if value.is_a?(String) || value.is_a?(Symbol)
 
       raise ArgumentError, "#{name} accepts String or Symbol, got #{value.inspect} (#{value.class})"
-    end
-
-    # Three-state on top of the gem-wide duration contract: false means "no
-    # throttle", true means "yield without waiting", and anything else is a
-    # duration read like every other one.
-    def validate_buffer_throttle!(name, value)
-      return 0 if value == true
-      return false if value == false
-
-      throttle = validate_duration!(name, value)
-      raise ArgumentError, "#{name} must be non-negative, got #{value.inspect}" if throttle.negative?
-
-      throttle
     end
 
     def validate_worker_mode!(name, value)
