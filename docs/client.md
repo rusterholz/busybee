@@ -673,17 +673,19 @@ job.complete!(result: "success")
 
 #### fail_job
 
-Mark a job as failed. The workflow engine will retry the job (if retries remain) after the backoff period.
+Mark a job as failed. The workflow engine retries the job after the backoff period, as long as the `retries:` you send is above zero.
 
 ```ruby
 fail_job(job_key, error_message, retries: nil, backoff: nil) → Object
 ```
 
+> **Pass `retries:` every time.** The client holds only the job's key, not its retry count, so it can't spend one retry for you: omitting `retries:` sends 0, the same as `retries: 0`. With no retries left, the engine stops retrying the job and raises an incident, which waits in Operate until someone resolves it. To spend one retry, pass the job's count less one (`retries: job.retries - 1`), or use `Job#fail!`, which does that when you omit `retries:`.
+
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `job_key` | `Integer` | The job key |
 | `error_message` | `String` | Error message describing the failure |
-| `retries:` | `Integer`, `nil` | Override the remaining retry count (default: decrement by 1) |
+| `retries:` | `Integer`, `nil` | The job's remaining retry count after this failure. Omitted, it is 0: the job fails with an incident |
 | `backoff:` | `Integer`, `Duration`, `nil` | Delay before retry (see below) |
 
 **Returns:** A truthy response from the gateway.
@@ -701,8 +703,8 @@ end
 **Prefer `Job#fail!`** when processing jobs through `with_each_job` or `open_job_stream`.
 
 ```ruby
-# Direct client call
-client.fail_job(job_key, "Payment gateway timeout", backoff: 30.seconds)
+# Direct client call: spend one of the job's retries
+client.fail_job(job.key, "Payment gateway timeout", retries: job.retries - 1, backoff: 30.seconds)
 
 # Preferred: use the Job object
 job.fail!("Payment gateway timeout", backoff: 30.seconds)

@@ -19,19 +19,6 @@ RSpec.describe Busybee::Client, "#fail_job" do
       end
     end
 
-    it "fails a job successfully" do
-      # Activate the job
-      job = activate_job("process-order")
-
-      expect(job.bpmn_process_id).to eq("job-process")
-      expect(job.process_instance_key).to eq(process_instance_key)
-
-      # Fail the job
-      result = client.fail_job(job.key, "Payment gateway timeout")
-
-      expect(result).to be_truthy
-    end
-
     it "fails a job with custom retry count" do
       # Activate the job
       job = activate_job("process-order")
@@ -96,6 +83,20 @@ RSpec.describe Busybee::Client, "#fail_job" do
     let(:client) { local_busybee_client }
 
     it_behaves_like "fail_job"
+
+    it "fails a job with no retries left when retries: is omitted, raising an incident" do
+      client.deploy_process(job_bpmn_path)
+      with_process_instance("job-process") do
+        job = activate_job("process-order")
+        expect(job.retries).to be_positive
+
+        client.fail_job(job.key, "Payment gateway timeout")
+
+        expect(incidents_for(process_instance_key)).to contain_exactly(
+          include("errorType" => "JOB_NO_RETRIES", "errorMessage" => "Payment gateway timeout")
+        )
+      end
+    end
   end
 
   context "with Camunda Cloud", :camunda_cloud do
