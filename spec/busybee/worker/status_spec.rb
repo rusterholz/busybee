@@ -189,6 +189,16 @@ RSpec.describe Busybee::Worker::Status do
         expect(tags).not_to have_key(:current_buffer_size)
       end
     end
+
+    it "logs the worker_name, the hostname, without labeling by it" do
+      allow(Busybee).to receive(:worker_name).and_return("orders-pod-7")
+      status = build_status
+
+      aggregate_failures do
+        expect(status.context_tags).not_to have_key(:worker_name)
+        expect(status.logging_context).to include(worker_name: "orders-pod-7")
+      end
+    end
   end
 
   describe "immutability" do

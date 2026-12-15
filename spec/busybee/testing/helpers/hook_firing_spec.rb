@@ -209,6 +209,15 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
 
         expect(calls).to contain_exactly(have_attributes(job: nil, worker_status: status))
       end
+
+      it "attributes a call made from a worker hook to the status it fires with, as a running worker does" do
+        wire = client
+        Busybee.on_worker_shutdown { wire.publish_message("probe", correlation_key: "k") }
+
+        fire_busybee_hooks(:on_worker_shutdown, status)
+
+        expect(calls).to contain_exactly(have_attributes(job: nil, worker_status: status))
+      end
     end
 
     describe "the host app's boundary" do

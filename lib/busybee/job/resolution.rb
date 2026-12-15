@@ -122,15 +122,18 @@ module Busybee
         @error_message || @error&.message
       end
 
+      # The carried exception's class, or nil (a failure given only a message or code).
+      def error_class = @error&.class
+
+      # The error by class name, a label like status.
       def context_tags
-        { status: @status }
+        { status: @status, error_class: error_class&.name }.compact
       end
 
       # Never the result: it is workflow-instance data, perhaps personal. The error
       # by class and message, as Client::Call names one.
       def logging_context
         context_tags.merge(
-          error_class: @error&.class&.name,
           error_message: error_message,
           error_code: @error_code
         ).compact

@@ -6,19 +6,20 @@ module Monitoring
   # supersede guard, since a call is a fact rather than a state that gets overtaken.
   #
   # The row is busybee's two-cardinality contract laid out as columns. The call's
-  # context_tags (rpc, outcome, worker class, job type, workflow) are the columns
-  # a chart may group or series by: few distinct values each. Its logging_context
-  # adds identifiers and measures (worker_name, job and instance keys, timings)
-  # that are filtered on or aggregated, never grouped by, since a series per
-  # job_key is a series per row.
+  # context_tags (rpc, outcome, worker class, job type, workflow and element) are
+  # the columns a chart may group or series by: few distinct values each. Its
+  # logging_context adds identifiers and measures (worker_name, job and instance
+  # keys, timings) that are filtered on or aggregated, never grouped by, since a
+  # series per job_key is a series per row.
   class EngineCall < Record
     self.table_name = "monitoring_engine_calls"
     self.primary_key = nil
 
     skip_callback :create, :before, :assign_uuid
 
-    TAGS = %i[rpc status grpc_status error_class worker_class job_type worker_mode bpmn_process_id source].freeze
-    MEASURES = %i[worker_name job_key process_instance_key element_id attempts
+    TAGS = %i[rpc status grpc_status error_class worker_class job_type worker_mode bpmn_process_id element_id
+              source].freeze
+    MEASURES = %i[worker_name job_key process_instance_key attempts
                   network_ms backoff_ms total_ms error_message].freeze
 
     # A job's calls in observation order (seq is a per-process monotonic stamp;

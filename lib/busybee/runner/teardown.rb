@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "busybee/client/call"
 require "busybee/durations"
 require "busybee/hooks"
 require "busybee/logging"
@@ -93,9 +94,12 @@ module Busybee
         contain_teardown_hooks(type) { fire_worker_hooks(type, worker_status(error: error)) }
       end
 
-      # A worker moment's firing, T0 to T3, in a host-app boundary of its own.
+      # Fires a worker moment's hooks, on_worker_started through on_worker_shutdown,
+      # each in a host-app boundary of its own; a call they make carries this status.
       def fire_worker_hooks(type, status)
-        AppBoundary.around("worker.busybee") { Hooks.run(type, status, safe: true) }
+        AppBoundary.around("worker.busybee") do
+          Client::Call.with_worker_status(status) { Hooks.run(type, status, safe: true) }
+        end
       end
 
       # The ensure's other door: a failing wire call would otherwise skip the

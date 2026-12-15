@@ -40,7 +40,7 @@ module Busybee
              :variables, :headers,
              to: :payload
     delegate :source, :buffered?, :worker, :worker_class, :worker_status, to: :activation
-    delegate :status, :result, :error, :error_message, :error_code,
+    delegate :status, :result, :error, :error_class, :error_message, :error_code,
              :ready?, :complete?, :completed?, :failed?, :error?, :errored?, :resolved?,
              to: :resolution
     delegate :perform_duration_ms, :resolution_duration_ms, :execution_duration_ms,
@@ -86,12 +86,10 @@ module Busybee
     end
 
     # Low-cardinality projection of the job's state (suitable for metric
-    # labels). Job prepends the override-aware retries it owns, then merges
-    # each PORO's contribution. Later entries override earlier on key collision
-    # (retries < payload < activation < resolution < timestamps < context).
+    # labels): each PORO's contribution, later winning on key collision
+    # (payload < activation < resolution < timestamps < context).
     def context_tags
-      { retries: retries }.compact.
-        merge(payload.context_tags).
+      payload.context_tags.
         merge(activation.context_tags).
         merge(resolution.context_tags).
         merge(@timestamps.context_tags).
