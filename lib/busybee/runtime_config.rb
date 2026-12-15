@@ -49,7 +49,7 @@ module Busybee
         end
       end
 
-      result
+      refuse_unbuffered_throttle!(result)
     end
 
     def self.validate_yaml_key!(key)
@@ -95,11 +95,20 @@ module Busybee
     private_class_method :parse_workers
 
     def self.parse_worker_overrides(worker_name, overrides)
-      overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] }
+      refuse_unbuffered_throttle!(overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] })
     rescue ArgumentError => e
       raise ArgumentError, "#{worker_name}: #{e.message}"
     end
     private_class_method :parse_worker_overrides
+
+    # The streaming DSL's rule, within one mapping (the top level, or one workers: entry);
+    # returns the values it checked.
+    def self.refuse_unbuffered_throttle!(values)
+      return values unless values[:buffer] == false && !values[:buffer_throttle].nil?
+
+      raise ArgumentError, "buffer_throttle cannot be set when buffer is false: there is no buffer to throttle"
+    end
+    private_class_method :refuse_unbuffered_throttle!
 
     # A worker entry hash comes in two forms depending on YAML indentation:
     #   Nested:  { "Worker" => { "max_jobs" => 32 } }

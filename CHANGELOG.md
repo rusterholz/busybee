@@ -137,6 +137,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `"32"` is 32 and `"2000"` is 2,000 milliseconds
   - Refused: `max_jobs: 0`, `max_jobs: 32.0`, `job_timeout: 30 seconds`
   - `buffer` is off for `false` or `"false"`, and on for any other value
+  - `buffer_throttle` beside `buffer: false` is refused, as in the worker DSL
   - `polling max_jobs:` in a worker class takes the same values, raising `Busybee::InvalidWorkerDefinition` when the class loads
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`

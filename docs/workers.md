@@ -924,7 +924,7 @@ workers:
 | `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
 | `shutdown_wait_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
 | `buffer` | Boolean | Enable job buffering in streaming mode; off for `false` or `"false"`, on for any other value |
-| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable |
+| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
 
 Each value other than `buffer` is read as its `Busybee.default_*` setting reads it, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command before any worker starts, with the setting's own error (and the worker's name, in a `workers:` entry):

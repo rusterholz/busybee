@@ -511,6 +511,27 @@ RSpec.describe Busybee::RuntimeConfig do
       expect(described_class.parse_yaml(path)).to eq(buffer_throttle: false)
     end
 
+    context "with buffer_throttle beside buffer: false" do
+      let(:message) { "buffer_throttle cannot be set when buffer is false: there is no buffer to throttle" }
+
+      it "refuses it at the top level" do
+        path = write_yaml("throttle_unbuffered.yml", "buffer: \"false\"\nbuffer_throttle: 5\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+      end
+
+      it "refuses it in a workers: entry, naming the worker" do
+        path = write_yaml("throttle_unbuffered_worker.yml",
+                          "workers:\n  - TunedWorker:\n      buffer: false\n      buffer_throttle: false\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
+      end
+
+      it "allows a worker's own buffer_throttle under a top-level buffer: false" do
+        path = write_yaml("throttle_split.yml", "buffer: false\nworkers:\n  - TunedWorker:\n      buffer_throttle: 5\n")
+        expect(described_class.parse_yaml(path)).
+          to eq(buffer: false, workers: { "TunedWorker" => { buffer_throttle: 5 } })
+      end
+    end
+
     it "leaves an empty value unset" do
       path = write_yaml("null.yml", "max_jobs:\njob_timeout:\nbuffer:\n")
       expect(described_class.parse_yaml(path)).to eq(max_jobs: nil, job_timeout: nil, buffer: nil)
