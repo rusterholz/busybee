@@ -53,8 +53,8 @@ module Busybee
       end
 
       # Stops every child under one reason, transparently, with no worker hooks
-      # of its own: every child's intake closes first, then each child's T1 runs
-      # in turn, on this thread.
+      # of its own: it closes every child's intake, then runs each child's T1 in
+      # turn on this thread, unless that child fires its own first.
       def stop!(reason: :signal)
         @stop_reason.compare_and_set(nil, reason) # directly: super's would fire a T1
         @runners.each { |runner| runner.stop_intake!(reason: reason) }
@@ -123,7 +123,7 @@ module Busybee
       end
 
       # Each child's when_stop_claimed: whichever child claims its own stop
-      # closes the others' intake on the spot, firing nothing; each keeps its
+      # closes the others' intake right after its claim, firing nothing; each keeps its
       # in-flight perform and waits for the cascade's reason.
       def close_intake_beside(claimer)
         @runners.each { |runner| runner.close_intake! unless runner.equal?(claimer) }

@@ -76,14 +76,23 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
     end
   end
 
-  # The gateway ends the stream, so the stream reader announces the stop.
+  # The gateway ends the stream once job 1's perform has begun, and perform
+  # lasts until the stream reader announces that close, so the main thread
+  # can't announce it first.
   describe "at on_worker_stop_requested, on a streaming worker's stream reader" do
+    let(:announcing) { Concurrent::Event.new }
     let(:worker_class) do
+      gate = stream_gate
+      begun = announcing
       Class.new(Busybee::Worker) do
         job_type "teardown_hooks"
         worker_mode :streaming
 
-        def perform = {}
+        define_method(:perform) do
+          gate << :performing # the gateway may end the stream only now
+          begun.wait(5)
+          {}
+        end
       end
     end
 
@@ -94,8 +103,18 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
     let(:post_stop_line) { /Exiting process immediately: unrecoverable error while .* \(NoMemoryError: / }
 
     before do
-      gateway.on(:stream_activated_jobs) { [] }
-      Busybee.on_worker_stop_requested { |_status| raise NoMemoryError, "failed to allocate memory" }
+      gate = stream_gate
+      gateway.on(:stream_activated_jobs) do
+        Enumerator.new do |yielder|
+          yielder << wire_job(1)
+          gate.pop
+        end
+      end
+      begun = announcing
+      Busybee.on_worker_stop_requested do |_status|
+        begun.set
+        raise NoMemoryError, "failed to allocate memory"
+      end
     end
 
     it "finishes the stop, reports and logs the error and says to exit immediately" do
@@ -106,6 +125,7 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
       aggregate_failures do
         expect(raised).to be_nil
         expect([status&.reason, status&.error]).to match([:gateway_closed, an_instance_of(NoMemoryError)])
+        expect(status&.total_job_count).to eq(1)
         expect(lines.grep(post_stop_line).size).to eq(1)
         expect(runner.running?).to be(false)
         expect(Busybee::Runner.exit_immediately?).to be(true)
@@ -244,9 +264,11 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
     end
   end
 
-  # A signal's thread asks every worker to stop; the first worker's stop
-  # requested hook fails there, before the other hears of the stop. That other
-  # waits on an idle stream's buffer, so nothing but a stop wakes it.
+  # A signal's thread asks every worker to stop, and the first worker's stop
+  # requested hook fails there: that worker's poll holds until its hook begins,
+  # so only the signal thread can run it. The other waits on an idle stream's
+  # buffer, so nothing but a stop wakes it, and its own hook fails only once the
+  # first's has begun.
   describe "at on_worker_stop_requested, on a multi-worker process's signal thread" do
     let(:worker_classes) do
       { "alpha" => :polling, "beta" => :streaming }.map do |type, mode|
@@ -261,10 +283,12 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
 
     let(:runner) { Busybee::Runner::Multi.new(worker_classes, client: gateway.client) }
     let(:started) { Concurrent::CountDownLatch.new(2) }
+    let(:alpha_announcing) { Concurrent::Event.new }
 
     before do
+      announcing = alpha_announcing
       gateway.on(:activate_jobs) do
-        sleep 0.05
+        announcing.wait(5)
         [Busybee::GRPC::ActivateJobsResponse.new(jobs: [])]
       end
       gate = stream_gate
@@ -278,7 +302,10 @@ RSpec.describe "an unrecoverable error from a teardown hook", :gateway do # rubo
           super(**options)
         end
       end)
-      Busybee.on_worker_stop_requested { |_status| raise NoMemoryError, "failed to allocate memory" }
+      Busybee.on_worker_stop_requested do |status|
+        status.worker_class == alpha_class ? announcing.set : announcing.wait(5)
+        raise NoMemoryError, "failed to allocate memory"
+      end
     end
 
     it "still ends every worker, raising the error on both threads" do
