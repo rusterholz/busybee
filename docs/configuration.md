@@ -435,25 +435,7 @@ end
 
 ### Available Railtie Settings
 
-All module-level configuration attributes can be set via `config.x.busybee.*`. A key outside this section's two tables stops the boot with an `ArgumentError` naming it, so a typo can't leave a setting on its default unnoticed:
-
-```
-Unrecognized key: config.x.busybee.cluster_adress
-```
-
-The three keys renamed in v0.4 log a warning naming the new key, and their value is not applied, so the setting stays on its default until you rename it:
-
-```
-[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): renamed to config.x.busybee.default_job_timeout
-```
-
-| Renamed key | Set instead |
-|-------------|-------------|
-| `config.x.busybee.default_job_lock_timeout` | `config.x.busybee.default_job_timeout` |
-| `config.x.busybee.default_job_request_timeout` | `config.x.busybee.default_polling_request_timeout` |
-| `config.x.busybee.grpc_retry_delay_ms` | `config.x.busybee.grpc_retry_delay` |
-
-The settings it reads:
+All module-level configuration attributes can be set via `config.x.busybee.*`:
 
 | Rails Config | Maps To |
 |--------------|---------|
@@ -537,6 +519,26 @@ When both `credential_type` and credential parameters are provided, Busybee buil
 - Set to a custom logger to override
 - Set to `true` to use `Rails.logger` in any case
 - Set to `false` to disable logging entirely
+
+**Unknown and renamed keys:**
+
+The Railtie reads the keys in the settings table and the credential-parameter table above. Any other key stops the boot with an `ArgumentError` naming it, so a typo can't leave a setting on its default unnoticed:
+
+```
+Unrecognized key: config.x.busybee.cluster_adress
+```
+
+The three keys renamed in v0.4 log a warning naming the new key, and their value is not applied, so the setting stays on its default until you rename it:
+
+```
+[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): renamed to config.x.busybee.default_job_timeout
+```
+
+| Renamed key | Set instead |
+|-------------|-------------|
+| `config.x.busybee.default_job_lock_timeout` | `config.x.busybee.default_job_timeout` |
+| `config.x.busybee.default_job_request_timeout` | `config.x.busybee.default_polling_request_timeout` |
+| `config.x.busybee.grpc_retry_delay_ms` | `config.x.busybee.grpc_retry_delay` |
 
 ## Configuration Precedence
 
