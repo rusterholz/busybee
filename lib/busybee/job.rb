@@ -165,8 +165,8 @@ module Busybee
       ensure_resolvable!("fail")
 
       message = format_error_message(message_or_exception)
-      exception = message_or_exception.is_a?(Exception)
-      resolution.set_error(exception ? { error: message_or_exception } : { error_message: message })
+      given_exception = message_or_exception.is_a?(Exception)
+      resolution.set_error(given_exception ? { error: message_or_exception } : { error_message: message })
 
       new_retries = next_retries(retries)
       backoff = @fail_job_backoff if backoff.nil?
