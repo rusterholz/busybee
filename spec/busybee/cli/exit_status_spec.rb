@@ -31,14 +31,14 @@ RSpec.describe "the CLI's exit status" do # rubocop:disable RSpec/DescribeClass
     expect(status&.exitstatus).to eq(1), "the process #{status ? "exited #{status.exitstatus}" : 'hung'}:\n#{output}"
   end
 
-  it "logs the stream reader's error, then why it exits 1" do
+  it "logs the stream reader's error and why it exits 1" do
     output, = run_fixture("failing_stop_requested")
     logged = output.lines.grep(/ERROR -- : \[busybee\]/)
 
-    expect(logged).to match([
-                              /ERROR -- : \[busybee\] Exiting process immediately: unrecoverable error while ClosingStreamWorker was stopping \(gateway_closed\) \(NoMemoryError: out of memory\)\n\z/, # rubocop:disable Layout/LineLength
-                              /ERROR -- : \[busybee\] Exiting process immediately due to crash\n\z/
-                            ])
+    expect(logged).to contain_exactly(
+      /ERROR -- : \[busybee\] Exiting process immediately: unrecoverable error while ClosingStreamWorker was stopping \(gateway_closed\) \(NoMemoryError: out of memory\)\n\z/, # rubocop:disable Layout/LineLength
+      /ERROR -- : \[busybee\] Exiting process immediately due to crash\n\z/
+    )
   end
 
   it "is 1 when on_worker_started declares the worker down, logging its stop and the error" do
