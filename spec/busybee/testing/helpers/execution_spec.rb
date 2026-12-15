@@ -135,6 +135,7 @@ RSpec.describe Busybee::Testing::Helpers::Execution do
         Class.new(Busybee::Worker) do
           job_type "no-autocomplete"
           complete_job_on_success false
+          output :status
 
           def perform
             { status: "pending_review" }
@@ -142,11 +143,21 @@ RSpec.describe Busybee::Testing::Helpers::Execution do
         end
       end
 
-      it "leaves the job ready, its result recorded" do
+      it "leaves the job ready, with no result: perform's return isn't one" do
         job = execute_worker(no_autocomplete_worker)
 
         expect(job).to be_ready
-        expect(job.result).to eq("status" => "pending_review")
+        expect(job.result).to be_nil
+      end
+
+      it "hands back the vars a later complete! sent as the result" do
+        job = isolate_busybee_hooks do
+          Busybee.after_perform { |j| j.complete!(status: "approved") }
+          execute_worker(no_autocomplete_worker)
+        end
+
+        expect(job).to be_complete
+        expect(job.result).to eq("status" => "approved")
       end
     end
 

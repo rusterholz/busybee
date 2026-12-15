@@ -204,11 +204,17 @@ module Busybee
         Logging.info("Skipping perform#{hooks} for #{job.type} job ##{job.key}, already resolved by a hook", job)
       end
 
-      # The around_perform core: perform.call hands every hook the job's result, or
-      # raises its output contract violation as perform's own error, unwinding middleware.
+      # The around_perform core, whose value perform.call hands every hook: the job's
+      # result, or, with auto-complete off, perform's own return once it ran. Raises
+      # an output contract violation as perform's own error, unwinding middleware.
       def record_perform(instance)
         job = instance.job
-        job._record_result(timed_perform(instance)) if job.ready?
+        return job.result unless job.ready?
+
+        value = timed_perform(instance)
+        return value unless configuration.complete_job_on_success # so complete! sends its own vars
+
+        job._record_result(value)
         job.result.tap { |result| validate_completion!(job, result, configuration) } # recorded first, for after_perform
       end
 
@@ -266,11 +272,7 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, error)
-        return log_post_resolution_error(job, error) unless job.ready?
-
-        attempt_auto_fail(job, error)
-      end
+      def handle_failure(job, err) = job.ready? ? attempt_auto_fail(job, err) : log_post_resolution_error(job, err)
 
       def log_post_resolution_error(job, error)
         suffix = error.backtrace&.first&.then { |location| ", at #{location}" }
