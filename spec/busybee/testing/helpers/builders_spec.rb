@@ -248,6 +248,25 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
                                      worker_status: status, source: :stream, buffered?: true)
     end
 
+    context "when failed with no backoff named" do
+      let(:client) { build_test_client }
+      let(:backoff_worker) { Class.new(worker_class) { fail_job_backoff 30_000 } }
+
+      def backoff_sent = client.received(:fail_job).map(&:retryBackOff)
+
+      it "sends its worker_class's fail_job_backoff, as the worker would" do
+        build_test_job(worker_class: backoff_worker, client: client).fail!("refused")
+
+        expect(backoff_sent).to eq([30_000])
+      end
+
+      it "sends the gem default without a worker_class" do
+        build_test_job(client: client).fail!("refused")
+
+        expect(backoff_sent).to eq([Busybee.default_fail_job_backoff])
+      end
+    end
+
     it "has no source unless given one, as no transport delivered it" do
       expect(build_test_job.source).to be_nil
     end
