@@ -12,8 +12,10 @@ require "busybee"
 require "busybee/testing/helpers"
 
 module IntegrationHelpers
-  # The compose stack's REST API, unprotected (docker-compose.yml).
-  INCIDENT_SEARCH_URI = URI("http://localhost:8088/v2/incidents/search")
+  # The compose stack's REST API, unprotected (docker-compose.yml), unless
+  # BUSYBEE_SPEC_REST_ADDRESS points elsewhere.
+  INCIDENT_SEARCH_URI = URI("#{ENV.fetch('BUSYBEE_SPEC_REST_ADDRESS', 'http://localhost:8088')}/v2/incidents/search")
+  WEBMOCK_NET_SETTINGS = %i[allow_net_connect allow_localhost allow net_http_connect_on_start].freeze
 
   # A process instance's incidents, as the REST API's search items. Incidents
   # reach the search through secondary storage, about a second behind the
@@ -80,11 +82,14 @@ module IntegrationHelpers
     JSON.parse(response.body).fetch("items")
   end
 
+  # Real HTTP for the block, then WebMock's net settings as they were.
   def with_real_http
+    config = WebMock::Config.instance
+    saved = WEBMOCK_NET_SETTINGS.to_h { |setting| [setting, config.public_send(setting)] }
     WebMock.allow_net_connect!
     yield
   ensure
-    WebMock.disable_net_connect!
+    saved&.each { |setting, value| config.public_send(:"#{setting}=", value) }
   end
 
   def camunda_cloud_credentials
