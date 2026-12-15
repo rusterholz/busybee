@@ -43,8 +43,8 @@ TIMESTAMP: perform_started_at
 1. GRPC CALL: A job is yielded from the workflow engine at one of the Runner receive points: `Polling#process_all_available_jobs`, `Streaming#run_inline`, `Streaming#pump_stream_into_buffer`, or `Hybrid#poll_for_jobs`. At this point the workflow engine has marked the job activated.
 2. `Runner#activate_job(job, source:, buffered:)`:
    - TIMESTAMP: `activated_at`.
-   - `job.set_context(source:, buffered:, worker_class:)` routes through Job's typed POROs; `source`/`buffered`/`worker_class` land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
-   - `job._use_fail_job_backoff(@runtime_config.fail_job_backoff)`: the worker's resolved backoff, which every `fail!` on this job sends when it names none, from here on (this step's hook included). A job no runner takes in has none, so its `fail!` sends `Busybee.default_fail_job_backoff`.
+   - `job.set_context(source:, buffered:, worker_class:, fail_job_backoff:)` routes through Job's typed POROs; all four land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
+   - `fail_job_backoff` is `@runtime_config.fail_job_backoff`, the worker's resolved backoff, which every `fail!` on this job sends when it names none, from here on (this step's hook included). A job no runner takes in has none, so its `fail!` sends `Busybee.default_fail_job_backoff`.
    - HOOKS: `on_job_activated` (safe: errors are logged and swallowed), in a host-app boundary of its own (`fire_job_hooks`; see [internal.md](../internal.md#threading-model)). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
 3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. A job the pump reads as a stop begins is pushed too, and the drain's sweep hands it back. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
 4. `Runner#execute_job(job)`:

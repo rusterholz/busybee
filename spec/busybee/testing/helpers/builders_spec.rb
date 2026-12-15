@@ -265,6 +265,14 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
 
         expect(backoff_sent).to eq([Busybee.default_fail_job_backoff])
       end
+
+      it "sends one set through set_context, which labels nothing" do
+        job = build_test_job(client: client).set_context(fail_job_backoff: 1_234)
+        job.fail!("refused")
+
+        expect(backoff_sent).to eq([1_234])
+        expect(job.context_tags.merge(job.logging_context)).not_to include(:fail_job_backoff)
+      end
     end
 
     it "has no source unless given one, as no transport delivered it" do

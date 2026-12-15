@@ -168,8 +168,8 @@ module Busybee
     # join the pump and hand back jobs still sitting in the buffer.
     def drain_on_shutdown; end
 
-    # Stamp activation, capture source/buffered/worker_class, hand the job this
-    # worker's fail_job_backoff (so every fail! from here on sends it), fire
+    # Stamp activation, capture source/buffered/worker_class and this worker's
+    # resolved fail_job_backoff (so every fail! from here on sends it), fire
     # on_job_activated. A hook declaring the worker down leaves this job in hand
     # and unworked, so it goes back as any job in hand at a stop does, then the
     # escalation carries on.
@@ -178,8 +178,8 @@ module Busybee
     # @param buffered [Boolean] true from buffered call sites, false from direct ones
     def activate_job(job, source:, buffered: false)
       job.timestamps.stamp!(:activated_at)
-      job.set_context(source: source, buffered: buffered, worker_class: @worker_class)
-      job._use_fail_job_backoff(@runtime_config.fail_job_backoff)
+      job.set_context(source: source, buffered: buffered, worker_class: @worker_class,
+                      fail_job_backoff: @runtime_config.fail_job_backoff)
       Logging.debug("Activated #{job.type} job ##{job.key}", job)
       fire_job_hooks(:on_job_activated, job) unless job_hooks_skipped?
     rescue Busybee::Worker::Shutdown => e

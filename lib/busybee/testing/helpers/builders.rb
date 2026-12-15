@@ -98,8 +98,7 @@ module Busybee
           job = Busybee::Job.new(raw_job, client: client || build_test_client)
           HookRegistry.with_only do # a fixture must not fire the hooks under test
             job.set_context(worker_class: worker_class, worker_status: worker_status,
-                            source: source, buffered: buffered)
-            job._use_fail_job_backoff(RuntimeConfig.new.resolve_for(worker_class).fail_job_backoff) if worker_class
+                            source: source, buffered: buffered, fail_job_backoff: test_backoff_for(worker_class))
             job.timestamps.stamp!(:activated_at) if activated
             resolve_test_job(job, status) if status
           end
@@ -184,6 +183,11 @@ module Busybee
           return Busybee::Client::Call.with_worker_status(worker_status, &) if worker_status
 
           yield
+        end
+
+        # The worker's fail_job_backoff as Testing::Runner resolves it (no YAML), or none.
+        def test_backoff_for(worker_class)
+          RuntimeConfig.new.resolve_for(worker_class).fail_job_backoff if worker_class
         end
 
         # The real lifecycle method, not the axis: so the job carries what a
