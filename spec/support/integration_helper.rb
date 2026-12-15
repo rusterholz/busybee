@@ -14,7 +14,7 @@ require "busybee/testing/helpers"
 module IntegrationHelpers
   # The compose stack's REST API, unprotected (docker-compose.yml), unless
   # BUSYBEE_SPEC_REST_ADDRESS points elsewhere.
-  INCIDENT_SEARCH_URI = URI("#{ENV.fetch('BUSYBEE_SPEC_REST_ADDRESS', 'http://localhost:8088')}/v2/incidents/search")
+  INCIDENT_SEARCH_URI = URI("#{ENV.fetch('BUSYBEE_SPEC_REST_ADDRESS', 'http://localhost:8088').chomp('/')}/v2/incidents/search")
   WEBMOCK_NET_SETTINGS = %i[allow_net_connect allow_localhost allow net_http_connect_on_start].freeze
 
   # A process instance's incidents, as the REST API's search items. Incidents
