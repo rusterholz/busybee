@@ -141,7 +141,7 @@ RSpec.describe "the busybee command's Rails boot", :busybee_command, :gateway, :
     expect(result.status&.exitstatus).to eq(1), describe_exit(result)
     expect(messages(result.stdout)).to eq(
       ["[busybee] Ignoring config.x.busybee.grpc_retry_delay_ms (2000): renamed to config.x.busybee.grpc_retry_delay",
-       failure_line("ArgumentError: Unrecognized config.x.busybee key: cluster_adress")]
+       failure_line("ArgumentError: Unrecognized key: config.x.busybee.cluster_adress")]
     )
   end
 

@@ -486,13 +486,13 @@ RSpec.describe "Busybee::Railtie", :rails do
 
       it "raises at boot, naming every unknown key, before applying any setting" do
         expect { configure_and_initialize(cluster_adress: "zeebe:26500", worker_name: "w", max_jobs: nil) }.
-          to raise_error(ArgumentError, "Unrecognized config.x.busybee keys: cluster_adress, max_jobs")
+          to raise_error(ArgumentError, "Unrecognized keys: config.x.busybee.cluster_adress, config.x.busybee.max_jobs")
         expect(Busybee.worker_name).not_to eq("w")
       end
 
       it "warns of a renamed key, then raises for an unknown one" do
         expect { configure_and_initialize(default_job_lock_timeout: 5.minutes, cluster_adress: "zeebe:26500") }.
-          to raise_error(ArgumentError, "Unrecognized config.x.busybee key: cluster_adress")
+          to raise_error(ArgumentError, "Unrecognized key: config.x.busybee.cluster_adress")
         expect(warnings).to eq(["[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): " \
                                 "renamed to config.x.busybee.default_job_timeout"])
       end

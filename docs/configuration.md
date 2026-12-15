@@ -438,7 +438,7 @@ end
 All module-level configuration attributes can be set via `config.x.busybee.*`. A key outside this section's two tables stops the boot with an `ArgumentError` naming it, so a typo can't leave a setting on its default unnoticed:
 
 ```
-Unrecognized config.x.busybee key: cluster_adress
+Unrecognized key: config.x.busybee.cluster_adress
 ```
 
 The three keys renamed in v0.4 log a warning naming the new key, and their value is not applied, so the setting stays on its default until you rename it:

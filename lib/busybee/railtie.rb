@@ -125,7 +125,7 @@ module Busybee
 
     # @api private
     def self.unknown_keys_message(keys)
-      "Unrecognized config.x.busybee #{keys.one? ? 'key' : 'keys'}: #{keys.join(', ')}"
+      "Unrecognized #{keys.one? ? 'key' : 'keys'}: #{keys.map { |key| "config.x.busybee.#{key}" }.join(', ')}"
     end
 
     # Applies a process-wide setting, saying so when it replaces what the busybee command applied.
