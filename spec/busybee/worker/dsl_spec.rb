@@ -245,6 +245,28 @@ RSpec.describe Busybee::Worker::DSL do
     end
   end
 
+  describe "required:" do
+    {
+      "output :result" => [->(value) { output :result, required: value }, :outputs],
+      "input :order_id" => [->(value) { variable :order_id, required: value }, :inputs]
+    }.each do |declared_as, (declare, reader)|
+      it "takes true or false on #{declared_as}" do
+        [true, false].each do |value|
+          worker = Class.new(Busybee::Worker) { instance_exec(value, &declare) }
+          expect(worker.configuration.public_send(reader).first.required).to be(value)
+        end
+      end
+
+      ["false", "yes", 1, nil].each do |value|
+        it "raises on #{declared_as} required: #{value.inspect}" do
+          expect { Class.new(Busybee::Worker) { instance_exec(value, &declare) } }.to raise_error(
+            Busybee::InvalidWorkerDefinition, "`required:` on #{declared_as} requires a boolean, got #{value.inspect}"
+          )
+        end
+      end
+    end
+  end
+
   describe ".worker_mode" do
     it "sets worker mode on configuration" do
       worker = stub_const("PollingWorker", Class.new(Busybee::Worker) do

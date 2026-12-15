@@ -393,7 +393,7 @@ input :template, source: [:variable, :header]  # check variable first, then head
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `source:` | Symbol or Array | (required for `input`) | `:variable`, `:header`, or `[:variable, :header]` |
-| `required:` | Boolean | `true`\* | Raise `MissingInput` if absent. Cannot combine with `default:` |
+| `required:` | `true` or `false` | `true`\* | Raise `MissingInput` if absent. Cannot combine with `default:` |
 | `type:` | Symbol | `nil` | Documentation hint. See [Input/Output Types](#inputoutput-types) |
 | `description:` | String | `nil` | Human-readable description |
 | `default:` | any | (none) | Default value when input is missing. Makes the input not required |
@@ -432,7 +432,7 @@ Note that if `perform` returns nothing at all (or returns anything other than a 
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `required:` | Boolean | `true`\* | Raise `MissingOutput` if absent from return value |
+| `required:` | `true` or `false` | `true`\* | Raise `MissingOutput` if absent from return value |
 | `type:` | Symbol | `nil` | Documentation hint |
 | `description:` | String | `nil` | Human-readable description |
 

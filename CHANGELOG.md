@@ -150,6 +150,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **Strict Output Validation Is On by Default** – Undeclared output keys raise `Busybee::UndeclaredOutput`; declare them, or add `strict_outputs false`
 - **`job.complete!` Checks Required Outputs From Inside a Worker** – A missing required output raises `Busybee::MissingOutput`
+- **`required:` Takes Only `true` or `false`** – On `input`, `variable`, `header` and `output`, any other value (`"false"`, `nil`, `1`) raises `Busybee::InvalidWorkerDefinition` when the worker class loads, instead of being read for its truthiness
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – The declaration raises `NoMethodError` at load; to resolve a failure your way, rescue inside `perform`
 - **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so a `rescue => e` in `perform`, around a client call say, no longer keeps the worker running
 - **`shutdown_on` Lists Only What Busybee Doesn't Already Stop For** – `shutdown_on` and `Busybee.shutdown_on_errors` refuse `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`, raising at configuration; a failing gateway already stops the worker as `:gateway_error`
