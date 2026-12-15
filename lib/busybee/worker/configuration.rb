@@ -67,6 +67,8 @@ module Busybee
 
       def polling_config=(kwargs)
         validate_polling_keys!(kwargs)
+        jobs = kwargs[:max_jobs]
+        kwargs[:max_jobs] = validate_max_jobs!(jobs) unless jobs.nil?
         timeout = kwargs[:request_timeout] # negative is legal: -1 is Zeebe's "answer immediately"
         kwargs[:request_timeout] = validate_duration!(:request_timeout, timeout) unless timeout.nil?
         backoff = kwargs[:max_poll_backoff]
@@ -299,7 +301,16 @@ module Busybee
       # The gem-wide duration contract (Durations), re-raised in the DSL's own
       # error vocabulary. Returns the value to assign (numeric Strings coerce).
       def validate_duration!(attr, value, positive: false)
-        positive ? Busybee::Durations.validate_positive!(attr, value) : Busybee::Durations.validate!(attr, value)
+        as_definition_error do
+          positive ? Busybee::Durations.validate_positive!(attr, value) : Busybee::Durations.validate!(attr, value)
+        end
+      end
+
+      def validate_max_jobs!(value) = as_definition_error { Configure.validate_positive_integer!(:max_jobs, value) }
+
+      # A gem-wide validator's ArgumentError, raised as the DSL's own error with its message.
+      def as_definition_error
+        yield
       rescue ArgumentError => e
         raise InvalidWorkerDefinition, e.message
       end
