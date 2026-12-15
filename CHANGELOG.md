@@ -139,7 +139,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `buffer` is off for `false` or `"false"`, and on for any other value
   - `buffer_throttle` beside `buffer: false` is refused, as in the worker DSL
   - `polling max_jobs:` in a worker class takes the same values, raising `Busybee::InvalidWorkerDefinition` when the class loads
-- **A Flag `busybee` Refuses Says Which** – `--log-format xml` or `-m pumping` logs `Failed to apply --log-format` (or `--worker-mode`) with the reason, then exits with status 1
+- **A Refused `--log-format` or `--worker-mode` Says Which** – `--log-format xml` or `-m pumping` logs `Failed to apply --log-format` (or `--worker-mode`) with the reason, then exits with status 1
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
