@@ -497,10 +497,17 @@ RSpec.describe "Busybee::Railtie", :rails do
                                 "renamed to config.x.busybee.default_job_timeout"])
       end
 
-      it "accepts every setting it reads" do
-        expect { configure_and_initialize(**Busybee::Railtie::KNOWN_KEYS.to_h { |key| [key, nil] }) }.
-          not_to raise_error
-        expect(warnings).to be_empty
+      it "knows exactly the keys it reads" do
+        reads = Set.new
+        recording = Class.new(ActiveSupport::OrderedOptions) do
+          define_method(:[]) { |key| super(key).tap { reads << key.to_sym } }
+        end.new
+        recording.worker_name = "w" # a known key, so the initializer gets past its empty-config return
+        rails_config.x.busybee = recording
+
+        configure_and_initialize
+
+        expect(reads).to eq(Busybee::Railtie::KNOWN_KEYS.to_set)
       end
     end
 
