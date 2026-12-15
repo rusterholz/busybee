@@ -927,7 +927,7 @@ workers:
 | `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
 
-Each value other than `buffer` is read as its `Busybee.default_*` setting reads it, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command before any worker starts, with the setting's own error (and the worker's name, in a `workers:` entry):
+`max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command before any worker starts, with the setting's own error (and the worker's name, in a `workers:` entry):
 
 ```
 TunedWorker: job_timeout accepts a number, ActiveSupport::Duration, or numeric String, got non-numeric String "30 seconds"
