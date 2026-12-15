@@ -106,7 +106,7 @@ A8. Continuing the `around_perform` middleware chain core:
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
-  - A `job.complete!` from here, including from a middleware that rescued A8's violation, checks perform's recorded result as well as the vars it is given, since the result is what it sends: the violation raises again (Variant C).
+  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A12). With `complete_job_on_success` on, a violation in that result already raised at A8, so this check meets it only in a middleware that rescued it, and raises it again (Variant C). With auto-complete off, A8 checked nothing, so this `complete!` is where an invalid result raises.
 
 A10. `validate_completion!(job, result, config)`, again:
   - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
@@ -122,6 +122,7 @@ A11. `complete_automatically(job, result, config)`:
     - otherwise logs and swallows the error, leaving the activation to time out.
 
 A12. `job.complete!(result)`:
+  - VALIDATION: required outputs, then undeclared outputs, against the worker attached to the job: on the vars passed, then on the recorded result whenever one is set, since that is what the call sends. Here A11 passes the result itself, so the one object is checked once. A Job with no worker attached skips both. Errors propagate to A11's rescue.
   - `resolution.set_result(vars)`: a silent no-op when A8 set the result (set-once). After a non-Hash perform return it records `vars`, so `job.result` is a frozen, empty `HashWithIndifferentAccess`, and that is what `after_perform` sees.
   - GRPC CALL: `client.complete_job(key, vars: resolution.result || {})`. **Workflow engine now sees the job as completed.**
   - `resolve!(:complete)`:
