@@ -47,10 +47,8 @@ module Busybee
              :buffer_latency_ms, :total_duration_ms, :post_resolution_ms, :setup_duration_ms,
              to: :timestamps
 
-    # Per-moment timestamp readers (job.activated_at, job.executed_at, etc.)
-    # forward to the Timestamps PORO, kind arg and all (delegate forwards it,
-    # and the :utc default lives on the PORO). job.timestamps.stamp! remains the
-    # write surface; there is no Job-level stamp! delegate.
+    # Per-moment timestamp readers (job.activated_at etc.), kind arg and its :utc
+    # default included; job.timestamps.stamp! stays the only write surface.
     delegate(*Timestamps.timestamp_names, to: :timestamps)
 
     # Container identity (Busybee.worker_name); the per-job worker instance is
@@ -159,21 +157,20 @@ module Busybee
     #
     # @param message_or_exception [String, Exception] Error message or exception
     # @param retries [Integer, nil] Override retry count
-    # @param backoff [Integer, ActiveSupport::Duration, nil] Backoff before retry
+    # @param backoff [Integer, ActiveSupport::Duration, nil] Backoff before retry; omitted, the
+    #   job's fail_job_backoff context (set by the runner that took it in), else
+    #   Busybee.default_fail_job_backoff
     # @return [Object] Response from fail_job operation
     # @raise [Busybee::JobAlreadyHandled] if job has already been completed, failed, or errored
     def fail!(message_or_exception, retries: nil, backoff: nil)
       ensure_resolvable!("fail")
 
       message = format_error_message(message_or_exception)
-      error_data = if message_or_exception.is_a?(Exception)
-                     { error: message_or_exception }
-                   else
-                     { error_message: message }
-                   end
-      resolution.set_error(error_data)
+      given_exception = message_or_exception.is_a?(Exception)
+      resolution.set_error(given_exception ? { error: message_or_exception } : { error_message: message })
 
       new_retries = next_retries(retries)
+      backoff = activation.fail_job_backoff if backoff.nil?
       correlated { @client.fail_job(key, message, retries: new_retries, backoff: backoff) }.tap do
         @retries_override = new_retries
         resolve!(:failed)
@@ -247,13 +244,14 @@ module Busybee
         process_instance_business_id: process_instance_business_id }.compact
     end
 
-    # Output validation is the worker's contract, so it applies exactly when a
-    # worker is attached. Checked here, not via Worker#complete!, which calls this.
+    # The attached worker's output contract, on the vars passed and on a recorded result (what's sent).
     def validate_outputs!(vars)
       return unless worker
 
-      worker.class.validate_required_outputs!(vars)
-      worker.class.validate_undeclared_outputs!(vars)
+      [vars, resolution.result].compact.uniq(&:object_id).each do |outgoing|
+        worker.class.validate_required_outputs!(outgoing)
+        worker.class.validate_undeclared_outputs!(outgoing)
+      end
     end
 
     # The job's own engine calls carry it on any thread, an async worker's included.

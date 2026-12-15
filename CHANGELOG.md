@@ -76,6 +76,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Strict Output Validation** – A worker's outputs must match its `output` declarations; an undeclared key raises `Busybee::UndeclaredOutput`:
   - Opt out with `strict_outputs false` per worker or `Busybee.default_strict_outputs = false`
   - On by default (see Breaking Changes)
+  - Checked as `perform` returns, inside your `around_perform` middleware, so a result that breaks the contract (`MissingOutput` included) rolls back a transaction middleware instead of committing it
 
 - **Testable Hooks** – Put every hook you register under test, with no Zeebe and no network:
   - `execute_worker` runs your worker's full lifecycle, so its hooks fire in production order
@@ -119,6 +120,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Client#with_each_job` raises `Busybee::GRPC::Error` for every gateway status, as documented
   - A hybrid worker keeps working jobs from its stream while it backs off, including one started under backpressure
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
+- **A Failed Job Waits the Backoff You Configured** – Automatic failures and `fail!` (from `perform` or a hook) now send the worker's `fail_job_backoff`, YAML top-level and per-worker values included; `fail!` had sent the gem default even over the DSL's. A `backoff:` you pass still wins
 - **Extending a Job's Lock in a Test Accepts a Duration** – The testing module's `update_timeout(5.minutes)` asks for five minutes
 - **Job Matchers Accept a Regexp or Any Matcher** – In `have_received_variables` and `have_received_headers`
 - **Workflow Tests Leave No Instance Behind, Nested or Not** – Each `with_process_instance` cancels its own instance and restores the outer one; `assert_process_completed!` outside one raises `Busybee::Testing::NoCurrentProcessInstance`

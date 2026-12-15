@@ -46,19 +46,20 @@ module Busybee
       #
       # @param job_key [Integer] The unique job identifier
       # @param error_message [String] Error message describing the failure
-      # @param retries [Integer, nil] Override the number of remaining retries
+      # @param retries [Integer, nil] The job's remaining retries after this failure; omitted, 0,
+      #   so the engine raises an incident (the client can't decrement a count it never holds)
       # @param backoff [Integer, ActiveSupport::Duration, nil] Delay before retry in milliseconds
       # @return [Object] Response from the gateway (truthy)
       # @raise [Busybee::GRPC::Error] if failure operation fails
       #
-      # @example Fail a job with default backoff
-      #   client.fail_job(123456, "Payment gateway timeout")
-      #
-      # @example Fail with custom retry count
-      #   client.fail_job(123456, "Transient error", retries: 3)
+      # @example Spend one retry, with the default backoff
+      #   client.fail_job(job.key, "Payment gateway timeout", retries: job.retries - 1)
       #
       # @example Fail with custom backoff duration
-      #   client.fail_job(123456, "Rate limited", backoff: 30.seconds)
+      #   client.fail_job(job.key, "Rate limited", retries: 2, backoff: 30.seconds)
+      #
+      # @example Fail for good, raising an incident
+      #   client.fail_job(job.key, "Order is corrupt", retries: 0)
       #
       def fail_job(job_key, error_message, retries: nil, backoff: nil)
         backoff_ms = Busybee::Durations.milliseconds_from(backoff || Busybee.default_fail_job_backoff)

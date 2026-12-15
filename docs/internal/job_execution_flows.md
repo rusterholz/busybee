@@ -43,7 +43,8 @@ TIMESTAMP: perform_started_at
 1. GRPC CALL: A job is yielded from the workflow engine at one of the Runner receive points: `Polling#process_all_available_jobs`, `Streaming#run_inline`, `Streaming#pump_stream_into_buffer`, or `Hybrid#poll_for_jobs`. At this point the workflow engine has marked the job activated.
 2. `Runner#activate_job(job, source:, buffered:)`:
    - TIMESTAMP: `activated_at`.
-   - `job.set_context(source:, buffered:, worker_class:)` routes through Job's typed POROs; `source`/`buffered`/`worker_class` land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
+   - `job.set_context(source:, buffered:, worker_class:, fail_job_backoff:)` routes through Job's typed POROs; all four land on `Activation`. (Buffer *depth* isn't an Activation fact; it rides the `Worker::Status` stamped onto the job, as `current_buffer_size`.)
+   - `fail_job_backoff` is `@runtime_config.fail_job_backoff`, the worker's resolved backoff, which every `fail!` on this job sends when it names none, from here on (this step's hook included). A job no runner takes in has none, so its `fail!` sends `Busybee.default_fail_job_backoff`.
    - HOOKS: `on_job_activated` (safe: errors are logged and swallowed), in a host-app boundary of its own (`fire_job_hooks`; see [internal.md](../internal.md#threading-model)). This hook may resolve the job; doing so short-circuits it, and the trace continues as **Variant F**.
 3. If the receive point is `Streaming#pump_stream_into_buffer`, the pump thread pushes the job onto `@job_buffer` and a consumer thread pops it. A job the pump reads as a stop begins is pushed too, and the drain's sweep hands it back. The Job carries all its state (POROs, timestamps, status) across the thread boundary.
 4. `Runner#execute_job(job)`:
@@ -99,25 +100,29 @@ A8. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
   - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
     - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
+  - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
+    - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (perform resolved it itself: Variant B or D).
+    - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
+  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A12). With `complete_job_on_success` on, a violation in that result already raised at A8, so this check meets it only in a middleware that rescued it, and raises it again (Variant C). With auto-complete off, A8 checked nothing, so this `complete!` is where an invalid result raises.
 
-A10. `validate_completion!(job, result, config)`:
-  - The last step inside perform's rescue, so a contract violation fails the job as perform's own error would.
-  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (the latter can't happen in Variant A, but the guard exists for unified handling across variants).
-  - VALIDATION: required outputs (errors propagate, jump to Variant C, fail the job).
-  - VALIDATION: undeclared outputs (errors propagate, jump to Variant C, fail the job).
+A10. `validate_completion!(job, result, config)`, again:
+  - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
+  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
+  - VALIDATION: required outputs, then undeclared outputs (errors propagate, jump to Variant C, fail the job).
 
 A11. `complete_automatically(job, result, config)`:
   - Called by `perform_and_resolve` after perform's rescue has closed, only once everything through A10 has returned without raising, so it sits outside that rescue: a failed completion never fails the job.
-  - Exits early on A10's condition (`complete_job_on_success` off, or the job no longer `ready?`).
+  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
   - Calls `job.complete!` (A12) with the result, or `{}` in place of a non-Hash.
   - If `job.complete!` raises (G1), the job is still `:ready`; the rescue records the error on its error axis, then:
     - re-raises a `Shutdown` (from a `complete_job` call hook), or wraps and raises an error matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (`escalate_unhealthy`, the check C14 makes for perform's own errors): either stops the worker, and the trace continues as E1 from `after_perform`;
     - otherwise logs and swallows the error, leaving the activation to time out.
 
 A12. `job.complete!(result)`:
+  - VALIDATION: required outputs, then undeclared outputs, against the worker attached to the job: on the vars passed, then on the recorded result whenever one is set, since that is what the call sends. Here A11 passes the result itself, so the one object is checked once. A Job with no worker attached skips both. Errors propagate to A11's rescue.
   - `resolution.set_result(vars)`: a silent no-op when A8 set the result (set-once). After a non-Hash perform return it records `vars`, so `job.result` is a frozen, empty `HashWithIndifferentAccess`, and that is what `after_perform` sees.
   - GRPC CALL: `client.complete_job(key, vars: resolution.result || {})`. **Workflow engine now sees the job as completed.**
   - `resolve!(:complete)`:
@@ -184,6 +189,7 @@ B11. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at`.
   - `job._record_result(raw_result)`:
     - `resolution.set_result(raw_result)`: silent no-op (set-once; already set in B9). The raw perform return value is discarded.
+  - `validate_completion!` exits early (no-op) because `!job.ready?`: B9 already checked the outputs it sent.
 
 B12. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already complete: errors propagate to `perform_and_resolve`'s rescue, get logged as post-resolution, and the lifecycle continues at B13 below).
@@ -206,7 +212,7 @@ Runner continues to the next job.
 
 ### Variant C: Auto-Fail (Perform Raises)
 
-At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A9: `around_perform` middleware post-yield; A10: `validate_completion!` output validations), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
+At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A8: `validate_completion!` output validations at the chain's core, which unwind the chain as perform's own error does; A9: `around_perform` middleware post-yield; A10: a violation a middleware swallowed, raised again), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
 
 **At a glance:**
 
@@ -241,22 +247,22 @@ C10. Continuing `Worker.perform_job(job)`:
   - `perform_and_resolve`'s `rescue StandardError, Shutdown` only captures the error, so `complete_automatically` (A11) never runs.
   - `handle_perform_exception(job, exception)` runs after that rescue has closed, so nothing `fail!` or its call hooks raise in C11–C13 takes the perform error as its implicit `cause`:
     - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(exception))`: records the error on the error axis before `handle_failure` runs, so `after_perform` sees it even when the job had already resolved and autofail never runs (C11's early exit). A failed autofail (C12) is covered by `fail!`'s own pre-GRPC capture. `Shutdown.unwrap` reduces a `Shutdown` to its `cause`; every other error passes through untouched.
-    - Calls `handle_failure(job, exception, config)`.
+    - Calls `handle_failure(job, exception)`.
 
-C11. `handle_failure(job, error, config)`:
+C11. `handle_failure(job, error)`:
   - Exits early if the job is no longer `ready?`, reachable from the multi-variant interactions where Variant B's `complete!` or Variant D's `fail!`/`throw_bpmn_error!` succeeded before `instance.perform` raised. Logs inline via `log_post_resolution_error` and returns. C14's checks still run, so a `Shutdown` or `shutdown_on` match still stops the worker.
-  - Otherwise calls `attempt_auto_fail(job, error, config)`.
+  - Otherwise calls `attempt_auto_fail(job, error)`.
 
-C12. `attempt_auto_fail(job, error, config)`:
-  - Calls `job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)` (C13). `Shutdown.unwrap` extracts a Shutdown's `cause` (or returns the error itself) so the engine sees the real failure cause, not the Shutdown wrapper. See **E5** for the full unwrap callout and **E3** for the inverse direction (where the Shutdown wrap is created in the first place).
+C12. `attempt_auto_fail(job, error)`:
+  - Calls `job.fail!(Shutdown.unwrap(error))` (C13), naming no backoff. `Shutdown.unwrap` extracts a Shutdown's `cause` (or returns the error itself) so the engine sees the real failure cause, not the Shutdown wrapper. See **E5** for the full unwrap callout and **E3** for the inverse direction (where the Shutdown wrap is created in the first place).
   - If `job.fail!` raises (e.g., the fail-job GRPC also fails: G3), the job is still `:ready`, C10's capture still on its error axis, and the `rescue StandardError`:
     - wraps and raises a failure matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (`escalate_unhealthy`, the check C14 makes for perform's own errors), stopping the worker: C14 never runs, and the trace continues as E1 from `after_perform`;
     - otherwise logs a warning and swallows it; execution continues back into `handle_perform_exception` (C14).
   - A `Shutdown` from a `fail_job` call hook is outside that rescue, so it escapes the same way, also stopping the worker with the job still `:ready`.
 
-C13. `job.fail!(error, backoff:)`:
+C13. `job.fail!(error)`:
   - `resolution.set_error({error: ...})` is a no-op (set-once on the error axis; already set by C10's early capture).
-  - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: backoff)`: a bare fail sends one less than the current retry count (see the Retries accounting callout in Category G). **Workflow engine now sees the job as failed, with one retry drained.**
+  - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`: a bare fail sends one less than the current retry count (see the Retries accounting callout in Category G), and the backoff the runner handed the job at step 2. **Workflow engine now sees the job as failed, with one retry drained.**
   - `resolve!(:failed)`:
     - TIMESTAMP: `resolved_at`.
     - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed` (fire-once enforced).
@@ -312,7 +318,7 @@ D8. `job.fail!(error)`:
   - `ensure_resolvable!("fail")`: the `ready?` check passes; nothing has resolved this job yet.
   - `message = format_error_message(error)` (formats Exception → `"[ClassName] message (caused by: ...)"`; strings pass through).
   - `resolution.set_error(error_data)`: error_data is `{error: exception}` for Exception args or `{error_message: string}` for non-Exception args. **Captures the error to Resolution before the GRPC, so the data is on Job even if the GRPC fails.**
-  - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: nil)`: a bare `fail!` sends one less than the current retry count (see the Retries accounting callout in Category G); the nil backoff falls to `Busybee.default_fail_job_backoff` inside `Client#fail_job`. **Workflow engine now sees the job as failed, with one retry drained.**
+  - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`: a bare `fail!` sends one less than the current retry count (see the Retries accounting callout in Category G), and the backoff the runner handed the job at step 2; a `backoff:` passed to `fail!` goes instead. **Workflow engine now sees the job as failed, with one retry drained.**
   - `resolve!(:failed)`:
     - TIMESTAMP: `resolved_at`.
     - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed` (fire-once enforced).
@@ -325,6 +331,7 @@ D10. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at`.
   - `job._record_result(raw_result)`:
     - `resolution.set_result(raw_result)`: set-once on the result axis. `result_set?` is false at this point because D8 touched only the error axis (`@error_set`); the result axis is untouched. If perform happens to return a Hash, that Hash is captured as `job.result` alongside the error data captured in D8. Non-Hash returns silently no-op. **Resolution's orthogonal model allows it: the result axis records "what perform returned" and the error axis records "what perform signaled," and Variant D legitimately lands both (manual fail then a partial-payload hash for telemetry/audit). `after_perform` hooks can read both.**
+  - `validate_completion!` exits early (no-op) because `!job.ready?`.
 
 D11. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already failed: errors propagate to `perform_and_resolve`'s rescue, get logged as post-resolution, and the lifecycle continues at D12 below).
@@ -396,8 +403,8 @@ HOOK: on_job_executed (safe)
   - The error is rescued by the perform envelope's `rescue StandardError, Shutdown` (`perform_and_resolve`, inside `run_perform_envelope`).
   - `handle_perform_exception(job, shutdown)`:
     - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(shutdown))` captures `shutdown.cause` (not the wrapper). See E5.
-    - `handle_failure` → `attempt_auto_fail` → `job.fail!(Shutdown.unwrap(shutdown), backoff: config.fail_job_backoff)` (when `job.ready?`):
-      - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: backoff)`. **Workflow engine now sees the job as failed with the Shutdown's underlying cause, one retry drained.**
+    - `handle_failure` → `attempt_auto_fail` → `job.fail!(Shutdown.unwrap(shutdown))` (when `job.ready?`):
+      - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`. **Workflow engine now sees the job as failed with the Shutdown's underlying cause, one retry drained.**
       - TIMESTAMP: `resolved_at`.
       - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed`.
     - Explicit `raise if exception.is_a?(Shutdown)` re-raises past `perform_job`.
@@ -643,9 +650,9 @@ Begins as B8–B9 and ends as C10–C16; what's distinctive is the state carried
   - The GRPC::Error raises out of `complete!` at its perform call site, aborting the remainder of `instance.perform`. From here **the trace continues as Variant C from C8** ("instance.perform raises StandardError", here the GRPC::Error): `perform_finished_at` stamps, the flag re-sets, `around_perform` post-yield middleware does NOT run, and the error lands at C10.
   - Distinctive state at C10 (vs. plain Variant C):
     - EARLY ERROR CAPTURE: `job._record_error(grpc_error)` captures the *GRPC error* (`Shutdown.unwrap` passes non-Shutdown errors through). **Both axes are now set: the result perform intended to deliver, and the error that blocked delivery.** `after_perform` hooks can read both.
-    - `handle_failure`: the job is still `ready?` (the manual complete never resolved), so `attempt_auto_fail` runs `job.fail!(grpc_error, backoff: config.fail_job_backoff)`:
+    - `handle_failure`: the job is still `ready?` (the manual complete never resolved), so `attempt_auto_fail` runs `job.fail!(grpc_error)`:
       - Inside `fail!`: `resolution.set_error(...)` is a silent no-op (set-once on the error axis).
-      - GRPC CALL: `client.fail_job(key, "[Busybee::GRPC::Error] ...", retries: <count - 1>, backoff: backoff)`.
+      - GRPC CALL: `client.fail_job(key, "[Busybee::GRPC::Error] ...", retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`.
       - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields the job after the backoff. The engine never learns the result hash, so the completed work is retried wholesale (an idempotency point for perform authors); the worker-side Job carries both result and error. `resolved_at` stamps; STATUS CHANGE: → `:failed` (worker-side); `after_perform` fires at C15. An incident arises only once the retry budget exhausts.
       - **Correlated outage** (this `fail_job` also fails, the realistic same-network case): `attempt_auto_fail` logs and swallows per C12; the job stays `:ready` worker-side; `after_perform` fires on it; the activation times out and the engine re-yields the job with retries fully intact (none of the failed calls reached engine state).
     - C14: `Shutdown.triggered_by?(grpc_error, self)`: if an ancestor of `Busybee::GRPC::Error` is configured in `shutdown_on` (the class itself is refused; a raw gRPC status, under the GRPC error, is never reached), the wrap fires and **the trace continues as E3** (perform-side path). Not matched by default.
@@ -664,8 +671,8 @@ Same shape as G2 with fail-side specifics. Begins at D8: `resolution.set_error(e
 Distinctive state at C10 (contrast G2):
 
   - EARLY ERROR CAPTURE: `job._record_error(grpc_error)`: **silent no-op.** The error axis already carries the user's intended error data from D8 (set-once). The Job permanently records what the worker meant to signal, not the transport failure that blocked it.
-  - `attempt_auto_fail` retries the fail with the *GRPC error*: `job.fail!(grpc_error, backoff: config.fail_job_backoff)`; its internal `set_error` no-ops again.
-  - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields after the backoff. The engine's failure message is the GRPC error's (`"[Busybee::GRPC::Error] ..."`), a transport failure external monitoring can alert on, while the Job's error axis carries the user's original `fail!` data. The user's original `retries:`/`backoff:` arguments are silently dropped on autofail recovery (they live nowhere on the Job; autofail substitutes `config.fail_job_backoff` and the standard decrement).
+  - `attempt_auto_fail` retries the fail with the *GRPC error*: `job.fail!(grpc_error)`; its internal `set_error` no-ops again.
+  - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields after the backoff. The engine's failure message is the GRPC error's (`"[Busybee::GRPC::Error] ..."`), a transport failure external monitoring can alert on, while the Job's error axis carries the user's original `fail!` data. The user's original `retries:`/`backoff:` arguments are silently dropped on autofail recovery (they live nowhere on the Job; autofail sends the worker's resolved `fail_job_backoff`, handed over at step 2, and the standard decrement).
   - **Correlated outage** (this `fail_job` also fails): same tail as G3: `:ready`, `after_perform` fires, activation timeout, engine re-yields with retries intact.
   - Result axis: unset. Perform aborted at the `fail!` call site, so, unlike a successful Variant D, there is no D10 partial-payload capture (`job._record_result` is bypassed by the propagating error).
   - C14 `shutdown_on` interaction: same as G2.

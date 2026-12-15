@@ -4,10 +4,32 @@
 # RUN_INTEGRATION_TESTS=1 bundle exec rspec --tag integration. They skip when
 # Zeebe is down, or fail with ZEEBE_REQUIRED=1 (CI).
 
+require "json"
+require "net/http"
+require "webmock"
+
 require "busybee"
 require "busybee/testing/helpers"
 
 module IntegrationHelpers
+  # The compose stack's REST API, unprotected (docker-compose.yml), unless
+  # BUSYBEE_SPEC_REST_ADDRESS points elsewhere.
+  INCIDENT_SEARCH_URI = URI("#{ENV.fetch('BUSYBEE_SPEC_REST_ADDRESS', 'http://localhost:8088').chomp('/')}/v2/incidents/search")
+  WEBMOCK_NET_SETTINGS = %i[allow_net_connect allow_localhost allow net_http_connect_on_start].freeze
+
+  # A process instance's incidents, as the REST API's search items. Incidents
+  # reach the search through secondary storage, about a second behind the
+  # engine, so this waits for the first to appear; [] once timeout passes.
+  def incidents_for(process_instance_key, timeout: 20)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+    loop do
+      items = search_incidents(process_instance_key)
+      return items if items.any? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.25
+    end
+  end
+
   # Skips (or, with ZEEBE_REQUIRED=1, fails) when Zeebe is unreachable.
   def skip_unless_zeebe_available
     return if zeebe_available?
@@ -51,6 +73,24 @@ module IntegrationHelpers
   def self.gateway_versions = (@gateway_versions ||= {})
 
   private
+
+  def search_incidents(process_instance_key)
+    body = JSON.generate(filter: { processInstanceKey: process_instance_key.to_s })
+    response = with_real_http { Net::HTTP.post(INCIDENT_SEARCH_URI, body, "Content-Type" => "application/json") }
+    raise "Incident search failed: #{response.code} #{response.body}" unless response.is_a?(Net::HTTPSuccess)
+
+    JSON.parse(response.body).fetch("items")
+  end
+
+  # Real HTTP for the block, then WebMock's net settings as they were.
+  def with_real_http
+    config = WebMock::Config.instance
+    saved = WEBMOCK_NET_SETTINGS.to_h { |setting| [setting, config.public_send(setting)] }
+    WebMock.allow_net_connect!
+    yield
+  ensure
+    saved&.each { |setting, value| config.public_send(:"#{setting}=", value) }
+  end
 
   def camunda_cloud_credentials
     @camunda_cloud_credentials ||= begin

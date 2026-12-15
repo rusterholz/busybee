@@ -159,7 +159,7 @@ module Busybee
       # capture otherwise no-ops).
       def handle_perform_exception(job, exception)
         job._record_error(Shutdown.unwrap(exception))
-        handle_failure(job, exception, configuration)
+        handle_failure(job, exception)
         escalate_unhealthy(exception)
       end
 
@@ -175,7 +175,7 @@ module Busybee
         hooks_skipped = run_perform_hooks(instance)
         result = job.result # before auto-complete records its own vars
         log_short_circuit(job, hooks_skipped: hooks_skipped)
-        validate_completion!(job, result, configuration)
+        validate_completion!(job, result, configuration) # again, for a violation a middleware swallowed
         result
       end
 
@@ -204,11 +204,12 @@ module Busybee
         Logging.info("Skipping perform#{hooks} for #{job.type} job ##{job.key}, already resolved by a hook", job)
       end
 
-      # The around_perform core: perform.call hands every hook the job's result.
+      # The around_perform core: perform.call hands every hook the job's result, or
+      # raises its output contract violation as perform's own error, unwinding middleware.
       def record_perform(instance)
         job = instance.job
         job._record_result(timed_perform(instance)) if job.ready?
-        job.result
+        job.result.tap { |result| validate_completion!(job, result, configuration) } # recorded first, for after_perform
       end
 
       def timed_perform(instance)
@@ -232,8 +233,8 @@ module Busybee
         Array(input.source).any? { |src| !instance.public_send(:"#{src}s")[input.name.to_s].nil? }
       end
 
-      # Auto-complete's output check, run inside perform's rescue, so a contract
-      # violation fails the job as perform's own error would.
+      # Auto-complete's output check, at the around_perform core and once the chain
+      # returns, inside perform's rescue: a violation fails the job as perform's error would.
       def validate_completion!(job, result, config)
         return unless auto_completes?(job, config)
 
@@ -265,10 +266,10 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, error, config)
+      def handle_failure(job, error)
         return log_post_resolution_error(job, error) unless job.ready?
 
-        attempt_auto_fail(job, error, config)
+        attempt_auto_fail(job, error)
       end
 
       def log_post_resolution_error(job, error)
@@ -277,8 +278,9 @@ module Busybee
                      job, error: error)
       end
 
-      def attempt_auto_fail(job, error, config)
-        job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)
+      # With the job's own backoff: the runner's resolved fail_job_backoff.
+      def attempt_auto_fail(job, error)
+        job.fail!(Shutdown.unwrap(error))
       rescue StandardError => e
         escalate_unhealthy(e)
         Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)
