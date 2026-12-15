@@ -16,6 +16,7 @@ def busybee_config_ivars
     @cluster_address @credential_type @credentials @default_fail_job_backoff
     @default_job_timeout @default_polling_request_timeout @default_max_jobs
     @default_message_ttl @default_buffer @default_buffer_throttle
+    @default_input_required @default_output_required @default_strict_outputs
     @grpc_retry_delay @grpc_retry_enabled @grpc_retry_errors
     @grpc_keepalive_interval @grpc_keepalive_timeout
     @log_format @logger @logger_configured @default_backpressure_delay @default_max_poll_backoff
@@ -454,6 +455,70 @@ RSpec.describe "Busybee::Railtie", :rails do
         configure_and_initialize
         expect(Busybee.instance_variable_get(:@default_buffer_throttle)).to be_nil
         expect(Busybee.default_buffer_throttle).to be(false)
+      end
+    end
+
+    describe "a key outside the settings it reads" do
+      let(:rails_log) { StringIO.new }
+      let(:rails_logger) { Logger.new(rails_log) }
+
+      def warnings = rails_log.string.lines.filter_map { |line| line[/WARN -- : (.*)/, 1] }
+
+      {
+        default_job_lock_timeout: [5.minutes, "5 minutes", :default_job_timeout],
+        default_job_request_timeout: [30.seconds, "30 seconds", :default_polling_request_timeout],
+        grpc_retry_delay_ms: [2000, "2000", :grpc_retry_delay]
+      }.each do |key, (value, shown, replacement)|
+        it "warns of v0.3's #{key}, naming #{replacement}, and boots on the default" do
+          configure_and_initialize(key => value)
+
+          expect(warnings).to eq(["[busybee] Ignoring config.x.busybee.#{key} (#{shown}): " \
+                                  "renamed to config.x.busybee.#{replacement}"])
+          expect(Busybee.instance_variable_get(:"@#{replacement}")).to be_nil
+        end
+      end
+
+      it "warns of a renamed key set to nil" do
+        configure_and_initialize(grpc_retry_delay_ms: nil)
+        expect(warnings).to eq(["[busybee] Ignoring config.x.busybee.grpc_retry_delay_ms (nil): " \
+                                "renamed to config.x.busybee.grpc_retry_delay"])
+      end
+
+      it "raises at boot, naming every unknown key, before applying any setting" do
+        expect { configure_and_initialize(cluster_adress: "zeebe:26500", worker_name: "w", max_jobs: nil) }.
+          to raise_error(ArgumentError, "Unrecognized config.x.busybee keys: cluster_adress, max_jobs")
+        expect(Busybee.worker_name).not_to eq("w")
+      end
+
+      it "warns of a renamed key, then raises for an unknown one" do
+        expect { configure_and_initialize(default_job_lock_timeout: 5.minutes, cluster_adress: "zeebe:26500") }.
+          to raise_error(ArgumentError, "Unrecognized config.x.busybee key: cluster_adress")
+        expect(warnings).to eq(["[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): " \
+                                "renamed to config.x.busybee.default_job_timeout"])
+      end
+
+      it "accepts every setting it reads" do
+        expect { configure_and_initialize(**Busybee::Railtie::KNOWN_KEYS.to_h { |key| [key, nil] }) }.
+          not_to raise_error
+        expect(warnings).to be_empty
+      end
+    end
+
+    describe "a blank value" do
+      let(:custom_logger) { Logger.new(StringIO.new) }
+
+      # A value configured before boot, other than the default, that a blank must leave standing.
+      let(:presets) do
+        { logger: custom_logger, grpc_retry_enabled: false, grpc_keepalive_interval: 30_000,
+          grpc_keepalive_timeout: 5_000, default_input_required: true, default_output_required: true,
+          default_strict_outputs: false, default_buffer: false, default_buffer_throttle: 5 }
+      end
+
+      ["", "  "].each do |blank|
+        it "counts #{blank.inspect} as unset where false is a value" do
+          configure_and_initialize(preset: presets, **presets.keys.to_h { |key| [key, blank] })
+          expect(presets.keys.to_h { |key| [key, Busybee.public_send(key)] }).to eq(presets)
+        end
       end
     end
 
