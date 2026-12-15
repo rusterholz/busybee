@@ -25,6 +25,9 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
       "max_job: 5\nworkers:\n  - LoggingStreamWorker\n",
       "ArgumentError: Unrecognized YAML key: max_job. Valid keys: #{Busybee::RuntimeConfig::VALID_YAML_KEYS.join(', ')}"
     ],
+    "a workers key that isn't a list" => [
+      "workers: 5\n", "ArgumentError: workers must be a list of worker class names, got Integer"
+    ],
     "a worker_mode it doesn't know" => [
       "workers:\n  - LoggingStreamWorker:\n      worker_mode: pumping\n",
       "ArgumentError: LoggingStreamWorker: Invalid worker mode: \"pumping\". Valid: :polling, :streaming, :hybrid"

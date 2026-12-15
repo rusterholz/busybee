@@ -47,10 +47,11 @@ module Busybee
     # value validated and converted as its Busybee.* setter would; raises ArgumentError.
     def self.parse_yaml(path)
       raw = YAML.safe_load_file(path) || {}
-      result = {}
+      raise ArgumentError, "YAML config must be a mapping of settings, got #{raw.class}" unless raw.is_a?(Hash)
 
+      result = {}
       raw.each do |key, value|
-        sym_key = key.to_sym
+        sym_key = key.to_s.to_sym
         validate_yaml_key!(sym_key)
         if sym_key == :workers
           result[:workers] = parse_workers(value)
@@ -93,11 +94,17 @@ module Busybee
 
     def self.parse_workers(workers_list)
       return {} unless workers_list
+      unless workers_list.is_a?(Array)
+        raise ArgumentError, "workers must be a list of worker class names, got #{workers_list.class}"
+      end
 
       workers_list.each_with_object({}) do |entry, acc|
         name, overrides = case entry
                           when String then [entry, {}]
                           when Hash   then extract_worker_entry(entry)
+                          else
+                            raise ArgumentError, "Each workers entry must be a worker class name or a mapping, " \
+                                                 "got #{entry.inspect} (#{entry.class})"
                           end
         validate_worker_override_keys!(name, overrides)
         acc[name.to_s] = parse_worker_overrides(name, overrides)
@@ -126,12 +133,8 @@ module Busybee
     #   Flat:    { "Worker" => nil, "max_jobs" => 32 }
     def self.extract_worker_entry(hash)
       first_key, first_value = hash.first
-      if first_value.is_a?(Hash)
-        [first_key, first_value.transform_keys(&:to_sym)]
-      else
-        overrides = hash.compact.transform_keys(&:to_sym)
-        [first_key, overrides]
-      end
+      overrides = first_value.is_a?(Hash) ? first_value : hash.compact
+      [first_key, overrides.transform_keys { |key| key.to_s.to_sym }]
     end
     private_class_method :extract_worker_entry
 

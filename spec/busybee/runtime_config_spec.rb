@@ -688,6 +688,23 @@ RSpec.describe Busybee::RuntimeConfig do
       expect(result[:workers]["MyWorker"].keys).to all(be_a(Symbol))
     end
 
+    context "with YAML of the wrong shape" do
+      {
+        "hello\n" => "YAML config must be a mapping of settings, got String",
+        "- polling\n" => "YAML config must be a mapping of settings, got Array",
+        "1: x\n" => "Unrecognized YAML key: 1. Valid keys: #{described_class::VALID_YAML_KEYS.join(', ')}",
+        "workers: 5\n" => "workers must be a list of worker class names, got Integer",
+        "workers: [5]\n" => "Each workers entry must be a worker class name or a mapping, got 5 (Integer)",
+        "workers:\n  - MyWorker:\n      1: x\n" => "Unrecognized override keys for MyWorker: 1. " \
+                                                   "Valid keys: #{described_class::WORKER_SCOPED_KEYS.join(', ')}"
+      }.each do |yaml, message|
+        it "refuses #{yaml.inspect} with ArgumentError" do
+          path = write_yaml("shape.yml", yaml)
+          expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+        end
+      end
+    end
+
     context "with invalid YAML content" do
       it "rejects unrecognized top-level keys" do
         path = write_yaml("bad_key.yml", <<~YAML)
