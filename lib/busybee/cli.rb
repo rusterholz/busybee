@@ -4,6 +4,7 @@ require "active_support/core_ext/module/delegation"
 require "concurrent"
 require "logger"
 require "optparse"
+require "yaml"
 
 require "busybee/cli/abort_stop"
 require "busybee/cli/load_environment"
@@ -87,13 +88,23 @@ module Busybee
       Busybee._default_logger = Logger.new($stdout, level: :info, formatter: LogFormatter.new)
     end
 
+    # A file it can't use is logged, then raised, for Ruby's own report and exit 1.
     def extract_workers_from_yaml!
-      @yaml_kwargs = RuntimeConfig.parse_yaml(@parsed_options[:config_file])
+      begin
+        @yaml_kwargs = RuntimeConfig.parse_yaml(@parsed_options[:config_file])
+      rescue ArgumentError, Psych::Exception => e
+        Logging.error(config_file_failure, error: e)
+        raise
+      end
       @worker_class_names = (@yaml_kwargs[:workers] || {}).keys
     end
 
     # The process-wide flags given win over the YAML's kwargs.
     def build_config!
+      %i[worker_mode log_format].each do |field| # the flags RuntimeConfig coerces, read alone to name a refusal
+        value = @parsed_options[field]
+        logging_refusal(field) { RuntimeConfig.new(field => value) } if value
+      end
       flags = @parsed_options.slice(*RuntimeConfig::PROCESS_WIDE_FLAGS).compact
       @runtime_config = RuntimeConfig.new(**(@yaml_kwargs ? @yaml_kwargs.merge(flags) : @parsed_options))
     end
@@ -181,11 +192,23 @@ module Busybee
       return unless value
 
       source = setting_source(field)
-      configured, flagged = Busybee._apply_from_cli(field, value, source)
+      configured, flagged = logging_refusal(field) { Busybee._apply_from_cli(field, value, source) }
       return if configured.nil? || Busybee._same_setting?(configured, flagged)
 
       Logging.info("Overriding #{source} #{flagged.inspect} with Busybee.#{field} #{configured.inspect}")
     end
+
+    # A value its setter or RuntimeConfig refuses is logged under where it came from,
+    # then raised, for Ruby's own report and exit 1.
+    def logging_refusal(field)
+      yield
+    rescue ArgumentError => e
+      yaml = RuntimeConfig::PROCESS_WIDE_YAML_KEYS.include?(field)
+      Logging.error(yaml ? config_file_failure : "Failed to apply #{setting_source(field)}", error: e)
+      raise
+    end
+
+    def config_file_failure = "Failed to load config file #{@parsed_options[:config_file]}"
 
     # How a log line names where a process-wide value came from: its flag, or its YAML key.
     def setting_source(field)

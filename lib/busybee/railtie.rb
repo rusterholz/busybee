@@ -5,6 +5,7 @@ require "active_support/core_ext/object/blank"
 require "rails"
 require "busybee"
 
+require "busybee/configure"
 require "busybee/runner/app_boundary"
 require "busybee/runtime_config"
 
@@ -33,20 +34,40 @@ module Busybee
       token_url audience scope certificate_file
     ].freeze
 
+    # Every config.x.busybee key the initializer below reads; any other raises at boot.
+    KNOWN_KEYS = (
+      %i[logger credentials credential_type] + CREDENTIAL_PARAMS + Busybee::RuntimeConfig::PROCESS_WIDE_SETTINGS +
+      %i[grpc_retry_enabled grpc_retry_delay grpc_retry_errors grpc_keepalive_interval grpc_keepalive_timeout
+         default_message_ttl default_fail_job_backoff default_polling_request_timeout default_job_timeout
+         default_input_required default_output_required default_strict_outputs default_buffer
+         default_buffer_throttle default_max_jobs default_worker_mode default_backpressure_delay
+         default_max_poll_backoff backpressure_statuses shutdown_on_errors]
+    ).uniq.freeze
+
+    # Keys a release renamed or retired, each with its replacement: setting one only warns,
+    # and its value isn't read.
+    RETIRED_KEYS = {
+      default_job_lock_timeout: :default_job_timeout,
+      default_job_request_timeout: :default_polling_request_timeout,
+      grpc_retry_delay_ms: :grpc_retry_delay
+    }.freeze
+
     initializer "busybee.configure" do
       Busybee.configure do |config|
         busybee_conf = Rails.configuration.x.busybee
 
         # Logger: custom if set, nil if explicitly false; Rails.logger if true, or
         # by default when no logger was configured before boot
-        case busybee_conf&.logger
-        when false then config.logger = nil
-        when true then config.logger = Rails.logger
-        when nil then config._default_logger = Rails.logger
-        else config.logger = busybee_conf.logger
+        logger = busybee_conf&.logger
+        if Busybee::Railtie.unset?(logger) then config._default_logger = Rails.logger
+        elsif logger == false then config.logger = nil
+        elsif logger == true then config.logger = Rails.logger
+        else config.logger = logger
         end
 
         next unless busybee_conf.presence
+
+        Busybee::Railtie.check_keys!(busybee_conf)
 
         Busybee::RuntimeConfig::PROCESS_WIDE_SETTINGS.each do |field|
           value = busybee_conf.public_send(field)
@@ -86,6 +107,28 @@ module Busybee
       end
     end
 
+    # Warns of each retired key set, then refuses any key outside KNOWN_KEYS, before a
+    # setting is applied; a key set to nil counts.
+    # @api private
+    def self.check_keys!(busybee_conf)
+      keys = busybee_conf.keys
+      (keys & RETIRED_KEYS.keys).each do |key|
+        Busybee::Logging.warn(retired_key_warning(key, RETIRED_KEYS[key], busybee_conf[key]))
+      end
+      unknown = keys - KNOWN_KEYS - RETIRED_KEYS.keys
+      raise ArgumentError, unknown_keys_message(unknown) if unknown.any?
+    end
+
+    # @api private
+    def self.retired_key_warning(key, replacement, value)
+      "Ignoring config.x.busybee.#{key} (#{value.inspect}): renamed to config.x.busybee.#{replacement}"
+    end
+
+    # @api private
+    def self.unknown_keys_message(keys)
+      "Unrecognized #{keys.one? ? 'key' : 'keys'}: #{keys.map { |key| "config.x.busybee.#{key}" }.join(', ')}"
+    end
+
     # Applies a process-wide setting, saying so when it replaces what the busybee command applied.
     # @api private
     def self.apply_over_cli(config, field, value)
@@ -98,36 +141,38 @@ module Busybee
                             "with config.x.busybee.#{field} #{applied.inspect}")
     end
 
+    # The guard for a key where false is a value, which presence would drop: nil
+    # and a blank String leave the key unset, as presence does everywhere else.
     # @api private
-    def self.configure_grpc(config, busybee_conf) # rubocop:disable Metrics/AbcSize
-      config.grpc_retry_enabled = !!busybee_conf.grpc_retry_enabled unless busybee_conf.grpc_retry_enabled.nil?
-      config.grpc_retry_delay = busybee_conf.grpc_retry_delay if busybee_conf.grpc_retry_delay.presence
-      config.grpc_retry_errors = Array(busybee_conf.grpc_retry_errors) if busybee_conf.grpc_retry_errors.presence
+    def self.unset?(value) = value.nil? || (value.is_a?(String) && value.blank?)
 
-      # Keepalive guards on nil, not presence: false is a real value (disable).
-      unless busybee_conf.grpc_keepalive_interval.nil?
-        config.grpc_keepalive_interval = busybee_conf.grpc_keepalive_interval
-      end
-      return if busybee_conf.grpc_keepalive_timeout.nil?
+    # @api private
+    def self.apply_unless_unset(config, busybee_conf, attr)
+      value = busybee_conf.public_send(attr)
+      config.public_send(:"#{attr}=", value) unless unset?(value)
+    end
 
-      config.grpc_keepalive_timeout = busybee_conf.grpc_keepalive_timeout
+    # A toggle, read as Configure.boolean_from reads one ("false" from ENV is false).
+    # @api private
+    def self.apply_boolean(config, busybee_conf, attr)
+      value = Busybee::Configure.boolean_from(busybee_conf.public_send(attr))
+      config.public_send(:"#{attr}=", value) unless value.nil?
     end
 
     # @api private
-    def self.configure_worker_defaults(config, busybee_conf) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
-      unless busybee_conf.default_input_required.nil?
-        config.default_input_required = !!busybee_conf.default_input_required
+    def self.configure_grpc(config, busybee_conf)
+      apply_boolean(config, busybee_conf, :grpc_retry_enabled)
+      config.grpc_retry_delay = busybee_conf.grpc_retry_delay if busybee_conf.grpc_retry_delay.presence
+      config.grpc_retry_errors = Array(busybee_conf.grpc_retry_errors) if busybee_conf.grpc_retry_errors.presence
+      %i[grpc_keepalive_interval grpc_keepalive_timeout].each { |attr| apply_unless_unset(config, busybee_conf, attr) }
+    end
+
+    # @api private
+    def self.configure_worker_defaults(config, busybee_conf)
+      %i[default_input_required default_output_required default_strict_outputs default_buffer].each do |attr|
+        apply_boolean(config, busybee_conf, attr)
       end
-      unless busybee_conf.default_output_required.nil?
-        config.default_output_required = !!busybee_conf.default_output_required
-      end
-      unless busybee_conf.default_strict_outputs.nil?
-        config.default_strict_outputs = !!busybee_conf.default_strict_outputs
-      end
-      config.default_buffer = !!busybee_conf.default_buffer unless busybee_conf.default_buffer.nil?
-      unless busybee_conf.default_buffer_throttle.nil?
-        config.default_buffer_throttle = busybee_conf.default_buffer_throttle
-      end
+      apply_unless_unset(config, busybee_conf, :default_buffer_throttle)
       %i[default_max_jobs default_worker_mode default_backpressure_delay default_max_poll_backoff].each do |attr|
         value = busybee_conf.public_send(attr)
         config.public_send(:"#{attr}=", value) if value.presence

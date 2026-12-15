@@ -132,6 +132,9 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped, and a worker partway through a polled batch that it dropped the rest
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
+- **`"false"` Turns a Toggle Off** – In `config.x.busybee` and YAML's `buffer`, so a value from `ENV` reads as you meant it
+- **YAML Settings Are Checked Like Every Other Setting** – A bad `max_jobs`, `buffer_throttle` or duration stops `busybee` at start, naming the setting, instead of a worker that polls for nothing or a 30 ms lock; `polling max_jobs:` in a worker class is checked the same way
+- **A Refused `--log-format` or `--worker-mode` Says Which** – `--log-format xml` or `-m pumping` logs `Failed to apply --log-format` (or `--worker-mode`) with the reason, then exits with status 1
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
@@ -143,6 +146,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **Strict Output Validation Is On by Default** – Undeclared output keys raise `Busybee::UndeclaredOutput`; declare them, or add `strict_outputs false`
 - **`job.complete!` Checks Required Outputs From Inside a Worker** – A missing required output raises `Busybee::MissingOutput`
+- **`required:` Takes Only `true` or `false`** – On `input`, `variable`, `header` and `output`, any other value (`"false"`, `nil`, `1`) raises `Busybee::InvalidWorkerDefinition` when the worker class loads, instead of being read for its truthiness
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – The declaration raises `NoMethodError` at load; to resolve a failure your way, rescue inside `perform`
 - **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`, so a `rescue => e` in `perform`, around a client call say, no longer keeps the worker running
 - **`shutdown_on` Lists Only What Busybee Doesn't Already Stop For** – `shutdown_on` and `Busybee.shutdown_on_errors` refuse `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`, raising at configuration; a failing gateway already stops the worker as `:gateway_error`
@@ -151,6 +155,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Busybee.default_job_lock_timeout` → `Busybee.default_job_timeout`
   - `Busybee.default_job_request_timeout` → `Busybee.default_polling_request_timeout`
   - Worker DSL and YAML `backoff` → `fail_job_backoff`
+  - In Rails, `config.x.busybee.grpc_retry_delay_ms`, `default_job_lock_timeout` and `default_job_request_timeout` log a warning naming the new key; the default applies until you rename them
+- **Unknown Rails Settings Stop the Boot** – A `config.x.busybee` key Busybee doesn't read, a typo say, raises `ArgumentError` naming it, instead of leaving that setting on its default
 - **Accepted Configuration Values Have One Home** – `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` → `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols
 - **`busybee` Flags Give Way to Your App's Own Configuration** – `--cluster-address`, `--worker-name` and `--log-format` apply only where your app sets nothing
 - **Testing Helpers Go Only Where You Ask for Them** – Tag specs `:busybee`, or include `Busybee::Testing::Helpers` everywhere yourself

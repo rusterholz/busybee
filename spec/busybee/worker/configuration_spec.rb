@@ -215,6 +215,23 @@ RSpec.describe Busybee::Worker::Configuration do
       expect(config.polling_config).to eq(max_jobs: 10, request_timeout: 30_000)
     end
 
+    it "reads max_jobs: as Busybee.default_max_jobs does" do
+      config.polling_config = { max_jobs: "32" }
+      expect(config.polling_config[:max_jobs]).to eq(32)
+    end
+
+    {
+      0 => "max_jobs must be positive, got 0",
+      "lots" => 'max_jobs accepts a positive Integer or numeric String, got "lots" (String)',
+      32.0 => "max_jobs accepts a positive Integer or numeric String, got 32.0 (Float)"
+    }.each do |value, message|
+      it "raises on max_jobs: #{value.inspect} with the setter's message" do
+        expect { config.polling_config = { max_jobs: value } }.to raise_error(
+          Busybee::InvalidWorkerDefinition, message
+        )
+      end
+    end
+
     it "raises on unknown kwargs" do
       expect { config.polling_config = { batch_size: 10 } }.to raise_error(
         Busybee::InvalidWorkerDefinition, /Unknown polling config.*:batch_size/

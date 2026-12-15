@@ -50,7 +50,7 @@ module Busybee
         input_struct = Configuration::Input.new(
           name: name.to_sym,
           source: normalize_source(source),
-          required: resolve_required(required, default),
+          required: resolve_required(required, default, name),
           type: type,
           description: description,
           default: default == NOT_SET ? nil : default,
@@ -72,7 +72,7 @@ module Busybee
       def output(name, required: NOT_SET, type: nil, description: nil)
         output_struct = Configuration::Output.new(
           name: name.to_sym,
-          required: required == NOT_SET ? Busybee.default_output_required : !!required,
+          required: required == NOT_SET ? Busybee.default_output_required : strict_required!(required, "output", name),
           type: type,
           description: description
         )
@@ -137,11 +137,17 @@ module Busybee
         Array(source).map(&:to_sym)
       end
 
-      def resolve_required(required, default)
+      def resolve_required(required, default, name)
         # If default is provided and required wasn't explicitly set, input is not required
         return false if required == NOT_SET && default != NOT_SET
 
-        required == NOT_SET ? Busybee.default_input_required : !!required
+        required == NOT_SET ? Busybee.default_input_required : strict_required!(required, "input", name)
+      end
+
+      def strict_required!(required, kind, name)
+        return required if [true, false].include?(required)
+
+        raise InvalidWorkerDefinition, "`required:` on #{kind} :#{name} accepts true or false, got #{required.inspect}"
       end
 
       def validate_required_default_exclusivity!(name, required, default)

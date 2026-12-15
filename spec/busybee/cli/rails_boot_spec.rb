@@ -120,6 +120,31 @@ RSpec.describe "the busybee command's Rails boot", :busybee_command, :gateway, :
     expect(result.stderr).to include("late initializer failed (RuntimeError)")
   end
 
+  it "warns of a renamed config.x.busybee key and runs on the default it replaced" do
+    result = run_in_app(rails_app(before_app: 'require "active_support/core_ext/numeric/time"',
+                                  config: "config.x.busybee.default_job_lock_timeout = 5.minutes"))
+
+    expect(result.status&.exitstatus).to eq(0), describe_exit(result)
+    expect(messages(result.stdout)).to eq(
+      ["[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): " \
+       "renamed to config.x.busybee.default_job_timeout", *worker_messages]
+    )
+    expect(gateway.received(:stream_activated_jobs).map(&:timeout)).to eq([Busybee::Defaults::DEFAULT_JOB_TIMEOUT_MS])
+  end
+
+  it "exits 1 on an unknown config.x.busybee key, after warning of a renamed one" do
+    result = run_in_app(rails_app(config: <<~RUBY))
+      config.x.busybee.grpc_retry_delay_ms = 2000
+      config.x.busybee.cluster_adress = "zeebe:26500"
+    RUBY
+
+    expect(result.status&.exitstatus).to eq(1), describe_exit(result)
+    expect(messages(result.stdout)).to eq(
+      ["[busybee] Ignoring config.x.busybee.grpc_retry_delay_ms (2000): renamed to config.x.busybee.grpc_retry_delay",
+       failure_line("ArgumentError: Unrecognized key: config.x.busybee.cluster_adress")]
+    )
+  end
+
   it "addresses the credentials config.x.busybee builds with --cluster-address, over CLUSTER_ADDRESS" do
     app = rails_app(config: <<~RUBY)
       config.x.busybee.credential_type = :insecure

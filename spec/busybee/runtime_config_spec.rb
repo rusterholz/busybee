@@ -447,7 +447,7 @@ RSpec.describe Busybee::RuntimeConfig do
         backpressure_delay: 5000
       YAML
       result = described_class.parse_yaml(path)
-      expect(result).to eq(worker_mode: "hybrid", max_jobs: 20, backpressure_delay: 5000)
+      expect(result).to eq(worker_mode: :hybrid, max_jobs: 20, backpressure_delay: 5000)
     end
 
     it "parses all per-worker keys" do # rubocop:disable RSpec/ExampleLength
@@ -464,7 +464,7 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result).to include(
-        worker_mode: "polling",
+        worker_mode: :polling,
         backpressure_delay: 3000,
         max_jobs: 10,
         request_timeout: 30_000,
@@ -482,6 +482,96 @@ RSpec.describe Busybee::RuntimeConfig do
         path = write_yaml("poll_backoff_#{i}.yml", yaml)
         expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, /max_poll_backoff/)
       end
+    end
+
+    it "reads numeric Strings as the setters do, top level and per worker" do # rubocop:disable RSpec/ExampleLength
+      path = write_yaml("strings.yml", <<~YAML)
+        max_jobs: "32"
+        backpressure_delay: "2000"
+        request_timeout: "30000"
+        job_timeout: "90000"
+        fail_job_backoff: "1500"
+        buffer_throttle: "2"
+        workers:
+          - TunedWorker:
+              max_jobs: "8"
+              job_timeout: "120000"
+      YAML
+      expect(described_class.parse_yaml(path)).to eq(
+        max_jobs: 32, backpressure_delay: 2000, request_timeout: 30_000, job_timeout: 90_000,
+        fail_job_backoff: 1500, buffer_throttle: 2,
+        workers: { "TunedWorker" => { max_jobs: 8, job_timeout: 120_000 } }
+      )
+    end
+
+    it "reads buffer_throttle's three states as the setter does" do
+      path = write_yaml("throttle_true.yml", "buffer_throttle: true\n")
+      expect(described_class.parse_yaml(path)).to eq(buffer_throttle: 0)
+      path = write_yaml("throttle_false.yml", "buffer_throttle: false\n")
+      expect(described_class.parse_yaml(path)).to eq(buffer_throttle: false)
+    end
+
+    context "with buffer_throttle beside buffer: false" do
+      let(:message) { "buffer_throttle cannot be set when buffer is false: there is no buffer to throttle" }
+
+      it "refuses it at the top level" do
+        path = write_yaml("throttle_unbuffered.yml", "buffer: \"false\"\nbuffer_throttle: 5\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+      end
+
+      it "refuses it in a workers: entry, naming the worker" do
+        path = write_yaml("throttle_unbuffered_worker.yml",
+                          "workers:\n  - TunedWorker:\n      buffer: false\n      buffer_throttle: false\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
+      end
+
+      it "allows a worker's own buffer_throttle under a top-level buffer: false" do
+        path = write_yaml("throttle_split.yml", "buffer: false\nworkers:\n  - TunedWorker:\n      buffer_throttle: 5\n")
+        expect(described_class.parse_yaml(path)).
+          to eq(buffer: false, workers: { "TunedWorker" => { buffer_throttle: 5 } })
+      end
+    end
+
+    it "leaves an empty value unset" do
+      path = write_yaml("null.yml", "max_jobs:\njob_timeout:\nbuffer:\n")
+      expect(described_class.parse_yaml(path)).to eq(max_jobs: nil, job_timeout: nil, buffer: nil)
+    end
+
+    {
+      "false" => false, '"false"' => false, "true" => true, '"true"' => true, "0" => true, "wombat" => true,
+      '""' => nil, '"  "' => nil
+    }.each do |written, read|
+      it "reads buffer: #{written} as #{read.inspect}, top level and per worker" do
+        path = write_yaml("buffer.yml", "buffer: #{written}\nworkers:\n  - TunedWorker:\n      buffer: #{written}\n")
+        expect(described_class.parse_yaml(path)).to eq(buffer: read, workers: { "TunedWorker" => { buffer: read } })
+      end
+    end
+
+    {
+      "max_jobs: lots" => 'max_jobs accepts a positive Integer or numeric String, got "lots" (String)',
+      "max_jobs: 0" => "max_jobs must be positive, got 0",
+      "max_jobs: 32.0" => "max_jobs accepts a positive Integer or numeric String, got 32.0 (Float)",
+      'job_timeout: "30 seconds"' => "job_timeout accepts a number, ActiveSupport::Duration, or numeric String, " \
+                                     'got non-numeric String "30 seconds"',
+      "backpressure_delay: [2000]" => "backpressure_delay accepts a number, ActiveSupport::Duration, or numeric " \
+                                      "String, got Array",
+      "buffer_throttle: -5" => "buffer_throttle must be non-negative, got -5"
+    }.each do |yaml, message|
+      it "refuses #{yaml} with the setter's message" do
+        path = write_yaml("refused.yml", "#{yaml}\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+      end
+
+      it "refuses #{yaml} in a workers: entry, naming the worker" do
+        path = write_yaml("refused_worker.yml", "workers:\n  - TunedWorker:\n      #{yaml}\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
+      end
+    end
+
+    it "warns of a duration that reads like seconds written as milliseconds" do
+      allow(Busybee::Logging).to receive(:warn)
+      described_class.parse_yaml(write_yaml("small.yml", "job_timeout: 30\n"))
+      expect(Busybee::Logging).to have_received(:warn).with(/job_timeout: 30ms seems unusually small/)
     end
 
     it "parses a top-level shutdown_wait_timeout" do
@@ -511,8 +601,8 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result[:workers]).to eq(
-        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5, max_poll_backoff: 30_000 },
-        "NotificationSender" => { worker_mode: "streaming" }
+        "OrderProcessor" => { worker_mode: :polling, max_jobs: 5, max_poll_backoff: 30_000 },
+        "NotificationSender" => { worker_mode: :streaming }
       )
     end
 
@@ -569,7 +659,7 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result[:workers]).to eq(
-        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5 }
+        "OrderProcessor" => { worker_mode: :polling, max_jobs: 5 }
       )
     end
 
@@ -596,6 +686,23 @@ RSpec.describe Busybee::RuntimeConfig do
       result = described_class.parse_yaml(path)
       expect(result[:workers].keys).to eq(["MyWorker"])
       expect(result[:workers]["MyWorker"].keys).to all(be_a(Symbol))
+    end
+
+    context "with YAML of the wrong shape" do
+      {
+        "hello\n" => "YAML config must be a mapping of settings, got String",
+        "- polling\n" => "YAML config must be a mapping of settings, got Array",
+        "1: x\n" => "Unrecognized YAML key: 1. Valid keys: #{described_class::VALID_YAML_KEYS.join(', ')}",
+        "workers: 5\n" => "workers must be a list of worker class names, got Integer",
+        "workers: [5]\n" => "Each workers entry must be a worker class name or a mapping, got 5 (Integer)",
+        "workers:\n  - MyWorker:\n      1: x\n" => "Unrecognized override keys for MyWorker: 1. " \
+                                                   "Valid keys: #{described_class::WORKER_SCOPED_KEYS.join(', ')}"
+      }.each do |yaml, message|
+        it "refuses #{yaml.inspect} with ArgumentError" do
+          path = write_yaml("shape.yml", yaml)
+          expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, message)
+        end
+      end
     end
 
     context "with invalid YAML content" do

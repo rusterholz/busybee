@@ -387,7 +387,7 @@ See [Workers: Signal Handling](workers.md#signal-handling) for how a worker shut
 In a Rails app, Busybee loads a Railtie, whether busybee or Rails is required first. The Railtie:
 
 1. Sets `Busybee.logger` to `Rails.logger`, unless you configured a logger before boot (`nil` included, which keeps logging off) or set `config.x.busybee.logger` (see "Logger behavior", below)
-2. Applies each `config.x.busybee.*` setting you make, and leaves every other setting as it was
+2. Applies each `config.x.busybee.*` setting you make, and leaves every other setting as it was; a blank value counts as unset (see [Available Railtie Settings](#available-railtie-settings) for the keys it reads)
 3. Runs each job inside your app's executor, so it starts with fresh `Current` attributes and the query cache on (see [Workers: Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work))
 
 ### Basic Rails Setup
@@ -467,6 +467,8 @@ All module-level configuration attributes can be set via `config.x.busybee.*`:
 | `config.x.busybee.default_strict_outputs` | `Busybee.default_strict_outputs` |
 | `config.x.busybee.shutdown_on_errors` | `Busybee.shutdown_on_errors` |
 
+The on/off settings (`grpc_retry_enabled`, `default_buffer`, `default_input_required`, `default_output_required`, `default_strict_outputs`) are off for `false` or `"false"` and on for any other value, so a `"false"` read from `ENV` turns one off.
+
 **Credential configuration:**
 
 In addition to `credential_type` and `credentials`, you can configure credential parameters directly. The Railtie builds a credentials object automatically when parameters are provided:
@@ -517,6 +519,26 @@ When both `credential_type` and credential parameters are provided, Busybee buil
 - Set to a custom logger to override
 - Set to `true` to use `Rails.logger` in any case
 - Set to `false` to disable logging entirely
+
+**Unknown and renamed keys:**
+
+The Railtie reads the keys in the settings table and the credential-parameter table above. Any other key stops the boot with an `ArgumentError` naming it, so a typo can't leave a setting on its default unnoticed:
+
+```
+Unrecognized key: config.x.busybee.cluster_adress
+```
+
+The three keys renamed in v0.4 log a warning naming the new key, and their value is not applied, so the setting stays on its default until you rename it:
+
+```
+[busybee] Ignoring config.x.busybee.default_job_lock_timeout (5 minutes): renamed to config.x.busybee.default_job_timeout
+```
+
+| Renamed key | Set instead |
+|-------------|-------------|
+| `config.x.busybee.default_job_lock_timeout` | `config.x.busybee.default_job_timeout` |
+| `config.x.busybee.default_job_request_timeout` | `config.x.busybee.default_polling_request_timeout` |
+| `config.x.busybee.grpc_retry_delay_ms` | `config.x.busybee.grpc_retry_delay` |
 
 ## Configuration Precedence
 
