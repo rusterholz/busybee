@@ -927,10 +927,10 @@ workers:
 | `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
 
-`max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command before any worker starts, with the setting's own error (and the worker's name, in a `workers:` entry):
+`max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command with exit status 1 before any worker starts, logging the setting's own error (and the worker's name, in a `workers:` entry); an unknown key or a file that doesn't parse stops it the same way:
 
 ```
-TunedWorker: job_timeout accepts a number, ActiveSupport::Duration, or numeric String, got non-numeric String "30 seconds"
+E, [2026-12-15T03:56:37.677118 #55298] ERROR -- : [busybee] Failed to load config file config/busybee.yml (ArgumentError: TunedWorker: job_timeout accepts a number, ActiveSupport::Duration, or numeric String, got non-numeric String "30 seconds")
 ```
 
 **Process-wide settings** (`log_format`, `worker_name`, `cluster_address`) are CLI-only and cannot be set in YAML. Use the corresponding CLI flags alongside `--config`:

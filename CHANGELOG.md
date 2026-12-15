@@ -133,7 +133,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
 - **`"false"` Turns a Rails Toggle Off** – `config.x.busybee.grpc_retry_enabled`, `default_buffer`, `default_input_required` and `default_output_required` set to `"false"`, from `ENV` say, are off; any other value turns them on
-- **YAML Settings Are Checked Like Every Other Setting** – `max_jobs`, `buffer_throttle` and the durations, top level or per worker, read as their `Busybee.default_*` settings do, so a bad value stops `busybee` at start, naming the setting (and the worker), instead of a worker that polls for nothing or a 30 ms lock:
+- **YAML Settings Are Checked Like Every Other Setting** – `max_jobs`, `buffer_throttle` and the durations, top level or per worker, read as their `Busybee.default_*` settings do, so a bad value stops `busybee` at start with a logged line naming the setting (and the worker), instead of a worker that polls for nothing or a 30 ms lock:
   - `"32"` is 32 and `"2000"` is 2,000 milliseconds
   - Refused: `max_jobs: 0`, `max_jobs: 32.0`, `job_timeout: 30 seconds`
   - `buffer` is off for `false` or `"false"`, and on for any other value
