@@ -63,13 +63,23 @@ module Busybee
     end
     private_class_method :validate_yaml_key!
 
+    # The value as one of valid_set's Symbols, or ArgumentError naming the label.
+    def self.coerce_symbol!(value, valid_set, label)
+      sym = value.to_s.to_sym
+      return sym if valid_set.include?(sym)
+
+      raise ArgumentError,
+            "Invalid #{label}: #{value.inspect}. Valid: #{valid_set.map(&:inspect).join(', ')}"
+    end
+
     # A YAML value read by the validator its Busybee.* setter uses, so YAML accepts
-    # and refuses what the setter does. worker_mode coerces in the constructor, and
-    # shutdown_wait_timeout in its setter, which the CLI applies.
-    def self.validate_yaml_value!(key, value)
+    # and refuses what the setter does. shutdown_wait_timeout reads in its setter,
+    # which the CLI applies.
+    def self.validate_yaml_value!(key, value) # rubocop:disable Metrics/CyclomaticComplexity
       return value if value.nil? # an empty YAML value leaves the key unset
 
       case key
+      when :worker_mode then coerce_symbol!(value, Configure::VALID_WORKER_MODES, "worker mode")
       when :max_jobs then Configure.validate_positive_integer!(key, value)
       when :buffer then Configure.boolean_from(value)
       when :buffer_throttle then Configure.validate_buffer_throttle!(key, value)
@@ -208,12 +218,6 @@ module Busybee
       values.find { |v| !v.nil? }
     end
 
-    def coerce_symbol!(value, valid_set, label)
-      sym = value.to_s.to_sym
-      return sym if valid_set.include?(sym)
-
-      raise ArgumentError,
-            "Invalid #{label}: #{value.inspect}. Valid: #{valid_set.map(&:inspect).join(', ')}"
-    end
+    def coerce_symbol!(...) = self.class.coerce_symbol!(...)
   end
 end

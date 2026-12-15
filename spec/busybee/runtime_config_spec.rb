@@ -447,7 +447,7 @@ RSpec.describe Busybee::RuntimeConfig do
         backpressure_delay: 5000
       YAML
       result = described_class.parse_yaml(path)
-      expect(result).to eq(worker_mode: "hybrid", max_jobs: 20, backpressure_delay: 5000)
+      expect(result).to eq(worker_mode: :hybrid, max_jobs: 20, backpressure_delay: 5000)
     end
 
     it "parses all per-worker keys" do # rubocop:disable RSpec/ExampleLength
@@ -464,7 +464,7 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result).to include(
-        worker_mode: "polling",
+        worker_mode: :polling,
         backpressure_delay: 3000,
         max_jobs: 10,
         request_timeout: 30_000,
@@ -601,8 +601,8 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result[:workers]).to eq(
-        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5, max_poll_backoff: 30_000 },
-        "NotificationSender" => { worker_mode: "streaming" }
+        "OrderProcessor" => { worker_mode: :polling, max_jobs: 5, max_poll_backoff: 30_000 },
+        "NotificationSender" => { worker_mode: :streaming }
       )
     end
 
@@ -659,7 +659,7 @@ RSpec.describe Busybee::RuntimeConfig do
       YAML
       result = described_class.parse_yaml(path)
       expect(result[:workers]).to eq(
-        "OrderProcessor" => { worker_mode: "polling", max_jobs: 5 }
+        "OrderProcessor" => { worker_mode: :polling, max_jobs: 5 }
       )
     end
 

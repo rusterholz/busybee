@@ -24,6 +24,15 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
     "an unknown key" => [
       "max_job: 5\nworkers:\n  - LoggingStreamWorker\n",
       "ArgumentError: Unrecognized YAML key: max_job. Valid keys: #{Busybee::RuntimeConfig::VALID_YAML_KEYS.join(', ')}"
+    ],
+    "a worker_mode it doesn't know" => [
+      "workers:\n  - LoggingStreamWorker:\n      worker_mode: pumping\n",
+      "ArgumentError: LoggingStreamWorker: Invalid worker mode: \"pumping\". Valid: :polling, :streaming, :hybrid"
+    ],
+    "a shutdown_wait_timeout its setting refuses" => [
+      "shutdown_wait_timeout: soon\nworkers:\n  - LoggingStreamWorker\n",
+      "ArgumentError: shutdown_wait_timeout accepts a number, ActiveSupport::Duration, or numeric String, " \
+      'got non-numeric String "soon"'
     ]
   }.each do |what, (yaml, error)|
     it "exits 1 on #{what}, logging why on stdout and the backtrace on stderr" do
@@ -41,5 +50,21 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
     expect(result.status&.exitstatus).to eq(1), describe_exit(result)
     expect(messages(result.stdout)).to contain_exactly(start_with(failure_line("Psych::SyntaxError: ")[0..-2]))
     expect(result.stderr).to include("(Psych::SyntaxError)")
+  end
+
+  {
+    ["-l", "xml"] => "[busybee] Failed to apply --log-format (ArgumentError: Invalid log format: :xml. " \
+                     "Valid: :text, :json)",
+    ["-m", "pumping"] => "[busybee] Failed to apply --worker-mode (ArgumentError: Invalid worker mode: :pumping. " \
+                         "Valid: :polling, :streaming, :hybrid)"
+  }.each do |flag, line|
+    it "exits 1 on #{flag.join(' ')}, logging why on stdout and the backtrace on stderr" do
+      result = run_busybee(*flag, "-a", gateway.address, "LoggingStreamWorker",
+                           chdir: dir, env: BusybeeCommand::WITHOUT_RAILS)
+
+      expect(result.status&.exitstatus).to eq(1), describe_exit(result)
+      expect(messages(result.stdout)).to eq([line])
+      expect(result.stderr).to include("(ArgumentError)")
+    end
   end
 end
