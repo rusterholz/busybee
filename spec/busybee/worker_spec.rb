@@ -1851,6 +1851,20 @@ RSpec.describe Busybee::Worker do
         expect(client).to have_received(:fail_job).with(123456, /UndeclaredOutput.*:extra/, retries: 2, backoff: nil)
       end
 
+      it "fails the job when a middleware rescues the violation and completes it with valid variables" do
+        Busybee.around_perform do |j, perform|
+          perform.call
+        rescue Busybee::UndeclaredOutput
+          j.complete!(status: "ok")
+        end
+        test_client = build_test_client
+
+        execute_worker(undeclared, job: build_test_job(type: undeclared.job_type, client: test_client))
+
+        expect(test_client.received(:complete_job)).to be_empty
+        expect(test_client.received(:fail_job).map(&:errorMessage)).to contain_exactly(/UndeclaredOutput.*:extra/)
+      end
+
       it "leaves perform's result on the job beside the violation, for after_perform" do
         seen = nil
         Busybee.after_perform { |j| seen = [j.result, j.error.class] }

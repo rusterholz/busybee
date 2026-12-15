@@ -106,6 +106,7 @@ A8. Continuing the `around_perform` middleware chain core:
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
+  - A `job.complete!` from here, including from a middleware that rescued A8's violation, checks perform's recorded result as well as the vars it is given, since the result is what it sends: the violation raises again (Variant C).
 
 A10. `validate_completion!(job, result, config)`, again:
   - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
