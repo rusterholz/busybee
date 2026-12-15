@@ -916,7 +916,7 @@ workers:
 | Key | Type | Description |
 |-----|------|-------------|
 | `worker_mode` | String | `polling`, `streaming`, or `hybrid` |
-| `max_jobs` | Integer | Max jobs per polling request |
+| `max_jobs` | Positive Integer | Max jobs per polling request |
 | `request_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Long-poll timeout (ms) |
 | `max_poll_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
 | `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
@@ -926,6 +926,12 @@ workers:
 | `buffer` | Boolean | Enable job buffering in streaming mode |
 | `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
+
+Each value is read as its `Busybee.default_*` setting reads it, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command before any worker starts, with the setting's own error (and the worker's name, in a `workers:` entry):
+
+```
+TunedWorker: job_timeout accepts a number, ActiveSupport::Duration, or numeric String, got non-numeric String "30 seconds"
+```
 
 **Process-wide settings** (`log_format`, `worker_name`, `cluster_address`) are CLI-only and cannot be set in YAML. Use the corresponding CLI flags alongside `--config`:
 

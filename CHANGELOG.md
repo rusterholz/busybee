@@ -132,6 +132,10 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **A Forced Shutdown Says What It Threw Away** – The forced stop behind a second termination signal logs how many buffered jobs it dropped, and a worker partway through a polled batch that it dropped the rest
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
+- **YAML Settings Are Checked Like Every Other Setting** – `max_jobs`, `buffer`, `buffer_throttle` and the durations, top level or per worker, read as their `Busybee.default_*` settings do, so a bad value stops `busybee` at start, naming the setting (and the worker), instead of a worker that polls for nothing or a 30 ms lock:
+  - `"32"` is 32 and `"2000"` is 2,000 milliseconds
+  - Refused: `max_jobs: 0`, `max_jobs: 32.0`, `job_timeout: 30 seconds`, `buffer: "false"` (quoted)
+  - `polling max_jobs:` in a worker class takes the same values, raising `Busybee::InvalidWorkerDefinition` when the class loads
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
@@ -151,6 +155,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Busybee.default_job_lock_timeout` → `Busybee.default_job_timeout`
   - `Busybee.default_job_request_timeout` → `Busybee.default_polling_request_timeout`
   - Worker DSL and YAML `backoff` → `fail_job_backoff`
+  - In Rails, `config.x.busybee.grpc_retry_delay_ms`, `default_job_lock_timeout` and `default_job_request_timeout` log a warning naming the new key; the default applies until you rename them
+- **Unknown Rails Settings Stop the Boot** – A `config.x.busybee` key Busybee doesn't read, a typo say, raises `ArgumentError` naming it, instead of leaving that setting on its default
 - **Accepted Configuration Values Have One Home** – `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` → `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols
 - **`busybee` Flags Give Way to Your App's Own Configuration** – `--cluster-address`, `--worker-name` and `--log-format` apply only where your app sets nothing
 - **Testing Helpers Go Only Where You Ask for Them** – Tag specs `:busybee`, or include `Busybee::Testing::Helpers` everywhere yourself
