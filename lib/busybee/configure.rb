@@ -24,9 +24,6 @@ module Busybee
         "#{setting} doesn't accept #{klass}: #{why}" if why
       end
 
-      # The readers below back these setters and every other surface taking the same
-      # kind of value (YAML, the worker DSL): the value to assign, or ArgumentError.
-
       # How config.x.busybee and YAML read a toggle: false and "false" are false (so is
       # "false" from ENV), anything else is true; nil or a blank String, nil (unset).
       def boolean_from(value)
@@ -35,12 +32,8 @@ module Busybee
         value.to_s != "false"
       end
 
-      def validate_boolean!(name, value)
-        return value if [true, false].include?(value)
-
-        raise ArgumentError, "#{name} accepts true or false, got #{value.inspect} (#{value.class})"
-      end
-
+      # default_max_jobs='s reader, shared with max_jobs in YAML and the worker DSL:
+      # the value to assign, or ArgumentError.
       def validate_positive_integer!(name, value)
         value = value.to_i if value.is_a?(String) && value.match?(/\A\d+\z/)
         unless value.is_a?(Integer)
@@ -52,9 +45,9 @@ module Busybee
         value
       end
 
-      # Three-state on top of the gem-wide duration contract: false means "no
-      # throttle", true means "yield without waiting", and anything else is a
-      # duration read like every other one.
+      # default_buffer_throttle='s reader, shared with YAML's buffer_throttle. Three-state
+      # on top of the gem-wide duration contract: false means "no throttle", true means
+      # "yield without waiting", and anything else is a duration read like every other one.
       def validate_buffer_throttle!(name, value)
         return 0 if value == true
         return false if value == false
@@ -352,7 +345,12 @@ module Busybee
     # Durations (the gem-wide duration-input home).
     def validate_duration!(name, value) = Busybee::Durations.validate!(name, value)
 
-    def validate_boolean!(name, value) = Configure.validate_boolean!(name, value)
+    def validate_boolean!(name, value)
+      return if [true, false].include?(value)
+
+      raise ArgumentError, "#{name} accepts true or false, got #{value.inspect} (#{value.class})"
+    end
+
     def validate_positive_integer!(name, value) = Configure.validate_positive_integer!(name, value)
     def validate_buffer_throttle!(name, value) = Configure.validate_buffer_throttle!(name, value)
 
