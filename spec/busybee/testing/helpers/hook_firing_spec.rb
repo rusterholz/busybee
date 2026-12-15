@@ -127,6 +127,47 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
       end
     end
 
+    context "with a job of a worker that completes its own jobs" do
+      let(:self_completing) do
+        Class.new(Busybee::Worker) do
+          job_type "fired"
+          complete_job_on_success false
+        end
+      end
+      let(:returned) { {} }
+
+      before do
+        Busybee.around_perform do |job, perform|
+          returned[:value] = perform.call
+          returned[:result] = job.result
+        end
+      end
+
+      it "returns the block's own value from around_perform's perform.call, recording no result" do
+        total = { total: 5 }
+
+        fire_busybee_hooks(:around_perform, build_test_job(worker_class: self_completing)) { total }
+
+        expect(returned[:value]).to equal(total)
+        expect(returned[:result]).to be_nil
+      end
+
+      it "returns a value other than a Hash too" do
+        fire_busybee_hooks(:around_perform, build_test_job(worker_class: self_completing)) { :handed_off }
+
+        expect(returned[:value]).to eq(:handed_off)
+      end
+
+      it "reads the worker from the job's attached instance as well" do
+        job = build_test_job(type: "fired")
+        job.set_context(worker: self_completing.new(job))
+
+        fire_busybee_hooks(:around_perform, job) { :handed_off }
+
+        expect(returned[:value]).to eq(:handed_off)
+      end
+    end
+
     describe "worker moments" do
       before { Busybee.on_worker_shutdown { |status| seen << status } }
 

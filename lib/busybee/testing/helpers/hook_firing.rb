@@ -41,7 +41,7 @@ module Busybee
           HookFiring.refuse_silenced!(type)
           HookFiring.within_app_boundary(type, target) do
             if AROUND_TYPES.include?(type)
-              Hooks.run_chain(type, target) { HookFiring.continue(target, continuation) }
+              Hooks.run_chain(type, target) { HookFiring.continue(type, target, continuation) }
             else
               Hooks.run(type, target)
             end
@@ -68,16 +68,21 @@ module Busybee
                                  "or set `without_busybee_hooks: []` on this example"
           end
 
-          # On a job the continuation stands in for perform, so a Hash it returns
-          # is recorded as the job's result, as perform's is, and perform.call
-          # returns that result.
-          def continue(target, continuation)
+          # On a job the continuation stands in for perform, so perform.call returns
+          # what production's would: the job's result, a Hash the block returns
+          # recorded as perform's is, or, around_perform for a worker that completes
+          # its own jobs, the block's own value, recorded as nothing.
+          def continue(type, target, continuation)
             value = continuation&.call
             return value unless target.is_a?(Busybee::Job)
+            return value if type == :around_perform && !auto_completes?(target)
 
             target._record_result(value)
             target.result
           end
+
+          # A job of no known worker completes as the gem's default does.
+          def auto_completes?(job) = job.worker_class.nil? || job.worker_class.complete_job_on_success
 
           # The host app's boundary production fires job and worker moments in,
           # around correlating; call hooks run in whatever makes the call.
