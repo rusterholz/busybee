@@ -361,6 +361,8 @@ So **every activated job fires exactly one of `on_job_executed` / `on_job_not_ex
 
 One more case breaks the pairing for a single job: an error the host app's own code raises at a host-app boundary, such as a Rails executor callback raising as the boundary opens, escapes like a bug in busybee's own code and ends `run!` as `:crash`. The job whose boundary failed to open, for its execution or its handback, fires no closer and returns when its activation times out; the teardown then runs as for any crash.
 
+So does a pump job caught between its read and its record. In `Streaming#pump_jobs`, a job exists from the moment `JobStream#each` yields it, but the drain can see it only once the pump has recorded it as `@pump_job` under `@job_handoff_lock`. If `drain_on_shutdown`'s bounded join gives up while the pump sits between the two, the drain finds no pump job to take and sweeps an empty buffer. The pump then activates the job and buffers it after the sweep: `on_job_activated` fires, no closer follows, and the job waits out its lease, like a job the fire alarm leaves behind.
+
 ### E. `Busybee::Worker::Shutdown` propagation
 
 `Busybee::Worker::Shutdown` (an `Exception`, outside `StandardError`) signals that the worker process is unhealthy and must terminate. It propagates past every safe layer: `Hooks.run(safe:)`, the safe chain's links and its classifying core all rescue only `StandardError`, so a Shutdown, raised there or traveling up from below, passes them untouched. Once Shutdown leaves `Runner#execute_job`, it bubbles to the Runner's run loop and terminates the runner thread.
