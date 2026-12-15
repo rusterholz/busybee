@@ -71,7 +71,7 @@ module Busybee
 
       case key
       when :max_jobs then Configure.validate_positive_integer!(key, value)
-      when :buffer then Configure.validate_boolean!(key, value)
+      when :buffer then Configure.boolean_from(value)
       when :buffer_throttle then Configure.validate_buffer_throttle!(key, value)
       when :max_poll_backoff then Durations.validate_positive!(key, value)
       when *YAML_DURATION_KEYS then Durations.validate!(key, value)

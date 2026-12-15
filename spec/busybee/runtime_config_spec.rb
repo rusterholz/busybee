@@ -517,6 +517,16 @@ RSpec.describe Busybee::RuntimeConfig do
     end
 
     {
+      "false" => false, '"false"' => false, "true" => true, '"true"' => true, "0" => true, "wombat" => true,
+      '""' => nil, '"  "' => nil
+    }.each do |written, read|
+      it "reads buffer: #{written} as #{read.inspect}, top level and per worker" do
+        path = write_yaml("buffer.yml", "buffer: #{written}\nworkers:\n  - TunedWorker:\n      buffer: #{written}\n")
+        expect(described_class.parse_yaml(path)).to eq(buffer: read, workers: { "TunedWorker" => { buffer: read } })
+      end
+    end
+
+    {
       "max_jobs: lots" => 'max_jobs accepts a positive Integer or numeric String, got "lots" (String)',
       "max_jobs: 0" => "max_jobs must be positive, got 0",
       "max_jobs: 32.0" => "max_jobs accepts a positive Integer or numeric String, got 32.0 (Float)",
@@ -524,7 +534,6 @@ RSpec.describe Busybee::RuntimeConfig do
                                      'got non-numeric String "30 seconds"',
       "backpressure_delay: [2000]" => "backpressure_delay accepts a number, ActiveSupport::Duration, or numeric " \
                                       "String, got Array",
-      'buffer: "false"' => 'buffer accepts true or false, got "false" (String)',
       "buffer_throttle: -5" => "buffer_throttle must be non-negative, got -5"
     }.each do |yaml, message|
       it "refuses #{yaml} with the setter's message" do

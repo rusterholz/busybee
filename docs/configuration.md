@@ -485,6 +485,8 @@ The settings it reads:
 | `config.x.busybee.default_strict_outputs` | `Busybee.default_strict_outputs` |
 | `config.x.busybee.shutdown_on_errors` | `Busybee.shutdown_on_errors` |
 
+The on/off settings (`grpc_retry_enabled`, `default_buffer`, `default_input_required`, `default_output_required`, `default_strict_outputs`) are off for `false` or `"false"` and on for any other value, so a `"false"` read from `ENV` turns one off.
+
 **Credential configuration:**
 
 In addition to `credential_type` and `credentials`, you can configure credential parameters directly. The Railtie builds a credentials object automatically when parameters are provided:

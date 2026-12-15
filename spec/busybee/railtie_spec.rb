@@ -504,6 +504,20 @@ RSpec.describe "Busybee::Railtie", :rails do
       end
     end
 
+    describe "a boolean setting" do
+      let(:booleans) do
+        %i[grpc_retry_enabled default_input_required default_output_required default_strict_outputs default_buffer]
+      end
+
+      { false => false, "false" => false, true => true, "true" => true, 0 => true, :wombat => true,
+        "no sirree" => true }.each do |written, read|
+        it "reads #{written.inspect} as #{read}" do
+          configure_and_initialize(**booleans.to_h { |key| [key, written] })
+          expect(booleans.to_h { |key| [key, Busybee.public_send(key)] }).to eq(booleans.to_h { |key| [key, read] })
+        end
+      end
+    end
+
     describe "a blank value" do
       let(:custom_logger) { Logger.new(StringIO.new) }
 

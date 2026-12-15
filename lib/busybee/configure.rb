@@ -27,6 +27,14 @@ module Busybee
       # The readers below back these setters and every other surface taking the same
       # kind of value (YAML, the worker DSL): the value to assign, or ArgumentError.
 
+      # How config.x.busybee and YAML read a toggle: false and "false" are false (so is
+      # "false" from ENV), anything else is true; nil or a blank String, nil (unset).
+      def boolean_from(value)
+        return if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+        value.to_s != "false"
+      end
+
       def validate_boolean!(name, value)
         return value if [true, false].include?(value)
 

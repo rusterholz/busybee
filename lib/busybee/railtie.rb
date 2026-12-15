@@ -5,6 +5,7 @@ require "active_support/core_ext/object/blank"
 require "rails"
 require "busybee"
 
+require "busybee/configure"
 require "busybee/runner/app_boundary"
 require "busybee/runtime_config"
 
@@ -151,11 +152,11 @@ module Busybee
       config.public_send(:"#{attr}=", value) unless unset?(value)
     end
 
-    # apply_unless_unset, pre-coerced with !! as Rails settings customarily are.
+    # A toggle, read as Configure.boolean_from reads one ("false" from ENV is false).
     # @api private
     def self.apply_boolean(config, busybee_conf, attr)
-      value = busybee_conf.public_send(attr)
-      config.public_send(:"#{attr}=", !!value) unless unset?(value)
+      value = Busybee::Configure.boolean_from(busybee_conf.public_send(attr))
+      config.public_send(:"#{attr}=", value) unless value.nil?
     end
 
     # @api private
