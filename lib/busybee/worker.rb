@@ -159,7 +159,7 @@ module Busybee
       # capture otherwise no-ops).
       def handle_perform_exception(job, exception)
         job._record_error(Shutdown.unwrap(exception))
-        handle_failure(job, exception, configuration)
+        handle_failure(job, exception)
         escalate_unhealthy(exception)
       end
 
@@ -265,10 +265,10 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, error, config)
+      def handle_failure(job, error)
         return log_post_resolution_error(job, error) unless job.ready?
 
-        attempt_auto_fail(job, error, config)
+        attempt_auto_fail(job, error)
       end
 
       def log_post_resolution_error(job, error)
@@ -277,8 +277,9 @@ module Busybee
                      job, error: error)
       end
 
-      def attempt_auto_fail(job, error, config)
-        job.fail!(Shutdown.unwrap(error), backoff: config.fail_job_backoff)
+      # With the job's own backoff: the runner's resolved fail_job_backoff.
+      def attempt_auto_fail(job, error)
+        job.fail!(Shutdown.unwrap(error))
       rescue StandardError => e
         escalate_unhealthy(e)
         Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)

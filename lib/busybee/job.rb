@@ -159,7 +159,8 @@ module Busybee
     #
     # @param message_or_exception [String, Exception] Error message or exception
     # @param retries [Integer, nil] Override retry count
-    # @param backoff [Integer, ActiveSupport::Duration, nil] Backoff before retry
+    # @param backoff [Integer, ActiveSupport::Duration, nil] Backoff before retry; omitted, the
+    #   worker's fail_job_backoff
     # @return [Object] Response from fail_job operation
     # @raise [Busybee::JobAlreadyHandled] if job has already been completed, failed, or errored
     def fail!(message_or_exception, retries: nil, backoff: nil)
@@ -174,6 +175,7 @@ module Busybee
       resolution.set_error(error_data)
 
       new_retries = next_retries(retries)
+      backoff = @fail_job_backoff if backoff.nil?
       correlated { @client.fail_job(key, message, retries: new_retries, backoff: backoff) }.tap do
         @retries_override = new_retries
         resolve!(:failed)
@@ -237,6 +239,10 @@ module Busybee
 
     # Record why the work failed. Set-once on its own axis (see _record_result).
     def _record_error(error) = resolution.set_error(error)
+
+    # The runner's resolved fail_job_backoff, taken in with the job: what fail!
+    # sends when it names no backoff. A job no runner took in sends the gem default.
+    def _use_fail_job_backoff(value) = (@fail_job_backoff = value)
 
     private
 

@@ -554,7 +554,9 @@ fail_job_backoff 30_000     # 30 seconds
 fail_job_backoff 30.seconds # same, with ActiveSupport
 ```
 
-Default: `5_000` ms (5 seconds), configurable via [`Busybee.default_fail_job_backoff`](configuration.md).
+Default: `5_000` ms (5 seconds), configurable via [`Busybee.default_fail_job_backoff`](configuration.md). [YAML](#yaml-configuration) can override it, at the top level or per worker (see [Configuration Precedence](#configuration-precedence)).
+
+Every failure of the worker's jobs uses it: an automatic failure when `perform` raises, a `fail!` from `perform` or from any job hook, and the handback of a job not yet started when the worker stops. A `fail!` that passes its own `backoff:` sends that instead.
 
 #### Mode Configuration in the DSL
 

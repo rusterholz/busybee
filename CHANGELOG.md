@@ -119,6 +119,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Client#with_each_job` raises `Busybee::GRPC::Error` for every gateway status, as documented
   - A hybrid worker keeps working jobs from its stream while it backs off, including one started under backpressure
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
+- **A Failed Job Waits the Backoff You Configured** – Every failure sends the worker's `fail_job_backoff`, YAML top-level and per-worker values included: automatic failures, and `fail!` from `perform` or a hook, which sent the gem default even under the DSL's; a `backoff:` you pass still wins
 - **Extending a Job's Lock in a Test Accepts a Duration** – The testing module's `update_timeout(5.minutes)` asks for five minutes
 - **Job Matchers Accept a Regexp or Any Matcher** – In `have_received_variables` and `have_received_headers`
 - **Workflow Tests Leave No Instance Behind, Nested or Not** – Each `with_process_instance` cancels its own instance and restores the outer one; `assert_process_completed!` outside one raises `Busybee::Testing::NoCurrentProcessInstance`

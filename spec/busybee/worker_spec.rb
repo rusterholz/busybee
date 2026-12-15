@@ -166,14 +166,16 @@ RSpec.describe Busybee::Worker do
         expect(client).to have_received(:fail_job).with(123456, /RuntimeError.*boom/, retries: 2, backoff: nil)
       end
 
-      it "uses configured backoff" do
+      it "uses the configured backoff of the runner that took the job in" do
         worker = stub_const("BackoffWorker", Class.new(described_class) do
+          job_type "process_order"
           fail_job_backoff 30_000
           define_method(:perform) { raise "boom" }
         end)
+        test_client = build_test_client
 
-        worker.perform_job(job)
-        expect(client).to have_received(:fail_job).with(123456, anything, retries: 2, backoff: 30_000)
+        execute_worker(worker, job: build_test_job(type: "process_order", client: test_client))
+        expect(test_client.received(:fail_job).map(&:retryBackOff)).to eq([30_000])
       end
 
       it "skips auto-fail when job is already handled" do
