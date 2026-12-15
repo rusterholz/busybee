@@ -100,15 +100,17 @@ A8. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
   - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
     - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
+  - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
+    - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (perform resolved it itself: Variant B or D).
+    - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
 
-A10. `validate_completion!(job, result, config)`:
-  - The last step inside perform's rescue, so a contract violation fails the job as perform's own error would.
-  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (the latter can't happen in Variant A, but the guard exists for unified handling across variants).
-  - VALIDATION: required outputs (errors propagate, jump to Variant C, fail the job).
-  - VALIDATION: undeclared outputs (errors propagate, jump to Variant C, fail the job).
+A10. `validate_completion!(job, result, config)`, again:
+  - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
+  - Exits early on A8's condition.
+  - VALIDATION: required outputs, then undeclared outputs (errors propagate, jump to Variant C, fail the job).
 
 A11. `complete_automatically(job, result, config)`:
   - Called by `perform_and_resolve` after perform's rescue has closed, only once everything through A10 has returned without raising, so it sits outside that rescue: a failed completion never fails the job.
@@ -185,6 +187,7 @@ B11. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at`.
   - `job._record_result(raw_result)`:
     - `resolution.set_result(raw_result)`: silent no-op (set-once; already set in B9). The raw perform return value is discarded.
+  - `validate_completion!` exits early (no-op) because `!job.ready?`: B9 already checked the outputs it sent.
 
 B12. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already complete: errors propagate to `perform_and_resolve`'s rescue, get logged as post-resolution, and the lifecycle continues at B13 below).
@@ -207,7 +210,7 @@ Runner continues to the next job.
 
 ### Variant C: Auto-Fail (Perform Raises)
 
-At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A9: `around_perform` middleware post-yield; A10: `validate_completion!` output validations), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
+At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A8: `validate_completion!` output validations at the chain's core, which unwind the chain as perform's own error does; A9: `around_perform` middleware post-yield; A10: a violation a middleware swallowed, raised again), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
 
 **At a glance:**
 
@@ -326,6 +329,7 @@ D10. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at`.
   - `job._record_result(raw_result)`:
     - `resolution.set_result(raw_result)`: set-once on the result axis. `result_set?` is false at this point because D8 touched only the error axis (`@error_set`); the result axis is untouched. If perform happens to return a Hash, that Hash is captured as `job.result` alongside the error data captured in D8. Non-Hash returns silently no-op. **Resolution's orthogonal model allows it: the result axis records "what perform returned" and the error axis records "what perform signaled," and Variant D legitimately lands both (manual fail then a partial-payload hash for telemetry/audit). `after_perform` hooks can read both.**
+  - `validate_completion!` exits early (no-op) because `!job.ready?`.
 
 D11. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (safe in this variant because the job is already failed: errors propagate to `perform_and_resolve`'s rescue, get logged as post-resolution, and the lifecycle continues at D12 below).

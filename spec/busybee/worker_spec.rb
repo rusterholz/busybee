@@ -1775,6 +1775,91 @@ RSpec.describe Busybee::Worker do
       end
     end
 
+    describe "auto-complete's output check, inside the around_perform chain" do
+      let(:log) { [] }
+      let(:missing) { worker_returning({}) { output :notification_id, required: true } }
+      let(:undeclared) { worker_returning({ status: "ok", extra: 1 }) { output :status } }
+
+      before do
+        allow(client).to receive(:complete_job)
+        allow(client).to receive(:fail_job)
+      end
+
+      # A transaction middleware: commits once perform.call returns, rolls back if it raises.
+      def wrap_in_transaction(swallow: false)
+        trail = log
+        Busybee.around_perform do |_job, perform|
+          trail << :begin
+          perform.call
+          trail << :commit
+        rescue StandardError
+          trail << :rollback
+          raise unless swallow
+        end
+      end
+
+      def worker_returning(result, &declare)
+        trail = log
+        stub_const("TransactionalWorker", Class.new(Busybee::Worker) do
+          instance_eval(&declare)
+          define_method(:perform) do
+            trail << :side_effect
+            result
+          end
+        end)
+      end
+
+      it "rolls back a transaction middleware on MissingOutput, and fails the job" do
+        wrap_in_transaction
+        missing.perform_job(job)
+
+        expect(log).to eq(%i[begin side_effect rollback])
+        expect(client).not_to have_received(:complete_job)
+        expect(client).to have_received(:fail_job).
+          with(123456, /MissingOutput.*:notification_id/, retries: 2, backoff: nil)
+      end
+
+      it "rolls back a transaction middleware on UndeclaredOutput, and fails the job" do
+        wrap_in_transaction
+        undeclared.perform_job(job)
+
+        expect(log).to eq(%i[begin side_effect rollback])
+        expect(client).not_to have_received(:complete_job)
+        expect(client).to have_received(:fail_job).with(123456, /UndeclaredOutput.*:extra/, retries: 2, backoff: nil)
+      end
+
+      it "still fails the job, spending a retry, when a middleware swallows the violation" do
+        wrap_in_transaction(swallow: true)
+        undeclared.perform_job(job)
+
+        expect(log).to eq(%i[begin side_effect rollback])
+        expect(client).not_to have_received(:complete_job)
+        expect(client).to have_received(:fail_job).with(123456, /UndeclaredOutput.*:extra/, retries: 2, backoff: nil)
+      end
+
+      it "raises from perform.call, so a post-yield complete! never runs and the job fails" do
+        trail = log
+        Busybee.around_perform do |j, perform|
+          perform.call
+          trail << :post_yield
+          j.complete!(status: "ok")
+        end
+        undeclared.perform_job(job)
+
+        expect(log).to eq(%i[side_effect])
+        expect(client).not_to have_received(:complete_job)
+        expect(client).to have_received(:fail_job).with(123456, /UndeclaredOutput.*:extra/, retries: 2, backoff: nil)
+      end
+
+      it "leaves perform's result on the job beside the violation, for after_perform" do
+        seen = nil
+        Busybee.after_perform { |j| seen = [j.result, j.error.class] }
+        undeclared.perform_job(job)
+
+        expect(seen).to eq([{ "status" => "ok", "extra" => 1 }, Busybee::UndeclaredOutput])
+      end
+    end
+
     describe "perform_job's return" do
       it "is perform's Hash, recorded as a frozen HashWithIndifferentAccess" do
         returned = performing_worker.perform_job(job)

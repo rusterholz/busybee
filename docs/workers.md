@@ -91,7 +91,7 @@ When a running busybee process receives a job, it uses your worker class to exec
 2. **Input Validation** - all `required: true` inputs are checked. If any are missing, `MissingInput` is raised.
 3. **Perform** - your `perform` method runs.
 4. **On Success** - if `perform` returned successfully and `complete_job_on_success` is `true` (the default), then:
-  - **Output Validation** - All `required: true` outputs are checked in the Hash returned from `perform`. If any are missing, `MissingOutput` is raised.
+  - **Output Validation** - The Hash returned from `perform` is checked against your declared outputs as `perform` returns, inside any [`around_perform`](hooks.md) middleware. A missing `required: true` output raises `MissingOutput`, and an undeclared one raises `UndeclaredOutput`; either fails the job, as an error from `perform` would.
   - **Return Variables** - Busybee reports to the workflow engine that the job is complete, sending back any output values returned from `perform`.
 5. **On Failure** - if `perform` raises an exception, then:
   - **Error Reporting** - Busybee reports to the workflow engine that the job failed, sending back the error class and message and the configured backoff delay.
@@ -472,6 +472,10 @@ end
 ```
 
 To opt out everywhere, set [`Busybee.default_strict_outputs = false`](configuration.md#default_strict_outputs). A worker's own `strict_outputs` always wins over the gem-level default.
+
+#### When Outputs Are Checked
+
+When busybee completes the job for you, both checks run on the Hash `perform` returns, the moment it returns, while your [`around_perform`](hooks.md) middleware is still open. A violation is raised there as if `perform` had raised it on its last line: the middleware's code after `perform.call` doesn't run, a transaction middleware rolls back rather than committing, and the job fails, spending a retry like any other error. Middleware that rescues the error doesn't change the outcome: the job still fails.
 
 Validation runs on automatic completion and on `complete!`, whether you call the worker's or the job's; see [Direct Job Access](#direct-job-access) for the one case it can't, a job with no worker attached.
 

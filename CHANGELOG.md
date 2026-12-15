@@ -76,6 +76,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Strict Output Validation** – A worker's outputs must match its `output` declarations; an undeclared key raises `Busybee::UndeclaredOutput`:
   - Opt out with `strict_outputs false` per worker or `Busybee.default_strict_outputs = false`
   - On by default (see Breaking Changes)
+  - Checked as `perform` returns, inside your `around_perform` middleware, so a result that breaks the contract (`MissingOutput` included) rolls back a transaction middleware instead of committing it
 
 - **Testable Hooks** – Put every hook you register under test, with no Zeebe and no network:
   - `execute_worker` runs your worker's full lifecycle, so its hooks fire in production order
