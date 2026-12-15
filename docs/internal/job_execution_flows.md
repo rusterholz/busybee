@@ -98,15 +98,16 @@ HOOK: on_job_executed (safe)
 A8. Continuing the `around_perform` middleware chain core:
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
+  - With `complete_job_on_success` off, the core returns `raw_result` here, so `perform.call` hands `around_perform` perform's own value, and records nothing: the result axis stays open for the worker's own `complete!` (A9, A12).
   - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
     - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
   - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
-    - Exits early if `complete_job_on_success` is off or the job is no longer `ready?` (perform resolved it itself: Variant B or D).
+    - Exits early if the job is no longer `ready?` (perform resolved it itself: Variant B or D).
     - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
-  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A12). With `complete_job_on_success` on, a violation in that result already raised at A8, so this check meets it only in a middleware that rescued it, and raises it again (Variant C). With auto-complete off, A8 checked nothing, so this `complete!` is where an invalid result raises.
+  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A12). A violation in that result already raised at A8, so this check meets it only in a middleware that rescued it, and raises it again (Variant C). With `complete_job_on_success` off, A8 recorded nothing, so this `complete!` sends, and checks, only its own vars.
 
 A10. `validate_completion!(job, result, config)`, again:
   - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
@@ -526,6 +527,7 @@ Perform ran and returned, so this is not a short-circuit at all: the work happen
     ```
 
     The gem's own auto-complete is exempt: it hands back the very object it captured, so there is nothing to discard.
+    With `complete_job_on_success` off, none of this applies: the core captured nothing (A8), so a `complete!(vars)` here sends `vars`, checked on their own, and discards nothing.
 
 **F4. From `on_job_activated`, or `around_job_execution` pre-yield.**
 
