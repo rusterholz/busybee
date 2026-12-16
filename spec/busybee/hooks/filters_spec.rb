@@ -500,7 +500,7 @@ RSpec.describe Busybee::Hooks::Filters do
   end
 
   def hooks_doc
-    @hooks_doc ||= File.read(File.expand_path("../../../docs/hooks.md", __dir__))
+    @hooks_doc ||= File.read(File.expand_path("../../../docs/hooks.md", __dir__), encoding: "UTF-8")
   end
 
   # RSpec's be_in needs Object#in?; these carriers hold bare Symbols.

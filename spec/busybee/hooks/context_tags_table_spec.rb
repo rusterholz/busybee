@@ -60,6 +60,6 @@ RSpec.describe "the published context_tags table" do # rubocop:disable RSpec/Des
   end
 
   def hooks_doc
-    @hooks_doc ||= File.read(File.expand_path("../../../docs/hooks.md", __dir__))
+    @hooks_doc ||= File.read(File.expand_path("../../../docs/hooks.md", __dir__), encoding: "UTF-8")
   end
 end
