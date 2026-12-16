@@ -423,7 +423,7 @@ config.on_job_not_executed  { |job| Monitoring.job_handed_back(job) }
 
 `on_job_activated` fires before any buffer wait, so on a streaming worker the gap between it and execution is visible as `job.buffer_latency_ms`. `on_job_executed` then fires for every job the worker actually ran, on every exit path: completed, failed, or left unresolved because the resolution call itself failed.
 
-**A job the worker never got to run closes the bracket at `on_job_not_executed`.** When a shutdown arrives with jobs in hand (polled, streamed, or waiting in the buffer), busybee hands each one straight back to the engine rather than starting work it can't finish. That includes the job whose own `on_job_activated` hook declared the worker unhealthy: it is in hand, and nothing has been tried. Exactly one of `on_job_executed` and `on_job_not_executed` fires for every activated job, which is what makes an in-flight gauge come back to zero across a deploy:
+**A job the worker never got to run closes the bracket at `on_job_not_executed`.** When a shutdown arrives with jobs in hand (polled, streamed, or waiting in the buffer), busybee hands each one straight back to the engine rather than starting work it can't finish. That includes the job whose own `on_job_activated` hook declared the worker unhealthy, or whose `around_job_execution` middleware did before calling `perform.call`: it is in hand, and nothing has been tried. Exactly one of `on_job_executed` and `on_job_not_executed` fires for every activated job, which is what makes an in-flight gauge come back to zero across a deploy:
 
 ```ruby
 config.on_job_activated    { Gauge.increment(:in_flight) }
@@ -737,10 +737,12 @@ Two exceptions to the swallowing:
 - **In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. An ordinary `rescue` in your code, around a client call say, doesn't stop it, and a worker already shutting down finishes the stop it was making instead (below). Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
 
   ```ruby
-  config.before_perform do |job|
+  config.on_job_activated do |job|
     raise Busybee::Worker::Shutdown, "read replica has fallen too far behind" if Replica.lagging?
   end
   ```
+
+  From `before_perform` on, the job at hand has started, so it fails as an error from `perform` would.
 
 - **Errors matching `shutdown_on` escalate to a graceful shutdown**, from any hook: a hook that detects a dead database connection gets the same treatment as a `perform` that does. The demo app uses exactly this to simulate rolling restarts from an `around_perform` hook.
 
