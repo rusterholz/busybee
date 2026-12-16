@@ -531,6 +531,16 @@ RSpec.describe Busybee::Job do
         expect(job.retries).to eq(6)
       end
 
+      it "sends 0, never a negative count, for a job that arrived with no retries left" do
+        wire = build_test_client
+        last_chance = build_test_job(retries: 0, client: wire)
+
+        last_chance.fail!("Error")
+
+        expect(wire.received(:fail_job).map(&:retries)).to eq([0])
+        expect(last_chance.retries).to eq(0)
+      end
+
       it "passes through optional backoff parameter as integer" do
         allow(client).to receive(:fail_job)
 

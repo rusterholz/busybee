@@ -294,7 +294,7 @@ module Busybee
     # worker owns it. A bare fail! decrements the current count; an explicit
     # retries: (incl. 0) sets it outright. Either way #retries mirrors it after.
     def next_retries(explicit)
-      explicit || ((@retries_override || payload.retries) - 1)
+      explicit || [(@retries_override || payload.retries) - 1, 0].max # a job arriving with 0 sends 0, not -1
     end
 
     # Stamp resolved_at and advance Resolution to its terminal status (fire-once);
