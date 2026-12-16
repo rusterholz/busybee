@@ -534,6 +534,15 @@ RSpec.describe Busybee::Worker::DSL do
       end.to raise_error(Busybee::InvalidWorkerDefinition, /Invalid worker mode/)
     end
 
+    [nil, 5].each do |mode|
+      it "raises on worker_mode #{mode.inspect}, naming the valid modes" do
+        expect do
+          stub_const("NoModeWorker", Class.new(Busybee::Worker) { worker_mode mode })
+        end.to raise_error(Busybee::InvalidWorkerDefinition,
+                           "Invalid worker mode #{mode.inspect}. Valid: :polling, :streaming, :hybrid")
+      end
+    end
+
     it "raises on unknown polling kwargs" do
       expect do
         stub_const("BadPollingWorker", Class.new(Busybee::Worker) do

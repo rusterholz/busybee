@@ -55,7 +55,7 @@ module Busybee
       end
 
       def worker_mode=(value)
-        sym = value.to_sym
+        sym = value.to_sym if value.respond_to?(:to_sym)
         unless Configure::VALID_WORKER_MODES.include?(sym)
           raise InvalidWorkerDefinition,
                 "Invalid worker mode #{value.inspect}. " \
