@@ -256,13 +256,14 @@ module Busybee
     # --- Values from the busybee command ---
 
     # Applies a value from the busybee command's flags or YAML to a field nothing has set,
-    # remembering its source; a value already there stands. The setter still runs, so
-    # the flag is validated either way. Returns [value already there, flag's value as set].
+    # remembering its source; a value already there stands. The setter runs either way,
+    # unless the command already read the value with the setter's own validator
+    # (validated: true). Returns [value already there, flag's value as set].
     # @api private
-    def _apply_from_cli(field, value, source)
+    def _apply_from_cli(field, value, source, validated: false)
       slot = :"@#{field}"
       configured = instance_variable_get(slot)
-      public_send(:"#{field}=", value)
+      validated ? instance_variable_set(slot, value) : public_send(:"#{field}=", value)
       flagged = instance_variable_get(slot)
       configured.nil? ? (@cli_sources ||= {})[field] = [source, flagged] : instance_variable_set(slot, configured)
       [configured, flagged]

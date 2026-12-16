@@ -607,14 +607,21 @@ RSpec.describe Busybee::RuntimeConfig do
       end
     end
 
-    it "warns of a duration that reads like seconds written as milliseconds" do
-      allow(Busybee::Logging).to receive(:warn)
-      described_class.parse_yaml(write_yaml("small.yml", "job_timeout: 30\n"))
-      expect(Busybee::Logging).to have_received(:warn).with(/job_timeout: 30ms seems unusually small/)
+    {
+      "top level" => "job_timeout: 30\n",
+      "a workers: entry" => "workers:\n  - TunedWorker:\n      job_timeout: 30\n",
+      "the top-level shutdown_wait_timeout" => "shutdown_wait_timeout: 30\n"
+    }.each do |where, yaml|
+      it "warns of a duration at #{where} that reads like seconds written as milliseconds, with YAML's remedy" do
+        allow(Busybee::Logging).to receive(:warn)
+        described_class.parse_yaml(write_yaml("small.yml", yaml))
+        expect(Busybee::Logging).to have_received(:warn).once
+        expect(Busybee::Logging).to have_received(:warn).with(/: 30ms seems unusually small.*, write 30000\z/)
+      end
     end
 
-    it "parses a top-level shutdown_wait_timeout" do
-      path = write_yaml("shutdown_wait.yml", "shutdown_wait_timeout: 8000\n")
+    it "parses a top-level shutdown_wait_timeout, reading it as its setter does" do
+      path = write_yaml("shutdown_wait.yml", "shutdown_wait_timeout: \"8000\"\n")
       expect(described_class.parse_yaml(path)).to eq(shutdown_wait_timeout: 8000)
     end
 

@@ -48,17 +48,18 @@ module Busybee
       # (the worker DSL rewraps it). Fractions survive to truncate at the wire, so
       # one contract covers a job timeout and buffer_throttle's sub-millisecond
       # values. A Duration answers is_a?(Numeric) truthfully enough here.
-      def validate!(name, value)
-        return warn_if_implausible(name, value) if value.is_a?(Numeric)
-        return warn_if_implausible(name, validated_string(name, value)) if value.is_a?(String)
+      # surface: :yaml for a value read from YAML, whose units-slip remedy can't be 30.seconds.
+      def validate!(name, value, surface: :ruby)
+        return warn_if_implausible(name, value, surface) if value.is_a?(Numeric)
+        return warn_if_implausible(name, validated_string(name, value), surface) if value.is_a?(String)
 
         raise ArgumentError,
               "#{name} accepts a number, ActiveSupport::Duration, or numeric String, got #{value.class}"
       end
 
       # validate!, for a knob where zero and negatives mean nothing.
-      def validate_positive!(name, value)
-        validate!(name, value).tap do |valid|
+      def validate_positive!(name, value, surface: :ruby)
+        validate!(name, value, surface: surface).tap do |valid|
           raise ArgumentError, "#{name} must be positive, got #{value.inspect}" unless seconds_from(valid).positive?
         end
       end
@@ -67,7 +68,7 @@ module Busybee
 
       # Advises, never rejects. Zero and negatives are sentinels ("no delay";
       # -1, "answer immediately, don't long-poll"); a units slip lands positive.
-      def warn_if_implausible(name, value)
+      def warn_if_implausible(name, value, surface)
         floor = IMPLAUSIBLE_BELOW_MS[name]
         return value unless floor
 
@@ -75,8 +76,10 @@ module Busybee
         return value unless ms.positive? && ms < floor
 
         shown = readable(ms)
+        meant = readable(ms * 1000)
+        remedy = surface == :yaml ? "write #{meant}" : "use #{meant} or #{shown}.seconds"
         Logging.warn("#{name}: #{shown}ms seems unusually small for this setting. Durations here are " \
-                     "milliseconds; if you meant #{shown} seconds, use #{readable(ms * 1000)} or #{shown}.seconds")
+                     "milliseconds; if you meant #{shown} seconds, #{remedy}")
         value
       end
 

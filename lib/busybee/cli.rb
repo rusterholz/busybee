@@ -191,7 +191,8 @@ module Busybee
       return unless value
 
       source = setting_source(field)
-      configured, flagged = logging_refusal(field) { Busybee._apply_from_cli(field, value, source) }
+      validated = RuntimeConfig::PROCESS_WIDE_YAML_KEYS.include?(field) # read at parse, warning in YAML's words
+      configured, flagged = logging_refusal(field) { Busybee._apply_from_cli(field, value, source, validated:) }
       return if configured.nil? || Busybee._same_setting?(configured, flagged)
 
       Logging.info("Overriding #{source} #{flagged.inspect} with Busybee.#{field} #{configured.inspect}")

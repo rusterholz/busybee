@@ -295,6 +295,8 @@ Spellings like `2.seconds` and `5.minutes` come from ActiveSupport's numeric cor
 milliseconds; if you meant 30 seconds, use 30000 or 30.seconds
 ```
 
+For a value in a [YAML config file](workers.md#yaml-configuration), where `30.seconds` isn't available, it ends `if you meant 30 seconds, write 30000`.
+
 The value is still applied (the warning advises, it doesn't override you), and it only appears for settings where a sub-second value is almost certainly a slip. Deliberately tiny values are left alone: `0` means "no delay", `-1` is Zeebe's "answer immediately" for [`request_timeout`](workers.md#polling), and [`buffer_throttle`](workers.md#buffer-throttle), which takes sub-millisecond values, never warns.
 
 Per-call arguments never warn: `publish_message(name, correlation_key: key, ttl: 50)` sets a 50ms TTL without comment.

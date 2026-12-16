@@ -116,6 +116,22 @@ RSpec.describe Busybee::Durations do
         expect(Busybee::Logging).to have_received(:warn).with(/shutdown_wait_timeout.*500ms/)
       end
 
+      it "suggests a bare number or a Duration, for a value written in Ruby" do
+        described_class.validate!(:default_message_ttl, 30)
+        expect(Busybee::Logging).to have_received(:warn).with(
+          "default_message_ttl: 30ms seems unusually small for this setting. Durations here are milliseconds; " \
+          "if you meant 30 seconds, use 30000 or 30.seconds"
+        )
+      end
+
+      it "suggests only the bare number, for a value written in YAML" do
+        described_class.validate_positive!(:max_poll_backoff, "30", surface: :yaml)
+        expect(Busybee::Logging).to have_received(:warn).with(
+          "max_poll_backoff: 30ms seems unusually small for this setting. Durations here are milliseconds; " \
+          "if you meant 30 seconds, write 30000"
+        )
+      end
+
       it "stays quiet for a knob with no floor, however small" do
         described_class.validate!(:buffer_throttle, 0.1)
         expect(Busybee::Logging).not_to have_received(:warn)

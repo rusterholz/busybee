@@ -426,11 +426,13 @@ RSpec.describe Busybee::CLI do
         expect(Busybee.shutdown_wait_timeout).to eq(8000)
       end
 
-      it "warns on one under a second" do
-        allow(Busybee::Logging).to receive(:warn)
-        described_class.new(["-c", config_with(500)])
+      it "warns once on one under a second, with YAML's remedy" do
+        lines = capture_busybee_log { described_class.new(["-c", config_with(500)]) }
 
-        expect(Busybee::Logging).to have_received(:warn).with(/shutdown_wait_timeout.*500ms/)
+        expect(lines.grep(/seems unusually small/)).to eq(
+          ["WARN [busybee] shutdown_wait_timeout: 500ms seems unusually small for this setting. Durations here " \
+           "are milliseconds; if you meant 500 seconds, write 500000"]
+        )
       end
 
       it "applies it before loading Rails, so the app's configuration has the last word" do
