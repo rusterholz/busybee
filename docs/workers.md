@@ -1304,7 +1304,7 @@ Fixture construction never fires your hooks, so building one of these cannot pol
 
 #### Programming failures
 
-Every call busybee makes, except opening a job stream, succeeds on a `build_test_client` until you program it, with an empty response: `start_instance` returns `0`, `deploy_process` returns `{}`. `build_test_client` takes a handler per RPC. The block **is** the handler, so return a response message for success and raise a `GRPC::BadStatus` subclass for a failure:
+`build_test_client` takes a handler per RPC. The block **is** the handler, so return a response message for success and raise a `GRPC::BadStatus` subclass for a failure:
 
 ```ruby
 it "copes when the broker rejects the completion" do
@@ -1315,6 +1315,8 @@ it "copes when the broker rejects the completion" do
   # ...
 end
 ```
+
+Every call busybee makes, except opening a job stream, succeeds until you program it, with an empty response: `start_instance` returns `0`, `deploy_process` returns `{}`.
 
 ### Worker Testing Matchers
 

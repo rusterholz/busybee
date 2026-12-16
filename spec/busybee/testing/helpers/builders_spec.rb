@@ -385,6 +385,11 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
         expect { build_test_job(error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
         expect { build_test_job(status: :complete, error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
       end
+
+      it "is refused unless it is an exception, naming what was given" do
+        expect { build_test_job(status: :error, error: "ORDER_NOT_FOUND") }.
+          to raise_error(ArgumentError, /error: .*"ORDER_NOT_FOUND"/)
+      end
     end
 
     it "reaches that state through the real resolution, not by assignment" do

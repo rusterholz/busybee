@@ -87,7 +87,8 @@ module Busybee
         # @param error [Exception, nil] what a :failed or :error job resolved with;
         #   a failed one otherwise carries a raised RuntimeError, "test failure"
         # @return [Busybee::Job]
-        # @raise [ArgumentError] given error: without a :failed or :error status
+        # @raise [ArgumentError] given an error: that isn't an Exception, or without
+        #   a :failed or :error status
         def build_test_job(type: nil, key: nil, variables: {}, headers: {}, # rubocop:disable Metrics/ParameterLists
                            bpmn_process_id: "test-process", element_id: "test-element",
                            retries: 3, priority: 0, process_instance_business_id: nil,
@@ -207,7 +208,9 @@ module Busybee
         end
 
         def validate_test_error!(status, error)
-          return if error.nil? || %i[failed error].include?(status)
+          return if error.nil?
+          raise ArgumentError, "error: takes an Exception, not #{error.inspect}" unless error.is_a?(Exception)
+          return if %i[failed error].include?(status)
 
           raise ArgumentError, "error: needs status: :failed or :error, not #{status.inspect}"
         end
