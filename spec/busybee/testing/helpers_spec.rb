@@ -322,6 +322,17 @@ RSpec.describe Busybee::Testing::Helpers do
       helper.publish_message("msg", correlation_key: "key", ttl: 10_000)
     end
 
+    it "keeps the harness TTL when given ttl: nil, never Busybee.default_message_ttl" do
+      Busybee.default_message_ttl = 60_000
+      expect(mock_client).to receive(:publish_message) do |request| # rubocop:disable RSpec/MessageSpies
+        expect(request.timeToLive).to eq(Busybee::Testing::PUBLISH_MESSAGE_TTL_MS)
+      end
+
+      helper.publish_message("msg", correlation_key: "key", ttl: nil)
+    ensure
+      Busybee.default_message_ttl = nil
+    end
+
     it "accepts ActiveSupport::Duration for TTL" do
       expect(mock_client).to receive(:publish_message) do |request| # rubocop:disable RSpec/MessageSpies
         expect(request.timeToLive).to eq(30_000)
@@ -336,22 +347,22 @@ RSpec.describe Busybee::Testing::Helpers do
       allow(mock_client).to receive(:set_variables)
     end
 
-    it "sets variables on a scope" do
+    it "sets variables on a scope, not local to it, as Busybee::Client#set_variables does" do
       expect(mock_client).to receive(:set_variables) do |request| # rubocop:disable RSpec/MessageSpies
         expect(request.elementInstanceKey).to eq(12_345)
         expect(JSON.parse(request.variables)).to eq("foo" => "bar")
-        expect(request.local).to be(true)
+        expect(request.local).to be(false)
       end
 
       helper.set_variables(12_345, { foo: "bar" })
     end
 
-    it "allows non-local variables" do
+    it "allows local variables" do
       expect(mock_client).to receive(:set_variables) do |request| # rubocop:disable RSpec/MessageSpies
-        expect(request.local).to be(false)
+        expect(request.local).to be(true)
       end
 
-      helper.set_variables(12_345, { foo: "bar" }, local: false)
+      helper.set_variables(12_345, { foo: "bar" }, local: true)
     end
   end
 

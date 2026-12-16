@@ -216,10 +216,10 @@ module Busybee
       # @param name [String] message name
       # @param correlation_key [String] correlation key
       # @param vars [Hash] message variables
-      # @param ttl [Integer, ActiveSupport::Duration] time-to-live
-      #   (defaults to Testing::PUBLISH_MESSAGE_TTL_MS)
-      def publish_message(name, correlation_key:, vars: {}, ttl: PUBLISH_MESSAGE_TTL_MS)
-        ttl_ms = Busybee::Durations.milliseconds_from(ttl)
+      # @param ttl [Integer, ActiveSupport::Duration, nil] time-to-live; nil or
+      #   omitted, Testing::PUBLISH_MESSAGE_TTL_MS
+      def publish_message(name, correlation_key:, vars: {}, ttl: nil)
+        ttl_ms = Busybee::Durations.milliseconds_from(ttl || PUBLISH_MESSAGE_TTL_MS)
         request = Busybee::GRPC::PublishMessageRequest.new(
           name: name,
           correlationKey: correlation_key,
@@ -233,8 +233,9 @@ module Busybee
       #
       # @param scope_key [Integer] element instance key
       # @param variables [Hash] variables to set
-      # @param local [Boolean] whether variables are local to scope
-      def set_variables(scope_key, variables, local: true)
+      # @param local [Boolean] whether variables are local to scope; false by
+      #   default, as on Busybee::Client#set_variables
+      def set_variables(scope_key, variables, local: false)
         request = Busybee::GRPC::SetVariablesRequest.new(
           elementInstanceKey: scope_key,
           variables: Busybee::Serialization.to_json(variables),
