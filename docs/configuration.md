@@ -109,7 +109,7 @@ Explicitly selects the credential type. When set, Busybee uses this type to buil
 | **Type** | Symbol |
 | **Default** | `nil` (auto-detect) |
 | **Env var** | `BUSYBEE_CREDENTIAL_TYPE` |
-| **Valid values** | `:insecure`, `:tls`, `:oauth`, `:camunda_cloud` |
+| **Valid values** | `:insecure`, `:tls`, `:oauth`, `:camunda_cloud`; any other raises `ArgumentError`, from `BUSYBEE_CREDENTIAL_TYPE` too, when busybee first reads it |
 
 ```ruby
 Busybee.credential_type = :oauth
@@ -158,7 +158,7 @@ Controls log message formatting. Every line Busybee writes honors it, and every 
 |--|--|
 | **Type** | Symbol |
 | **Default** | `:text` |
-| **Valid values** | `:text`, `:json` |
+| **Valid values** | `:text`, `:json`; any other raises `ArgumentError` |
 
 **Text format** (default): the message names what it's about, and ends with the error when there is one, so each line reads on its own:
 ```
