@@ -109,7 +109,7 @@ Explicitly selects the credential type. When set, Busybee uses this type to buil
 | **Type** | Symbol |
 | **Default** | `nil` (auto-detect) |
 | **Env var** | `BUSYBEE_CREDENTIAL_TYPE` |
-| **Valid values** | `:insecure`, `:tls`, `:oauth`, `:camunda_cloud`; any other raises `ArgumentError`, from `BUSYBEE_CREDENTIAL_TYPE` too, when busybee first reads it |
+| **Valid values** | `:insecure`, `:tls`, `:oauth`, `:camunda_cloud`; any other raises `ArgumentError`. A bad `BUSYBEE_CREDENTIAL_TYPE` raises when busybee builds its first `Busybee::Client`: as the `busybee` command starts its workers, or in a Rails app, at the app's first client (at boot, if `config.x.busybee` sets credential parameters) |
 
 ```ruby
 Busybee.credential_type = :oauth

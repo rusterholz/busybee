@@ -164,7 +164,10 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Durations Refuse a Negative, and a Zero Where It Would Mean No Wait at All** – A negative duration raises `ArgumentError` wherever you set it (setters, `config.x.busybee`, the worker DSL, YAML), except Zeebe's own `request_timeout`, so a typo'd sign can't turn a retry delay into an error or backpressure into a tight loop:
   - `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings (`false` still turns keepalive off), where it would mean a lease, a pause or a grace period of nothing; in specs that skipped the backpressure wait with `0`, use `1`
   - `"-1"` reads as `-1`, so `request_timeout` takes it from `ENV` too
-- **A Misspelled `credential_type` or `log_format` Raises** – `Busybee.credential_type = :tsl` or `log_format = "jsn"` raises `ArgumentError` naming the valid values, instead of warning and keeping the previous value; so does a `BUSYBEE_CREDENTIAL_TYPE` outside the set, when busybee first reads it. Fix the spelling where it's set
+- **A Misspelled `credential_type` or `log_format` Raises** – A value outside the set raises `ArgumentError` naming the valid values, instead of warning and keeping the previous value. Fix the spelling where it's set:
+  - `Busybee.credential_type = :tsl` or `log_format = "jsn"` raises where you assign it
+  - `config.x.busybee.credential_type` or `log_format` stops the Rails boot, naming the key
+  - `BUSYBEE_CREDENTIAL_TYPE` raises when busybee builds its first `Busybee::Client`: as the `busybee` command starts its workers, or in a Rails app, at the app's first client (at boot, if `config.x.busybee` sets credential parameters)
 - **Unknown Rails Settings Stop the Boot** – A `config.x.busybee` key Busybee doesn't read, a typo say, raises `ArgumentError` naming it, instead of leaving that setting on its default
 - **Accepted Configuration Values Have One Home** – `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` → `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols
 - **`busybee` Flags Give Way to Your App's Own Configuration** – `--cluster-address`, `--worker-name` and `--log-format` apply only where your app sets nothing
