@@ -54,7 +54,7 @@ module Busybee
       @job = job
     end
 
-    def perform = raise(NotImplementedError, "#{self.class.name} must implement `perform`")
+    def perform = raise(NotImplementedError, "#{self.class.name || self.class.inspect} must implement `perform`")
 
     class << self
       # Entry point called by Runners: instantiates the worker, validates inputs,

@@ -888,6 +888,13 @@ RSpec.describe Busybee::Worker do
       expect { instance.perform }.to raise_error(NotImplementedError, /perform/)
     end
 
+    it "names an anonymous worker class by its inspect" do
+      anonymous = Class.new(described_class)
+
+      expect { anonymous.new(job).perform }.
+        to raise_error(NotImplementedError, /\A#<Class:0x\h+> must implement `perform`\z/)
+    end
+
     it "can be overridden in subclasses" do
       instance = performing_worker.new(job)
       expect(instance.perform).to eq(processed: true)
