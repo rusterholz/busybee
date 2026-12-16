@@ -33,8 +33,8 @@ module Busybee
         raise
       end
 
-      # execute_job's test for a Shutdown that leaves its job to go back, as
-      # an activation's escalation does: still unresolved, and perform_job not begun.
+      # execute_job's choice, for what escaped its chain: hand the job back as an
+      # activation's escalation does, or close its execution with close_execution.
       def unstarted_at_shutdown?(job, error, performing)
         error.is_a?(Busybee::Worker::Shutdown) && !performing && job.ready?
       end

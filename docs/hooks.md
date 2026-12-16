@@ -742,7 +742,7 @@ Two exceptions to the swallowing:
   end
   ```
 
-  From `before_perform` on, the job at hand has started, so it fails as an error from `perform` would.
+  Once the job at hand has started, a `Shutdown` no longer hands it back. Raised from `before_perform` or `around_perform` against a job still unresolved, it fails the job as an error from `perform` would.
 
 - **Errors matching `shutdown_on` escalate to a graceful shutdown**, from any hook: a hook that detects a dead database connection gets the same treatment as a `perform` that does. The demo app uses exactly this to simulate rolling restarts from an `around_perform` hook.
 

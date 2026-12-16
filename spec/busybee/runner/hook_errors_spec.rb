@@ -192,6 +192,22 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
       expect([outcome[:reason], outcome[:performs], outcome[:client].received(:fail_job).map(&:jobKey)]).
         to eq([:unhealthy, 0, [100, 101, 102]])
     end
+
+    it "declares the stop before the handback, so T1 and on_job_not_executed both read unhealthy" do
+      seen = reasons_seen
+      Busybee.on_job_activated { raise Busybee::Worker::Shutdown, "replica lag" }
+      run_jobs(worker_class, count: 1)
+
+      expect(seen).to eq([%i[on_worker_stop_requested unhealthy], %i[on_job_not_executed unhealthy]])
+    end
+  end
+
+  # The stop reason as T1's carrier and the handed-back job's worker carrier report it.
+  def reasons_seen
+    seen = []
+    Busybee.on_worker_stop_requested { |status| seen << [:on_worker_stop_requested, status.reason] }
+    Busybee.on_job_not_executed { |job| seen << [:on_job_not_executed, job.worker_status.reason] }
+    seen
   end
 
   describe "a Shutdown from around_job_execution" do
@@ -222,6 +238,14 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
 
       expect([outcome[:jobs].first.status, outcome[:jobs].first.timestamps.executed_at, totals]).
         to eq([:ready, nil, [0]])
+    end
+
+    it "declares the stop before the handback, so T1 and on_job_not_executed both read unhealthy" do
+      seen = reasons_seen
+      Busybee.around_job_execution { raise Busybee::Worker::Shutdown, "replica lag" }
+      run_jobs(worker_class, count: 1)
+
+      expect(seen).to eq([%i[on_worker_stop_requested unhealthy], %i[on_job_not_executed unhealthy]])
     end
 
     it "hands the job back for a shutdown_on match raised before the chain yields" do
