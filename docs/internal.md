@@ -232,7 +232,7 @@ Worker                      # Base class: perform_job lifecycle, Shutdown error,
 └── Worker::Shutdown        # Error class signaling runner should shut down
 ```
 
-**Configuration** is lazily instantiated per worker class (`@_configuration ||= Configuration.new(self)`). The DSL module's class methods (e.g., `job_type`, `input`, `streaming`) delegate to Configuration, which validates and stores the values. Configuration also resolves runtime options by merging DSL-level settings with gem-level defaults (e.g., `buffer_throttle` falls back to `Busybee.default_buffer_throttle`).
+**Configuration** is lazily instantiated per worker class (`@_configuration ||= Configuration.new(self)`). The DSL module's class methods (e.g., `job_type`, `input`, `streaming`) delegate to Configuration, which validates and stores the values. It resolves nothing: `RuntimeConfig#resolve_for` merges them with YAML and the gem-level defaults.
 
 **Strict outputs** (`strict_outputs` DSL, `Busybee.default_strict_outputs` gem-level) rejects undeclared output keys on completion. Default: `true`. Per-worker `strict_outputs false` disables the check for that worker. `Busybee.default_strict_outputs = false` disables gem-wide. The resolved value uses a three-state pattern: `nil` (DSL default) falls back to the gem-level setting via `Configuration#strict_outputs?`. Validation runs on both auto-complete and manual `complete!` calls (see below).
 

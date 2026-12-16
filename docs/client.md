@@ -570,7 +570,7 @@ with_each_job(job_type, max_jobs: 25, job_timeout: 60_000, request_timeout: 60_0
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `job_type` | `String` | The job type to activate (from the BPMN task definition) |
-| `max_jobs:` | `Integer` | Maximum jobs to return (default: 25) |
+| `max_jobs:` | `Integer` | Maximum jobs to return (default: [`Busybee.default_max_jobs`](configuration.md#default_max_jobs), 25) |
 | `job_timeout:` | `Integer`, `Duration` | How long a job stays locked to this worker (default: 60s) |
 | `request_timeout:` | `Integer`, `Duration` | How long to wait for jobs before returning (default: 60s) |
 

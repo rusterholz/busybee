@@ -3,7 +3,6 @@
 require "active_support/core_ext/string/inflections"
 
 require "busybee/configure"
-require "busybee/defaults"
 require "busybee/durations"
 require "busybee/error"
 
@@ -153,33 +152,6 @@ module Busybee
         validate_unique_output!(output.name)
 
         @outputs << output
-      end
-
-      # Resolved buffer throttle for the streaming pump thread.
-      # Returns false (no throttling), 0 (minimal throttle), or a positive Numeric (ms).
-      def buffer_throttle
-        streaming_config.fetch(:buffer_throttle, Busybee.default_buffer_throttle)
-      end
-
-      # Whether this worker uses a pump thread + buffer for streaming.
-      # Default: true. Set to false via `streaming buffer: false` for inline stream processing.
-      def buffer?
-        streaming_config.fetch(:buffer, Busybee::Defaults::DEFAULT_STREAMING_BUFFER)
-      end
-
-      # Returns resolved polling options for client.with_each_job, merging
-      # DSL overrides with gem-level defaults.
-      def polling_options
-        {
-          max_jobs: polling_config[:max_jobs] || Busybee::Defaults::DEFAULT_MAX_JOBS,
-          request_timeout: polling_config[:request_timeout] || Busybee.default_polling_request_timeout,
-          job_timeout: job_timeout || Busybee.default_job_timeout
-        }
-      end
-
-      # Returns resolved streaming options for client.open_job_stream.
-      def streaming_options
-        { job_timeout: job_timeout || Busybee.default_job_timeout }
       end
 
       def to_h

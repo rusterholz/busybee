@@ -303,7 +303,6 @@ RSpec.describe Busybee::Worker::DSL do
       end)
 
       expect(worker.configuration.streaming_config).to eq(buffer: true)
-      expect(worker.configuration.buffer?).to be(true)
     end
 
     it "accepts buffer: false" do
@@ -312,7 +311,6 @@ RSpec.describe Busybee::Worker::DSL do
       end)
 
       expect(worker.configuration.streaming_config).to eq(buffer: false)
-      expect(worker.configuration.buffer?).to be(false)
     end
 
     it "raises on unknown kwargs" do
@@ -329,7 +327,6 @@ RSpec.describe Busybee::Worker::DSL do
       end)
 
       expect(worker.configuration.streaming_config).to eq(buffer_throttle: 0.5)
-      expect(worker.configuration.buffer_throttle).to eq(0.5)
     end
 
     it "accepts buffer_throttle: 0 for minimal throttle" do
@@ -337,7 +334,7 @@ RSpec.describe Busybee::Worker::DSL do
         streaming buffer_throttle: 0
       end)
 
-      expect(worker.configuration.buffer_throttle).to eq(0)
+      expect(worker.configuration.streaming_config).to eq(buffer_throttle: 0)
     end
 
     it "accepts buffer_throttle: true as sugar for 0 (minimal throttle)" do
@@ -345,7 +342,7 @@ RSpec.describe Busybee::Worker::DSL do
         streaming buffer_throttle: true
       end)
 
-      expect(worker.configuration.buffer_throttle).to eq(0)
+      expect(worker.configuration.streaming_config).to eq(buffer_throttle: 0)
     end
 
     it "accepts buffer_throttle: false to explicitly disable" do
@@ -353,7 +350,7 @@ RSpec.describe Busybee::Worker::DSL do
         streaming buffer_throttle: false
       end)
 
-      expect(worker.configuration.buffer_throttle).to be(false)
+      expect(worker.configuration.streaming_config).to eq(buffer_throttle: false)
     end
 
     it "accepts buffer_throttle: combined with buffer:" do
@@ -361,8 +358,7 @@ RSpec.describe Busybee::Worker::DSL do
         streaming buffer: true, buffer_throttle: 2
       end)
 
-      expect(worker.configuration.buffer?).to be(true)
-      expect(worker.configuration.buffer_throttle).to eq(2)
+      expect(worker.configuration.streaming_config).to eq(buffer: true, buffer_throttle: 2)
     end
 
     it "raises on a non-duration buffer_throttle at load time" do
