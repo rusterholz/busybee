@@ -198,7 +198,7 @@ class ProcessOrderWorker < Busybee::Worker
 end
 ```
 
-**`complete!(vars = {})`** completes the job with optional output variables.
+**`complete!(vars = {})`** completes the job with optional output variables. With `complete_job_on_success false`, these are what the engine receives and what the [output checks](#when-outputs-are-checked) run on: the value `perform` returns isn't the job's result.
 
 **`fail!(error, retries: nil, backoff: nil)`** fails the job. Accepts a String or Exception. Optionally override the retry count or backoff delay.
 
@@ -522,7 +522,7 @@ end
 
 > See the [Dropship Co. demo app's simulation workers](../spec/demo/app/workers/sim/) for a full example of this pattern.
 
-Note that this switches off automatic *completion* only. If `perform` raises, the job is still failed and reported.
+Note that this switches off automatic *completion* only. If `perform` raises, the job is still failed and reported. Whatever `perform` returns, a Hash included, isn't the job's result: `job.result` stays nil until your `complete!`, which sends its own variables.
 
 A job you never resolve is not failed for you. When its lease expires the engine hands it out again, without spending a retry or raising an incident, so a job that is never resolved can loop unseen. Make sure every path through your code resolves it.
 
@@ -1189,7 +1189,7 @@ RSpec.describe ProcessOrderWorker, :busybee do
 end
 ```
 
-Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives, and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
+Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
 
 In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 

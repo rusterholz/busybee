@@ -11,7 +11,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Worker hooks: `on_worker_started`, `on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`
   - Call hooks: `before_call`, `around_call`, `after_call`, around every gRPC call
   - Each hook receives a lifecycle object (status, counters, timestamps, durations), with two ready-made projections: `context_tags` for metric labels, `logging_context` for structured logs
-  - `perform.call` returns the job's result to every around hook, and `continue.call` the call's response; calling either again warns and returns the first outcome, without running the work twice
+  - `perform.call` returns the job's result to every around hook (`perform`'s own return value, whatever it is, for a `complete_job_on_success false` worker), and `continue.call` the call's response; calling either again warns and returns the first outcome, without running the work twice
   - Declare the worker unhealthy from any hook with `raise Busybee::Worker::Shutdown`; `shutdown_on` escalates from job hooks, `Busybee.shutdown_on_errors` from call hooks
   - Any other `StandardError` from an observing hook is logged and swallowed, so one broken observer can't break job processing or shutdown
 
@@ -168,6 +168,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **`have_activated` Is Gone** – Use `activate_job(...).expect_variables(...).and_complete(...)`
 - **`build_test_job` Hands Back a Real Job, and a Real Client With It** – A genuine `ActivatedJob` that validates field types; pass `client:` to supply your own
 - **`execute_worker` Hands Back the Job** – `perform`'s return value is on `job.result`, a failure's error on `job.error`; your hooks fire too
+  - With `complete_job_on_success false`, `job.result` is what your `complete!` sent, nil until it does
 - **Testing Helpers Keep Their Own Timings** – `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS`, `ACTIVATE_JOB_LOCK_MS` and `PUBLISH_MESSAGE_TTL_MS`, no longer `Busybee.default_polling_request_timeout`
 - **Testing Helper `publish_message` Parameters Renamed** – `variables:` → `vars:`, `ttl_ms:` → `ttl:`
 - **Testing Helper `zeebe_available?(timeout:)` Is Now `zeebe_available?(wait:)`** – In seconds
