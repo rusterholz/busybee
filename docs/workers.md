@@ -1292,6 +1292,14 @@ job = build_test_job(worker_class: ShipOrderWorker, worker_status: status,
                      source: :stream, buffered: true, status: :complete)
 ```
 
+A job built with `status: :failed` carries an exception, as one whose `perform` raised does: a `RuntimeError` reading "test failure" unless you pass your own with `error:`. `error:` also works with `status: :error`, where the BPMN error code is derived from the exception's class:
+
+```ruby
+job = build_test_job(worker_class: ShipOrderWorker, status: :failed,
+                     error: Net::ReadTimeout.new("carrier API"))
+job.error_class # => Net::ReadTimeout
+```
+
 Fixture construction never fires your hooks, so building one of these cannot pollute what the example is about to observe.
 
 #### Programming failures

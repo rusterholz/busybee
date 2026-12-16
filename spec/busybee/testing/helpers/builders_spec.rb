@@ -355,6 +355,38 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
       expect(build_test_job(status: :error)).to be_error
     end
 
+    describe "the error a resolved job carries" do
+      it "is a raised RuntimeError when failed with none given, as a perform that raises leaves it" do
+        job = build_test_job(status: :failed)
+
+        expect(job.error).to be_a(RuntimeError).and have_attributes(message: "test failure")
+        expect(job.error.backtrace).not_to be_empty
+        expect(job.error_message).to eq("test failure")
+      end
+
+      it "is the one given, so an error: hook fires for a failed job" do
+        fired = []
+        Busybee.on_job_executed(error: IOError) { |job| fired << job.error_message }
+        error = IOError.new("carrier down")
+
+        fire_busybee_hooks(:on_job_executed, build_test_job(status: :failed, error: error))
+
+        expect(fired).to eq(["carrier down"])
+      end
+
+      it "is the one given to a job that threw a BPMN error, whose code it names" do
+        error = ArgumentError.new("no such order")
+        job = build_test_job(status: :error, error: error)
+
+        expect(job).to have_attributes(error: error, error_code: "ARGUMENT_ERROR", error_message: "no such order")
+      end
+
+      it "is refused without a failed or error status" do
+        expect { build_test_job(error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
+        expect { build_test_job(status: :complete, error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
+      end
+    end
+
     it "reaches that state through the real resolution, not by assignment" do
       client = build_test_client
       job = build_test_job(key: 77, status: :complete, client: client)

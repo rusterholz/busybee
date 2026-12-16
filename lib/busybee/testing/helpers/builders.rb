@@ -84,13 +84,17 @@ module Busybee
         # @param activated [Boolean] stamp activated_at, as activation does
         # @param status [Symbol, nil] :complete, :failed or :error to hand back a
         #   job that already resolved — reached by driving the real resolution
+        # @param error [Exception, nil] what a :failed or :error job resolved with;
+        #   a failed one otherwise carries a raised RuntimeError, "test failure"
         # @return [Busybee::Job]
+        # @raise [ArgumentError] given error: without a :failed or :error status
         def build_test_job(type: nil, key: nil, variables: {}, headers: {}, # rubocop:disable Metrics/ParameterLists
                            bpmn_process_id: "test-process", element_id: "test-element",
                            retries: 3, priority: 0, process_instance_business_id: nil,
                            worker: nil, tenant_id: nil, client: nil,
                            worker_class: nil, worker_status: nil, source: nil,
-                           buffered: false, activated: true, status: nil)
+                           buffered: false, activated: true, status: nil, error: nil)
+          validate_test_error!(status, error)
           type ||= worker_class&.job_type || "test"
           raw_job = build_test_raw_job(type: type, key: key, variables: variables, headers: headers,
                                        bpmn_process_id: bpmn_process_id, element_id: element_id,
@@ -101,7 +105,7 @@ module Busybee
             job.set_context(worker_class: worker_class, worker_status: worker_status,
                             source: source, buffered: buffered, fail_job_backoff: test_backoff_for(worker_class))
             job.timestamps.stamp!(:activated_at) if activated
-            resolve_test_job(job, status) if status
+            resolve_test_job(job, status, error) if status
           end
           job
         end
@@ -193,13 +197,26 @@ module Busybee
 
         # The real lifecycle method, not the axis: so the job carries what a
         # resolved one carries — timestamps, the outbound RPC, the retries decrement.
-        def resolve_test_job(job, status)
+        def resolve_test_job(job, status, error)
           case status
           when :complete then job.complete!
-          when :failed then job.fail!("test failure")
-          when :error then job.throw_bpmn_error!(:test_error, "test error")
+          when :failed then job.fail!(error || raised_test_failure)
+          when :error then error ? job.throw_bpmn_error!(error) : job.throw_bpmn_error!(:test_error, "test error")
           else raise ArgumentError, "Unknown status: #{status.inspect}. Expected :complete, :failed or :error."
           end
+        end
+
+        def validate_test_error!(status, error)
+          return if error.nil? || %i[failed error].include?(status)
+
+          raise ArgumentError, "error: needs status: :failed or :error, not #{status.inspect}"
+        end
+
+        # Raised, so it carries a backtrace as an error out of perform does.
+        def raised_test_failure
+          raise "test failure"
+        rescue RuntimeError => e
+          e
         end
       end
     end
