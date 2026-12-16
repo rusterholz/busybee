@@ -331,7 +331,7 @@ RSpec.describe Busybee::Client::JobOperations do
       expect(stub).to have_received(:update_job_timeout).with(having_attributes(timeout: 120_000))
     end
 
-    # Each would otherwise reach the wire as 0, ending the job's lease at once.
+    # Each would otherwise reach the wire as 0 or below, ending the job's lease at once.
     [nil, "abc", -5, 0].each do |bad|
       it "refuses #{bad.inspect}, sending nothing" do
         allow(stub).to receive(:update_job_timeout).and_return(response)
