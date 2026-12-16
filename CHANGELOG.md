@@ -161,6 +161,9 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Busybee.default_job_request_timeout` → `Busybee.default_polling_request_timeout`
   - Worker DSL and YAML `backoff` → `fail_job_backoff`
   - In Rails, `config.x.busybee.grpc_retry_delay_ms`, `default_job_lock_timeout` and `default_job_request_timeout` log a warning naming the new key; the default applies until you rename them
+- **A Duration Can't Wait Less Than Nothing** – A negative duration raises `ArgumentError` wherever you set it (setters, `config.x.busybee`, the worker DSL, YAML), except Zeebe's own `request_timeout`, so a typo'd sign can't turn a retry delay into an error or backpressure into a tight loop:
+  - `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings, where it would mean a lease, a pause or a grace period of nothing; in specs that skipped the backpressure wait with `0`, use `1`
+  - `"-1"` reads as `-1`, so `request_timeout` takes it from `ENV` too
 - **Unknown Rails Settings Stop the Boot** – A `config.x.busybee` key Busybee doesn't read, a typo say, raises `ArgumentError` naming it, instead of leaving that setting on its default
 - **Accepted Configuration Values Have One Home** – `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` → `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols
 - **`busybee` Flags Give Way to Your App's Own Configuration** – `--cluster-address`, `--worker-name` and `--log-format` apply only where your app sets nothing

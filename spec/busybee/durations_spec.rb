@@ -80,6 +80,42 @@ RSpec.describe Busybee::Durations do
         to raise_error(ArgumentError, /my_knob.*number, ActiveSupport::Duration, or numeric String/)
     end
 
+    describe "floors" do
+      positive = %i[job_timeout default_job_timeout backpressure_delay default_backpressure_delay
+                    max_poll_backoff default_max_poll_backoff grpc_keepalive_interval grpc_keepalive_timeout
+                    shutdown_wait_timeout]
+      non_negative = %i[fail_job_backoff default_fail_job_backoff default_message_ttl grpc_retry_delay
+                        buffer_throttle default_buffer_throttle my_knob]
+
+      positive.each do |knob|
+        [0, -1, "-1", "0", -1.seconds].each do |value|
+          it "refuses #{value.inspect} for #{knob}, which must be positive" do
+            expect { described_class.validate!(knob, value) }.
+              to raise_error(ArgumentError, "#{knob} must be positive, got #{value.inspect}")
+          end
+        end
+      end
+
+      non_negative.each do |knob|
+        [-1, "-1", "-0.5", -1.seconds].each do |value|
+          it "refuses #{value.inspect} for #{knob}, which takes zero and up" do
+            expect { described_class.validate!(knob, value) }.
+              to raise_error(ArgumentError, "#{knob} must be non-negative, got #{value.inspect}")
+          end
+        end
+
+        it "takes 0 for #{knob}" do
+          expect(described_class.validate!(knob, 0)).to eq(0)
+        end
+      end
+
+      %i[request_timeout default_polling_request_timeout].each do |knob|
+        it "takes Zeebe's 0 and -1 for #{knob}, as an Integer or a String alike" do
+          expect([0, -1, "0", "-1"].map { |value| described_class.validate!(knob, value) }).to eq([0, -1, 0, -1])
+        end
+      end
+    end
+
     # The knob accepts it, and 2 is a legal number of milliseconds — but a
     # message that lives 2ms is almost always someone who meant 2 seconds. The
     # value is honoured either way; the operator just gets told.
@@ -103,10 +139,10 @@ RSpec.describe Busybee::Durations do
         expect(Busybee::Logging).not_to have_received(:warn)
       end
 
-      # Zero and negatives are sentinels, not slips: "no delay", and -1 for
-      # "answer immediately, don't long-poll". A units slip lands nonzero.
-      it "stays quiet for the zero and sentinel values" do
-        described_class.validate!(:default_backpressure_delay, 0)
+      # 0 ("retry at once") and -1 ("answer immediately, don't long-poll") are
+      # choices, not slips: a units slip lands positive.
+      it "stays quiet for zero and Zeebe's -1" do
+        described_class.validate!(:default_fail_job_backoff, 0)
         described_class.validate!(:request_timeout, -1)
         expect(Busybee::Logging).not_to have_received(:warn)
       end
@@ -125,7 +161,7 @@ RSpec.describe Busybee::Durations do
       end
 
       it "suggests only the bare number, for a value written in YAML" do
-        described_class.validate_positive!(:max_poll_backoff, "30", surface: :yaml)
+        described_class.validate!(:max_poll_backoff, "30", surface: :yaml)
         expect(Busybee::Logging).to have_received(:warn).with(
           "max_poll_backoff: 30ms seems unusually small for this setting. Durations here are milliseconds; " \
           "if you meant 30 seconds, write 30000"

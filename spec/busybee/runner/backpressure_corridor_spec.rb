@@ -10,10 +10,10 @@ RSpec.describe "gateway backpressure reaching a runner", :gateway do # rubocop:d
     Class.new(Busybee::Worker) do
       job_type "corridor_worker"
 
-      # No delay at all, so the backoff costs the suite nothing: what these
+      # The least delay it takes, so the backoff costs the suite nothing: what these
       # examples pin is the error's type and its classification. The magnitude is
       # a separate claim with its own example, which pays for a real pause.
-      backpressure_delay 0
+      backpressure_delay 1
 
       def perform; end
     end
@@ -151,7 +151,7 @@ RSpec.describe "gateway backpressure reaching a runner", :gateway do # rubocop:d
       Class.new(Busybee::Worker) do
         job_type "corridor_worker"
         worker_mode :hybrid
-        backpressure_delay 0
+        backpressure_delay 1
 
         def perform; end
       end
@@ -199,7 +199,7 @@ RSpec.describe "gateway backpressure reaching a runner", :gateway do # rubocop:d
       Class.new(Busybee::Worker) do
         job_type "corridor_pressured"
         worker_mode :polling
-        backpressure_delay 0
+        backpressure_delay 1
 
         def perform; end
       end

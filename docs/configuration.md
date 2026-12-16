@@ -201,7 +201,7 @@ How long to wait before retrying a failed GRPC call.
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A [duration](#how-busybee-reads-durations), `0` to retry at once; a negative raises `ArgumentError` |
 | **Default** | `500` (half a second) |
 
 ```ruby
@@ -251,7 +251,7 @@ The period between keepalive pings. Keep it above your gateway's minimum accepte
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations), or `false` to disable |
+| **Type** | A positive [duration](#how-busybee-reads-durations), or `false` to disable; zero or less raises `ArgumentError` |
 | **Default** | `45_000` (45 seconds) |
 
 ```ruby
@@ -264,7 +264,7 @@ How long a ping waits for its acknowledgment before the transport is declared de
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations), or `false` to disable |
+| **Type** | A positive [duration](#how-busybee-reads-durations), or `false` to disable; zero or less raises `ArgumentError` |
 | **Default** | `20_000` (20 seconds) |
 
 ```ruby
@@ -297,7 +297,9 @@ milliseconds; if you meant 30 seconds, use 30000 or 30.seconds
 
 For a value in a [YAML config file](workers.md#yaml-configuration), where `30.seconds` isn't available, it ends `if you meant 30 seconds, write 30000`.
 
-The value is still applied (the warning advises, it doesn't override you), and it only appears for settings where a sub-second value is almost certainly a slip. Deliberately tiny values are left alone: `0` means "no delay", `-1` is Zeebe's "answer immediately" for [`request_timeout`](workers.md#polling), and [`buffer_throttle`](workers.md#buffer-throttle), which takes sub-millisecond values, never warns.
+The value is still applied (the warning advises, it doesn't override you), and it only appears for settings where a sub-second value is almost certainly a slip. Deliberately tiny values are left alone: a `0` a setting accepts (each setting's **Type** row says what it takes), `-1` for Zeebe's "answer immediately" in [`request_timeout`](workers.md#polling), and [`buffer_throttle`](workers.md#buffer-throttle), which takes sub-millisecond values, never warn.
+
+**Each setting has a floor.** A negative duration raises `ArgumentError` everywhere except `request_timeout`, and so does `0` for a setting where it would mean a lease, a pause or a grace period of nothing: `job_timeout`, `backpressure_delay`, `max_poll_backoff`, both keepalive settings and `shutdown_wait_timeout`. A numeric String reads the same as the number, `"-1"` included.
 
 Per-call arguments never warn: `publish_message(name, correlation_key: key, ttl: 50)` sets a 50ms TTL without comment.
 
@@ -307,7 +309,7 @@ Default time-to-live for published messages, in milliseconds. Individual `publis
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A [duration](#how-busybee-reads-durations), `0` for a message only an instance already waiting can receive; a negative raises `ArgumentError` |
 | **Default** | `10_000` (10 seconds) |
 
 ```ruby
@@ -320,7 +322,7 @@ Default backoff time when failing a job, in milliseconds. Individual `fail_job` 
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A [duration](#how-busybee-reads-durations), `0` to make the job available again at once; a negative raises `ArgumentError` |
 | **Default** | `5_000` (5 seconds) |
 
 ```ruby
@@ -333,7 +335,7 @@ Default timeout for job activation requests, in milliseconds. This controls how 
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A [duration](#how-busybee-reads-durations); `0` asks for the gateway's own default, and a negative answers at once, without long-polling |
 | **Default** | `60_000` (60 seconds) |
 
 ```ruby
@@ -347,7 +349,7 @@ Default lock timeout for activated jobs, in milliseconds. This controls how long
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A positive [duration](#how-busybee-reads-durations); zero or less raises `ArgumentError` |
 | **Default** | `60_000` (60 seconds) |
 
 ```ruby
@@ -375,7 +377,7 @@ How long a worker's stop may take once the `perform` in progress has finished: y
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A positive [duration](#how-busybee-reads-durations); zero or less raises `ArgumentError` |
 | **Default** | `20_000` (20 seconds) |
 
 ```ruby
@@ -634,7 +636,7 @@ Default throttle delay for the job buffer in streaming or hybrid modes.
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations), or a Boolean (see below) |
+| **Type** | A [duration](#how-busybee-reads-durations), or a Boolean (see below); a negative raises `ArgumentError` |
 | **Default** | `false` (no throttling) |
 
 `false` disables throttling. `true` coerces to `0` (minimal throttle). A positive number sets the delay in milliseconds (sub-millisecond Floats accepted).
@@ -651,7 +653,7 @@ How long to wait after a backpressure error (any status in [`backpressure_status
 
 | | |
 |--|--|
-| **Type** | A [duration](#how-busybee-reads-durations) |
+| **Type** | A positive [duration](#how-busybee-reads-durations); zero or less raises `ArgumentError` |
 | **Default** | `2_000` (2 seconds) |
 
 ```ruby

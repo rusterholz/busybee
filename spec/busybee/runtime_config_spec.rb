@@ -594,7 +594,9 @@ RSpec.describe Busybee::RuntimeConfig do
                                      'got non-numeric String "30 seconds"',
       "backpressure_delay: [2000]" => "backpressure_delay accepts a number, ActiveSupport::Duration, or numeric " \
                                       "String, got Array",
-      "buffer_throttle: -5" => "buffer_throttle must be non-negative, got -5"
+      "buffer_throttle: -5" => "buffer_throttle must be non-negative, got -5",
+      "job_timeout: 0" => "job_timeout must be positive, got 0",
+      'fail_job_backoff: "-5"' => 'fail_job_backoff must be non-negative, got "-5"'
     }.each do |yaml, message|
       it "refuses #{yaml} with the setter's message" do
         path = write_yaml("refused.yml", "#{yaml}\n")

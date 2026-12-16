@@ -349,7 +349,7 @@ RSpec.describe Busybee::Worker::Configuration do
 
     it "raises when buffer_throttle: is negative" do
       expect { config.streaming_config = { buffer_throttle: -1 } }.to raise_error(
-        Busybee::InvalidWorkerDefinition, /`buffer_throttle:` must be non-negative/
+        Busybee::InvalidWorkerDefinition, "buffer_throttle must be non-negative, got -1"
       )
     end
 

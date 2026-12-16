@@ -37,8 +37,7 @@ module Busybee
       max_jobs: ->(key, value) { Configure.validate_positive_integer!(key, value) },
       buffer: ->(_, value) { Configure.boolean_from(value) },
       buffer_throttle: ->(key, value) { Configure.validate_buffer_throttle!(key, value) },
-      max_poll_backoff: ->(key, value) { Durations.validate_positive!(key, value, surface: :yaml) },
-      **%i[backpressure_delay request_timeout job_timeout fail_job_backoff shutdown_wait_timeout].to_h do |key|
+      **(WORKER_SCOPED_KEYS - %i[worker_mode max_jobs buffer buffer_throttle] + PROCESS_WIDE_YAML_KEYS).to_h do |key|
         [key, ->(name, value) { Durations.validate!(name, value, surface: :yaml) }]
       end
     }.freeze

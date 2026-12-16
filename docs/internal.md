@@ -196,7 +196,7 @@ The logger is the exception to "`nil` resets": `Busybee.logger=` records that a 
 
 `Busybee::Durations` is the one place that interprets duration-ish input, and the discipline it exists to enforce is **convert exactly once, at the point of consumption**.
 
-`validate!` runs at config boundaries (gem setters, the worker DSL). It is non-normalizing: an Integer, a Float, and an `ActiveSupport::Duration` are all stored as written. Rounding a value at the setter would force `buffer_throttle`, whose sub-millisecond values are a feature, to maintain a parallel validator with a subtly different contract, so truncation happens only where a value must become an integer, which is the wire.
+`validate!` runs at config boundaries (gem setters, the worker DSL, YAML). It refuses a value below its knob's floor in `FLOORS`: positive for a lease, pause or grace period (`job_timeout`, `backpressure_delay`, `max_poll_backoff`, the keepalive pair, `shutdown_wait_timeout`), any value for `request_timeout`, whose `0` and negatives are Zeebe's, and zero and up for every other name. `duration_knobs_spec.rb` finds each knob by probing the setters and the DSL, so a new one can't miss its row. It is non-normalizing: an Integer, a Float, and an `ActiveSupport::Duration` are all stored as written. Rounding a value at the setter would force `buffer_throttle`, whose sub-millisecond values are a feature, to maintain a parallel validator with a subtly different contract, so truncation happens only where a value must become an integer, which is the wire.
 
 Consumers then convert for their own destination:
 
@@ -205,7 +205,7 @@ Consumers then convert for their own destination:
 
 A hand-rolled conversion at a sleep site goes wrong for some shape the config layer accepts: milliseconds taken as seconds, or an `ActiveSupport::Duration`, already in seconds, divided again. That bug lives at the *consumption* end, so a spec that exercises only the *input* end, or asserts the value it just passed in, cannot catch it.
 
-`IMPLAUSIBLE_BELOW_MS` maps knob names to the floor below which a configured value warns. Both spellings of a knob (`backpressure_delay`, `default_backpressure_delay`) are listed rather than derived, since `default_polling_request_timeout`/`request_timeout` do not share a stem. Zero and negatives are exempt as sentinels; `buffer_throttle` has no floor. The remedy follows `validate!`'s `surface:`: `use 30000 or 30.seconds` from Ruby, `write 30000` from YAML.
+`IMPLAUSIBLE_BELOW_MS` maps knob names to the threshold below which a configured value warns. Both spellings of a knob (`backpressure_delay`, `default_backpressure_delay`) are listed rather than derived, since `default_polling_request_timeout`/`request_timeout` do not share a stem. Only a positive value warns; `buffer_throttle` has no threshold. The remedy follows `validate!`'s `surface:`: `use 30000 or 30.seconds` from Ruby, `write 30000` from YAML.
 
 ## Backoff
 
@@ -278,7 +278,7 @@ RuntimeConfig fields are divided into two categories:
 - `backpressure_delay`: how long to back off on a backpressure status, unless a stop comes first (see Durations Module)
 - `max_jobs`: max jobs per poll request
 - `request_timeout`: long-poll timeout in ms
-- `max_poll_backoff`: the cap on Hybrid's pause between empty polls, in ms; the one duration refused at zero or below, at every surface (`Durations.validate_positive!`, YAML included)
+- `max_poll_backoff`: the cap on Hybrid's pause between empty polls, in ms
 - `buffer`: whether the streaming pump+buffer is used (`true` by default)
 - `buffer_throttle`: pump thread delay in ms (`false` = no throttle)
 - `job_timeout`: job lock timeout in ms

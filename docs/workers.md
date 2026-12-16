@@ -601,9 +601,9 @@ See [Worker Modes](#worker-modes) for what these options mean and when to use ea
 | `worker_mode` | Symbol | `:hybrid` | `:polling`, `:streaming`, or `:hybrid` |
 | `polling` | `max_jobs:`, `request_timeout:`, `max_poll_backoff:` | `25`, `60_000`, `60_000` | Polling options (see [Polling](#polling) and [Hybrid](#hybrid)) |
 | `streaming` | `buffer:`, `buffer_throttle:` | `true`, `false` | Streaming mode options |
-| `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | `60_000` | Job lock timeout (ms) |
+| `job_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | `60_000` | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | `5_000` | Retry backoff delay (ms) |
-| `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | `2_000` | Delay after backpressure error (ms) |
+| `backpressure_delay` | A positive [duration](configuration.md#how-busybee-reads-durations) | `2_000` | Delay after backpressure error (ms) |
 | `complete_job_on_success` | Boolean | `true` | Auto-complete on success |
 | `strict_outputs` | Boolean | `Busybee.default_strict_outputs` (`true`) | Raise [`UndeclaredOutput`](#strict-output-validation) on undeclared return keys |
 | `shutdown_on` | Exception class(es) | `[]` | Exceptions that trigger shutdown |
@@ -941,11 +941,11 @@ Durations here are milliseconds, as everywhere in this file: Ruby's `30.seconds`
 | `worker_mode` | String | `polling`, `streaming`, or `hybrid` |
 | `max_jobs` | Positive Integer | Max jobs per polling request |
 | `request_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Long-poll timeout (ms) |
-| `max_poll_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
-| `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
+| `max_poll_backoff` | A positive [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
+| `job_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Retry backoff (ms) |
-| `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
-| `shutdown_wait_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
+| `backpressure_delay` | A positive [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
+| `shutdown_wait_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
 | `buffer` | Boolean | Enable job buffering in streaming mode; off for `false` or `"false"`, on for any other value |
 | `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
