@@ -1557,7 +1557,7 @@ RSpec.describe Busybee::Worker do
       # The four :ready shapes: perform ran, the engine was never told.
       it "fires when autofail's own GRPC call failed, with the job still :ready" do
         allow(Busybee).to receive(:logger).and_return(instance_double(Logger, warn: nil))
-        allow(client).to receive(:fail_job).and_raise(GRPC::Unavailable, "connection lost")
+        job = build_test_job(client: build_test_client.on(:fail_job) { raise GRPC::Unavailable, "connection lost" })
         received = []
         Busybee.after_perform { |j| received << j }
         worker = stub_const("AfterFailingGrpcWorker", Class.new(Busybee::Worker) do
@@ -1573,14 +1573,14 @@ RSpec.describe Busybee::Worker do
 
       it "fires when auto-complete's own GRPC call failed" do
         allow(Busybee).to receive(:logger).and_return(instance_double(Logger, warn: nil))
-        allow(client).to receive(:complete_job).and_raise(GRPC::Unavailable, "connection lost")
+        job = build_test_job(client: build_test_client.on(:complete_job) { raise GRPC::Unavailable, "connection lost" })
         received = []
         Busybee.after_perform { |j| received << j.status }
 
         performing_worker.perform_job(job)
 
         expect(received).to eq([:ready])
-        expect(job.error).to be_a(GRPC::Unavailable)
+        expect(job.error).to be_a(Busybee::GRPC::Error).and(have_attributes(grpc_status: :unavailable))
       end
 
       it "fires when perform hands resolution to something else" do
