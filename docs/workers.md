@@ -1101,7 +1101,7 @@ end
 
 The assertion reads the request as it reached the wire, so it checks the variables' serialization and the TTL's conversion to milliseconds along the way.
 
-To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-publish_message_ttl_ms) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
+To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-nil) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
 
 ```ruby
 with_process_instance("deliver_shipment", test_variables) do
@@ -1285,11 +1285,19 @@ status = build_test_worker_status(worker_class: ShipOrderWorker, total_job_count
 call   = build_test_call(:complete_job, job: build_test_job(key: 42))
 ```
 
-`build_test_job` also composes with them, and can hand back a job that already resolved:
+`build_test_job` also composes with them, and can hand back a job that already resolved. Given a `worker_class:`, the job takes that worker's type unless you pass `type:`, so a hook filtered on `job_type:` sees it as it would in production:
 
 ```ruby
 job = build_test_job(worker_class: ShipOrderWorker, worker_status: status,
                      source: :stream, buffered: true, status: :complete)
+```
+
+A job built with `status: :failed` carries an exception, as one whose `perform` raised does: a `RuntimeError` reading "test failure" unless you pass your own with `error:`. `error:` also works with `status: :error`, where the BPMN error code is derived from the exception's class:
+
+```ruby
+job = build_test_job(worker_class: ShipOrderWorker, status: :failed,
+                     error: Net::ReadTimeout.new("carrier API"))
+job.error_class # => Net::ReadTimeout
 ```
 
 Fixture construction never fires your hooks, so building one of these cannot pollute what the example is about to observe.
@@ -1307,6 +1315,8 @@ it "copes when the broker rejects the completion" do
   # ...
 end
 ```
+
+Every call busybee makes, except opening a job stream, succeeds until you program it, with an empty response: `start_instance` returns `0`, `deploy_process` returns `{}`.
 
 ### Worker Testing Matchers
 

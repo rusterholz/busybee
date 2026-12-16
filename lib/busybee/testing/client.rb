@@ -28,13 +28,18 @@ module Busybee
       # Enough of a response for an operation that only needs one to exist. Listed
       # rather than derived from the service descriptor: the gateway declares more
       # RPCs than busybee issues, and one of these is a stream, not a message.
+      # stream_activated_jobs has none: its caller wants an operation to execute.
       DEFAULT_RESPONSES = {
         activate_jobs: -> { [] }, # server-streaming: a stream of responses, empty meaning "no work"
         assign_process_instance_business_id: -> { Busybee::GRPC::AssignProcessInstanceBusinessIdResponse.new },
         broadcast_signal: -> { Busybee::GRPC::BroadcastSignalResponse.new },
+        cancel_process_instance: -> { Busybee::GRPC::CancelProcessInstanceResponse.new },
         complete_job: -> { Busybee::GRPC::CompleteJobResponse.new },
+        create_process_instance: -> { Busybee::GRPC::CreateProcessInstanceResponse.new },
+        deploy_resource: -> { Busybee::GRPC::DeployResourceResponse.new },
         fail_job: -> { Busybee::GRPC::FailJobResponse.new },
         publish_message: -> { Busybee::GRPC::PublishMessageResponse.new },
+        resolve_incident: -> { Busybee::GRPC::ResolveIncidentResponse.new },
         set_variables: -> { Busybee::GRPC::SetVariablesResponse.new },
         throw_error: -> { Busybee::GRPC::ThrowErrorResponse.new },
         update_job_priority: -> { Busybee::GRPC::UpdateJobPriorityResponse.new },
