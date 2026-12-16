@@ -60,7 +60,7 @@ module Busybee
         end
       end
 
-      refuse_unbuffered_throttle!(result)
+      refuse_unbuffered_throttles!(result)
     end
 
     # The file as its ERB renders it; the filename puts the file's own line in a template error.
@@ -116,20 +116,26 @@ module Busybee
     private_class_method :parse_workers
 
     def self.parse_worker_overrides(worker_name, overrides)
-      refuse_unbuffered_throttle!(overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] })
+      overrides.to_h { |key, value| [key, validate_yaml_value!(key, value)] }
     rescue ArgumentError => e
       raise ArgumentError, "#{worker_name}: #{e.message}"
     end
     private_class_method :parse_worker_overrides
 
-    # The streaming DSL's rule, within one mapping (the top level, or one workers: entry);
-    # returns the values it checked.
-    def self.refuse_unbuffered_throttle!(values)
-      return values unless values[:buffer] == false && !values[:buffer_throttle].nil?
+    # The streaming DSL's rule, no buffer_throttle beside buffer: false: at the top level, and for
+    # each worker's own buffer_throttle under its own buffer or else the top level's. A top-level
+    # buffer_throttle stays a default for the buffered workers. Returns result.
+    def self.refuse_unbuffered_throttles!(result)
+      [[nil, result], *result.fetch(:workers, {})].each do |worker, values|
+        buffer = [values[:buffer], (result[:buffer] if worker)].compact.first
+        next unless buffer == false && !values[:buffer_throttle].nil?
 
-      raise ArgumentError, "buffer_throttle cannot be set when buffer is false: there is no buffer to throttle"
+        raise ArgumentError, "#{"#{worker}: " if worker}buffer_throttle cannot be set when buffer is false: " \
+                             "there is no buffer to throttle"
+      end
+      result
     end
-    private_class_method :refuse_unbuffered_throttle!
+    private_class_method :refuse_unbuffered_throttles!
 
     # A worker entry hash comes in two forms depending on YAML indentation:
     #   Nested:  { "Worker" => { "max_jobs" => 32 } }
@@ -215,15 +221,11 @@ module Busybee
 
     # Convenience method for runner consumption. Returns polling-relevant fields
     # as a hash matching the shape expected by client.with_each_job.
-    def polling_options
-      { max_jobs: @max_jobs, request_timeout: @request_timeout, job_timeout: @job_timeout }
-    end
+    def polling_options = { max_jobs: @max_jobs, request_timeout: @request_timeout, job_timeout: @job_timeout }
 
     private
 
-    def first_non_nil(*values)
-      values.find { |v| !v.nil? }
-    end
+    def first_non_nil(*values) = values.find { |v| !v.nil? }
 
     def coerce_symbol!(...) = self.class.coerce_symbol!(...)
   end

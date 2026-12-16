@@ -564,10 +564,23 @@ RSpec.describe Busybee::RuntimeConfig do
         expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
       end
 
-      it "allows a worker's own buffer_throttle under a top-level buffer: false" do
+      it "refuses a worker's own buffer_throttle under a top-level buffer: false, naming the worker" do
         path = write_yaml("throttle_split.yml", "buffer: false\nworkers:\n  - TunedWorker:\n      buffer_throttle: 5\n")
+        expect { described_class.parse_yaml(path) }.to raise_error(ArgumentError, "TunedWorker: #{message}")
+      end
+
+      it "allows it under a top-level buffer: false for a worker that turns its own buffer on" do
+        path = write_yaml("throttle_rebuffered.yml",
+                          "buffer: false\nworkers:\n  - TunedWorker:\n      buffer: true\n      buffer_throttle: 5\n")
         expect(described_class.parse_yaml(path)).
-          to eq(buffer: false, workers: { "TunedWorker" => { buffer_throttle: 5 } })
+          to eq(buffer: false, workers: { "TunedWorker" => { buffer: true, buffer_throttle: 5 } })
+      end
+
+      it "allows a top-level buffer_throttle beside one worker's buffer: false" do
+        path = write_yaml("throttle_default.yml",
+                          "buffer_throttle: 5\nworkers:\n  - TunedWorker:\n      buffer: false\n  - OtherWorker\n")
+        expect(described_class.parse_yaml(path)).
+          to eq(buffer_throttle: 5, workers: { "TunedWorker" => { buffer: false }, "OtherWorker" => {} })
       end
     end
 

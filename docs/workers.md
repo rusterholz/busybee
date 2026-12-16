@@ -947,7 +947,7 @@ Durations here are milliseconds, as everywhere in this file: Ruby's `30.seconds`
 | `backpressure_delay` | A positive [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
 | `shutdown_wait_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
 | `buffer` | Boolean | Enable job buffering in streaming mode; off for `false` or `"false"`, on for any other value |
-| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
+| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false`, as in the [DSL](#buffer-throttle), including a worker's own `buffer_throttle` under a top-level `buffer: false` it doesn't override. A top-level `buffer_throttle` still applies to the workers that buffer when one sets `buffer: false` |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
 
 `max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command with exit status 1 before any worker starts, logging the setting's own error (and the worker's name, in a `workers:` entry); an unknown key, or a file that's missing or doesn't parse, stops it the same way:
