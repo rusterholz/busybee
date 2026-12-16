@@ -81,46 +81,65 @@ RSpec.describe "a worker that completes its own jobs", :gateway do # rubocop:dis
     end
   end
 
-  context "when around_perform reads perform.call" do
-    before do
-      Busybee.around_perform do |job, perform|
-        seen[:perform_call] = perform.call
-        seen[:job_result] = job.result
-        job.complete!(done: true)
+  %i[around_perform around_job_execution].each do |type|
+    context "when #{type} reads perform.call" do
+      before do
+        Busybee.public_send(type) do |job, perform|
+          seen[:perform_call] = perform.call
+          seen[:job_result] = job.result
+          job.complete!(done: true)
+        end
+      end
+
+      it "gets perform's own Hash, as perform returned it" do
+        run_job
+
+        expect(seen[:perform_call]).to equal(returned)
+        expect(seen[:job_result]).to be_nil
+      end
+
+      context "when perform returns something other than a Hash" do
+        let(:returned) { :handed_off }
+
+        it "gets that value" do
+          run_job
+
+          expect(seen[:perform_call]).to eq(:handed_off)
+        end
       end
     end
 
-    it "gets perform's own Hash, as perform returned it" do
-      run_job
+    context "when #{type} completes the job before perform could run" do
+      before do
+        Busybee.public_send(type) do |job, perform|
+          job.complete!(done: "early")
+          seen[:perform_call] = perform.call
+        end
+      end
 
-      expect(seen[:perform_call]).to equal(returned)
-      expect(seen[:job_result]).to be_nil
-    end
-
-    context "when perform returns something other than a Hash" do
-      let(:returned) { :handed_off }
-
-      it "gets that value" do
+      it "gets the job's result from perform.call" do
         run_job
 
-        expect(seen[:perform_call]).to eq(:handed_off)
+        expect(seen[:perform_call]).to eq("done" => "early")
+        expect(vars_sent).to eq([{ "done" => "early" }])
       end
     end
   end
 
-  context "when an outer around_perform completes the job before perform could run" do
+  context "when around_perform completes the job after perform returned" do
     before do
+      Busybee.around_job_execution { |_job, perform| seen[:perform_call] = perform.call }
       Busybee.around_perform do |job, perform|
-        job.complete!(done: "early")
-        seen[:perform_call] = perform.call
+        perform.call
+        job.complete!(done: true)
       end
     end
 
-    it "gets the job's result from perform.call" do
+    it "still hands around_job_execution perform's own value, not the vars sent" do
       run_job
 
-      expect(seen[:perform_call]).to eq("done" => "early")
-      expect(vars_sent).to eq([{ "done" => "early" }])
+      expect(seen[:perform_call]).to equal(returned)
+      expect(vars_sent).to eq([{ "done" => true }])
     end
   end
 end

@@ -98,7 +98,7 @@ HOOK: on_job_executed (safe)
 A8. Continuing the `around_perform` middleware chain core:
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
-  - With `complete_job_on_success` off, the core returns `raw_result` here, so `perform.call` hands `around_perform` perform's own value, and records nothing: the result axis stays open for the worker's own `complete!` (A9, A12).
+  - With `complete_job_on_success` off, the core returns `raw_result` here, so `perform.call` hands `around_perform` perform's own value (and `run_perform_hooks` catches it as `perform_job`'s return, `around_job_execution`'s `perform.call` at A14), and records nothing: the result axis stays open for the worker's own `complete!` (A9, A12).
   - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
     - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
   - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):

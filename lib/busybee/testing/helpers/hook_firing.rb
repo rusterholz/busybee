@@ -41,7 +41,7 @@ module Busybee
           HookFiring.refuse_silenced!(type)
           HookFiring.within_app_boundary(type, target) do
             if AROUND_TYPES.include?(type)
-              Hooks.run_chain(type, target) { HookFiring.continue(type, target, continuation) }
+              Hooks.run_chain(type, target) { HookFiring.continue(target, continuation) }
             else
               Hooks.run(type, target)
             end
@@ -70,12 +70,11 @@ module Busybee
 
           # On a job the continuation stands in for perform, so perform.call returns
           # what production's would: the job's result, a Hash the block returns
-          # recorded as perform's is, or, around_perform for a worker that completes
-          # its own jobs, the block's own value, recorded as nothing.
-          def continue(type, target, continuation)
+          # recorded as perform's is, or, for a worker that completes its own jobs,
+          # the block's own value, recorded as nothing.
+          def continue(target, continuation)
             value = continuation&.call
-            return value unless target.is_a?(Busybee::Job)
-            return value if type == :around_perform && !auto_completes?(target)
+            return value unless target.is_a?(Busybee::Job) && auto_completes?(target)
 
             target._record_result(value)
             target.result
