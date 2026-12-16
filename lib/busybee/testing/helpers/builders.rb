@@ -66,7 +66,7 @@ module Busybee
         # fails here rather than in a spec's imagination — wrapped and given its
         # activation context by the same route Runner#activate_job uses.
         #
-        # @param type [String] job type
+        # @param type [String, nil] job type; defaults to worker_class's, else "test"
         # @param variables [Hash] process variables
         # @param headers [Hash] custom headers
         # @param key [Integer] job key; defaults to a random one. Pass it when a
@@ -85,12 +85,13 @@ module Busybee
         # @param status [Symbol, nil] :complete, :failed or :error to hand back a
         #   job that already resolved — reached by driving the real resolution
         # @return [Busybee::Job]
-        def build_test_job(type: "test", key: nil, variables: {}, headers: {}, # rubocop:disable Metrics/ParameterLists
+        def build_test_job(type: nil, key: nil, variables: {}, headers: {}, # rubocop:disable Metrics/ParameterLists
                            bpmn_process_id: "test-process", element_id: "test-element",
                            retries: 3, priority: 0, process_instance_business_id: nil,
                            worker: nil, tenant_id: nil, client: nil,
                            worker_class: nil, worker_status: nil, source: nil,
                            buffered: false, activated: true, status: nil)
+          type ||= worker_class&.job_type || "test"
           raw_job = build_test_raw_job(type: type, key: key, variables: variables, headers: headers,
                                        bpmn_process_id: bpmn_process_id, element_id: element_id,
                                        retries: retries, priority: priority, worker: worker, tenant_id: tenant_id,

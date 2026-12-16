@@ -272,6 +272,25 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
                                      worker_status: status, source: :stream, buffered?: true)
     end
 
+    describe "the job type" do
+      it "is its worker_class's, so a job_type: hook fires for it" do
+        fired = []
+        Busybee.on_job_executed(job_type: "test-worker") { |job| fired << job.job_type }
+
+        fire_busybee_hooks(:on_job_executed, build_test_job(worker_class: worker_class, status: :complete))
+
+        expect(fired).to eq(["test-worker"])
+      end
+
+      it "is the one given, when given beside a worker_class" do
+        expect(build_test_job(type: "other", worker_class: worker_class).job_type).to eq("other")
+      end
+
+      it "is \"test\" with neither" do
+        expect(build_test_job.job_type).to eq("test")
+      end
+    end
+
     context "when failed with no backoff named" do
       let(:client) { build_test_client }
       let(:backoff_worker) { Class.new(worker_class) { fail_job_backoff 30_000 } }

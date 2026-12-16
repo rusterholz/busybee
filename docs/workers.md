@@ -1285,7 +1285,7 @@ status = build_test_worker_status(worker_class: ShipOrderWorker, total_job_count
 call   = build_test_call(:complete_job, job: build_test_job(key: 42))
 ```
 
-`build_test_job` also composes with them, and can hand back a job that already resolved:
+`build_test_job` also composes with them, and can hand back a job that already resolved. Given a `worker_class:`, the job takes that worker's type unless you pass `type:`, so a hook filtered on `job_type:` sees it as it would in production:
 
 ```ruby
 job = build_test_job(worker_class: ShipOrderWorker, worker_status: status,

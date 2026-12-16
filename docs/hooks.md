@@ -879,7 +879,7 @@ end
 
 - The carrier is a `Busybee::Job`, `Busybee::Worker::Status` or `Busybee::Client::Call`, whichever the moment's hooks receive; `build_test_job`, `build_test_worker_status` and `build_test_call` build each. For worker moments you can also pass a test worker from `start_test_worker`, which stands in for its current status. A carrier of the wrong kind raises `ArgumentError`.
 - For an `around_*` moment, the block is what your hook wraps: `fire_busybee_hooks(:around_perform, job) { expect(Order.connection.transaction_open?).to be(true) }`.
-- Pass `build_test_job` the worker it serves (`worker_class:`) and a `fail!` from your hook sends that worker's DSL [`fail_job_backoff`](workers.md#fail_job_backoff); without it, or where the class sets none, `Busybee.default_fail_job_backoff`. Values from your YAML config don't apply.
+- Pass `build_test_job` the worker it serves (`worker_class:`): the job takes that worker's type unless you pass `type:`, and a `fail!` from your hook sends that worker's DSL [`fail_job_backoff`](workers.md#fail_job_backoff); without it, or where the class sets none, `Busybee.default_fail_job_backoff`. Values from your YAML config don't apply.
 - An error your hook raises propagates to the example.
 - At `before_perform`, a hook that resolves the job skips the ones registered after it, as in a worker. A job you build already resolved fires every one.
 - It fires only the moment you name, and only your hooks for it. `without_busybee_hooks` still applies; if it has silenced the moment entirely, `fire_busybee_hooks` raises rather than quietly running nothing.
