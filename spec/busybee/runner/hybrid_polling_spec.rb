@@ -169,7 +169,7 @@ RSpec.describe "a hybrid worker polling for the whole of its run", :gateway do #
 
         run_to_completion(seconds: 5)
 
-        expect([refused, gaps]).to match([true, [be_within(0.3).of(1), be < 0.5]])
+        expect([refused, gaps]).to match([true, [be_between(0.7, 1.7), be < 0.5]]) # the step after 1 s is 2 s
       end
     end
   end

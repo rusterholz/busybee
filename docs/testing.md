@@ -312,7 +312,7 @@ A short check passes falsely if a job arrives after it ends, so keep the default
 
 ### Message Publishing
 
-#### `publish_message(name, correlation_key:, vars: {}, ttl: PUBLISH_MESSAGE_TTL_MS)`
+#### `publish_message(name, correlation_key:, vars: {}, ttl: nil)`
 
 Publishes a message to Zeebe to trigger message intermediate catch events or message start events.
 
@@ -320,7 +320,7 @@ Publishes a message to Zeebe to trigger message intermediate catch events or mes
 - `name` (String) - Message name matching BPMN definition
 - `correlation_key` (String) - Key to correlate message with process instance
 - `vars` (Hash) - Message payload variables (optional, default: `{}`)
-- `ttl` (Integer, ActiveSupport::Duration) - Message time-to-live. Defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
+- `ttl` (Integer, ActiveSupport::Duration, optional) - Message time-to-live. Omitted or `nil`, defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
 
 **Example:**
 
@@ -339,14 +339,14 @@ end
 
 ### Variable Management
 
-#### `set_variables(scope_key, variables, local: true)`
+#### `set_variables(scope_key, variables, local: false)`
 
 Sets variables on a process scope (process instance or element instance).
 
 **Parameters:**
 - `scope_key` (Integer) - Element instance key
 - `variables` (Hash) - Variables to set
-- `local` (Boolean) - Whether variables are local to scope (default: `true`)
+- `local` (Boolean) - Whether variables are local to scope (default: `false`, as on `Busybee::Client#set_variables`)
 
 **Example:**
 
@@ -507,15 +507,15 @@ activate_job("process-payment")
   .and_complete(payment_id: "pay-789")
 ```
 
-#### `mark_failed(message = nil, retries: 0)`
+#### `mark_failed(message = nil, retries: nil)`
 
-Fails the job with an error message and retry count.
+Fails the job with an error message. While retries remain, the engine offers the job again at once.
 
 **Alias:** `and_fail`
 
 **Parameters:**
 - `message` (String, nil) - Error message
-- `retries` (Integer) - Number of retries remaining (default: `0`)
+- `retries` (Integer, nil) - Number of retries remaining. Defaults to one fewer than the job has, as `job.fail!` sends from a worker; pass `0` to raise an incident
 
 **Example:**
 

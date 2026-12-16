@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "active_support/core_ext/numeric/time"
+require "tempfile"
 
+require "busybee/hooks/filters"
 require "busybee/testing"
 
 RSpec.describe Busybee::Testing::Helpers::Builders do
@@ -66,6 +68,28 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
 
     it "answers assign_business_id without any programming" do
       expect(build_test_client.assign_business_id(42, "ORD-1")).to be_truthy
+    end
+
+    it "answers starting and canceling an instance without any programming" do
+      client = build_test_client
+
+      expect(client.start_instance("order-fulfillment")).to be_an(Integer)
+      expect(client.cancel_instance(42)).to be(true)
+    end
+
+    it "answers deploying and resolving an incident without any programming" do
+      client = build_test_client
+
+      Tempfile.create(["order", ".bpmn"]) do |file|
+        expect(client.deploy_process(file.path)).to eq({})
+      end
+      expect(client.resolve_incident(42)).to be(true)
+    end
+
+    it "has a default for every message RPC busybee issues; the job stream needs an operation" do
+      expected = Busybee::Hooks::Filters::RPCS - %i[stream_activated_jobs]
+
+      expect(Busybee::Testing::Client::DEFAULT_RESPONSES.keys).to match_array(expected)
     end
 
     it "takes a programmed response, the block being the handler" do
@@ -248,6 +272,25 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
                                      worker_status: status, source: :stream, buffered?: true)
     end
 
+    describe "the job type" do
+      it "is its worker_class's, so a job_type: hook fires for it" do
+        fired = []
+        Busybee.on_job_executed(job_type: "test-worker") { |job| fired << job.job_type }
+
+        fire_busybee_hooks(:on_job_executed, build_test_job(worker_class: worker_class, status: :complete))
+
+        expect(fired).to eq(["test-worker"])
+      end
+
+      it "is the one given, when given beside a worker_class" do
+        expect(build_test_job(type: "other", worker_class: worker_class).job_type).to eq("other")
+      end
+
+      it "is \"test\" with neither" do
+        expect(build_test_job.job_type).to eq("test")
+      end
+    end
+
     context "when failed with no backoff named" do
       let(:client) { build_test_client }
       let(:backoff_worker) { Class.new(worker_class) { fail_job_backoff 30_000 } }
@@ -310,6 +353,43 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
       expect(build_test_job(status: :complete)).to be_complete
       expect(build_test_job(status: :failed)).to be_failed
       expect(build_test_job(status: :error)).to be_error
+    end
+
+    describe "the error a resolved job carries" do
+      it "is a raised RuntimeError when failed with none given, as a perform that raises leaves it" do
+        job = build_test_job(status: :failed)
+
+        expect(job.error).to be_a(RuntimeError).and have_attributes(message: "test failure")
+        expect(job.error.backtrace).not_to be_empty
+        expect(job.error_message).to eq("test failure")
+      end
+
+      it "is the one given, so an error: hook fires for a failed job" do
+        fired = []
+        Busybee.on_job_executed(error: IOError) { |job| fired << job.error_message }
+        error = IOError.new("carrier down")
+
+        fire_busybee_hooks(:on_job_executed, build_test_job(status: :failed, error: error))
+
+        expect(fired).to eq(["carrier down"])
+      end
+
+      it "is the one given to a job that threw a BPMN error, whose code it names" do
+        error = ArgumentError.new("no such order")
+        job = build_test_job(status: :error, error: error)
+
+        expect(job).to have_attributes(error: error, error_code: "ARGUMENT_ERROR", error_message: "no such order")
+      end
+
+      it "is refused without a failed or error status" do
+        expect { build_test_job(error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
+        expect { build_test_job(status: :complete, error: RuntimeError.new) }.to raise_error(ArgumentError, /error:/)
+      end
+
+      it "is refused unless it is an exception, naming what was given" do
+        expect { build_test_job(status: :error, error: "ORDER_NOT_FOUND") }.
+          to raise_error(ArgumentError, /error: .*"ORDER_NOT_FOUND"/)
+      end
     end
 
     it "reaches that state through the real resolution, not by assignment" do
