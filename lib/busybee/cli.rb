@@ -191,29 +191,29 @@ module Busybee
       return unless value
 
       source = setting_source(field)
-      validated = RuntimeConfig::PROCESS_WIDE_YAML_KEYS.include?(field) # read at parse, warning in YAML's words
+      validated = from_yaml?(field) # read at parse, warning in YAML's words
       configured, flagged = logging_refusal(field) { Busybee._apply_from_cli(field, value, source, validated:) }
       return if configured.nil? || Busybee._same_setting?(configured, flagged)
 
       Logging.info("Overriding #{source} #{flagged.inspect} with Busybee.#{field} #{configured.inspect}")
     end
 
-    # A value its setter or RuntimeConfig refuses is logged under where it came from,
-    # then raised, for Ruby's own report and exit 1.
+    # A flag its setter or RuntimeConfig refuses is logged under its name, then raised,
+    # for Ruby's own report and exit 1; a YAML value was refused at parse.
     def logging_refusal(field)
       yield
     rescue ArgumentError => e
-      yaml = RuntimeConfig::PROCESS_WIDE_YAML_KEYS.include?(field)
-      Logging.error(yaml ? config_file_failure : "Failed to apply #{setting_source(field)}", error: e)
+      Logging.error("Failed to apply #{setting_source(field)}", error: e)
       raise
     end
 
     def config_file_failure = "Failed to load config file #{@parsed_options[:config_file]}"
 
+    # Whether a process-wide value came from the YAML, not a flag.
+    def from_yaml?(field) = !@parsed_options.key?(field) && @yaml_kwargs&.key?(field)
+
     # How a log line names where a process-wide value came from: its flag, or its YAML key.
-    def setting_source(field)
-      RuntimeConfig::PROCESS_WIDE_YAML_KEYS.include?(field) ? "YAML #{field}" : "--#{field.to_s.tr('_', '-')}"
-    end
+    def setting_source(field) = from_yaml?(field) ? "YAML #{field}" : "--#{field.to_s.tr('_', '-')}"
 
     # An assigned credentials object keeps its own address, so a --cluster-address
     # still in place gives way to it too; one the Railtie built carries the flag's.
