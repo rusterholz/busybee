@@ -1101,7 +1101,7 @@ end
 
 The assertion reads the request as it reached the wire, so it checks the variables' serialization and the TTL's conversion to milliseconds along the way.
 
-To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-publish_message_ttl_ms) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
+To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-nil) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
 
 ```ruby
 with_process_instance("deliver_shipment", test_variables) do

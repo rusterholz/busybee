@@ -312,7 +312,7 @@ A short check passes falsely if a job arrives after it ends, so keep the default
 
 ### Message Publishing
 
-#### `publish_message(name, correlation_key:, vars: {}, ttl: PUBLISH_MESSAGE_TTL_MS)`
+#### `publish_message(name, correlation_key:, vars: {}, ttl: nil)`
 
 Publishes a message to Zeebe to trigger message intermediate catch events or message start events.
 
@@ -320,7 +320,7 @@ Publishes a message to Zeebe to trigger message intermediate catch events or mes
 - `name` (String) - Message name matching BPMN definition
 - `correlation_key` (String) - Key to correlate message with process instance
 - `vars` (Hash) - Message payload variables (optional, default: `{}`)
-- `ttl` (Integer, ActiveSupport::Duration) - Message time-to-live. Defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
+- `ttl` (Integer, ActiveSupport::Duration, optional) - Message time-to-live. Omitted or `nil`, defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
 
 **Example:**
 

@@ -322,6 +322,17 @@ RSpec.describe Busybee::Testing::Helpers do
       helper.publish_message("msg", correlation_key: "key", ttl: 10_000)
     end
 
+    it "keeps the harness TTL when given ttl: nil, never Busybee.default_message_ttl" do
+      Busybee.default_message_ttl = 60_000
+      expect(mock_client).to receive(:publish_message) do |request| # rubocop:disable RSpec/MessageSpies
+        expect(request.timeToLive).to eq(Busybee::Testing::PUBLISH_MESSAGE_TTL_MS)
+      end
+
+      helper.publish_message("msg", correlation_key: "key", ttl: nil)
+    ensure
+      Busybee.default_message_ttl = nil
+    end
+
     it "accepts ActiveSupport::Duration for TTL" do
       expect(mock_client).to receive(:publish_message) do |request| # rubocop:disable RSpec/MessageSpies
         expect(request.timeToLive).to eq(30_000)
