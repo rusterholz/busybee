@@ -35,9 +35,9 @@ RSpec.describe "every duration knob's floor" do # rubocop:disable RSpec/Describe
   end
 
   let(:dsl_knobs) do
-    plain = %i[job_timeout fail_job_backoff backpressure_delay].map do |knob|
-      refused_name { configuration.public_send(:"#{knob}=", not_a_duration) }
-    end
+    setters = Busybee::Worker::Configuration.public_instance_methods.grep(/\A[a-z]\w*=\z/) -
+              %i[polling_config= streaming_config=] # keyword settings, probed key by key below
+    plain = setters.map { |setter| refused_name { configuration.public_send(setter, not_a_duration) } }
     polling = Busybee::Worker::Configuration::VALID_POLLING_KWARGS.map do |knob|
       refused_name { configuration.polling_config = { knob => not_a_duration } }
     end
