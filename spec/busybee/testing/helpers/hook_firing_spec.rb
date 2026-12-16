@@ -165,6 +165,17 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
 
           expect(returned[:value]).to eq(:handed_off)
         end
+
+        it "returns the job's result when a hook resolved the job before the block's turn" do
+          Busybee.public_send(type) do |job, perform|
+            job.complete!(done: "early")
+            perform.call
+          end
+
+          fire_busybee_hooks(type, build_test_job(worker_class: self_completing)) { :block_value }
+
+          expect(returned[:value]).to eq("done" => "early")
+        end
       end
     end
 
