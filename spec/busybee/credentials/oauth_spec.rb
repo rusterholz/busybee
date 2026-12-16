@@ -73,6 +73,21 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
   end
 
   describe "token refresh behavior" do
+    # Another thread's refresh, landing between the first fetch and its return.
+    def refresh_concurrently_after_first_fetch
+      cache = subject.send(:token_cache)
+      interleaved = false
+      allow(cache).to receive(:fetch).and_wrap_original do |original, *args, **kwargs, &block|
+        original.call(*args, **kwargs, &block).tap do
+          next if interleaved
+
+          interleaved = true
+          cache.delete(subject.send(:cache_key))
+          subject.send(:token_updater, nil)
+        end
+      end
+    end
+
     it "refreshes the first token by its expires_in, not the 50-minute default" do
       stub_request(:post, token_url).
         to_return(
@@ -89,6 +104,19 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       travel 1 # Total: 300 - 30
       subject.send(:token_updater, nil)
       expect(WebMock).to have_requested(:post, token_url).twice
+    end
+
+    it "keeps a token no longer than its own expires_in, whatever a concurrent refresh learned" do
+      stub_request(:post, token_url).
+        to_return({ status: 200, body: JSON.generate({ access_token: "sixty-second-token", expires_in: 60 }) },
+                  { status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }) },
+                  { status: 200, body: JSON.generate({ access_token: "next-token", expires_in: 300 }) })
+      refresh_concurrently_after_first_fetch
+
+      subject.send(:token_updater, nil)
+      travel 45
+
+      expect(subject.send(:token_updater, nil)).not_to eq({ authorization: "Bearer sixty-second-token" })
     end
 
     it "refreshes token when expired" do
