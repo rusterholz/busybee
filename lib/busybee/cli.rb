@@ -4,7 +4,6 @@ require "active_support/core_ext/module/delegation"
 require "concurrent"
 require "logger"
 require "optparse"
-require "yaml"
 
 require "busybee/cli/abort_stop"
 require "busybee/cli/load_environment"
@@ -88,11 +87,11 @@ module Busybee
       Busybee._default_logger = Logger.new($stdout, level: :info, formatter: LogFormatter.new)
     end
 
-    # A file it can't use is logged, then raised, for Ruby's own report and exit 1.
+    # A file it can't read or use is logged, then raised, for Ruby's own report and exit 1.
     def extract_workers_from_yaml!
       begin
         @yaml_kwargs = RuntimeConfig.parse_yaml(@parsed_options[:config_file])
-      rescue ArgumentError, Psych::Exception => e
+      rescue StandardError => e
         Logging.error(config_file_failure, error: e)
         raise
       end

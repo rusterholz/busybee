@@ -47,6 +47,24 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
     end
   end
 
+  it "exits 1 on a config file that isn't there, logging why" do
+    result = run_busybee("--config", "busybee.yml", "-a", gateway.address, chdir: dir,
+                                                                           env: BusybeeCommand::WITHOUT_RAILS)
+
+    expect(result.status&.exitstatus).to eq(1), describe_exit(result)
+    expect(messages(result.stdout)).to eq([failure_line("Errno::ENOENT: No such file or directory @ rb_sysopen - " \
+                                                        "busybee.yml")])
+    expect(result.stderr).to include("(Errno::ENOENT)")
+  end
+
+  it "runs with no config file at all, from its flags and the workers it's given" do
+    result = run_command_to_completion(chdir: dir, env: BusybeeCommand::WITHOUT_RAILS)
+
+    expect(Dir.children(dir)).to be_empty
+    expect(result.status&.exitstatus).to eq(0), describe_exit(result)
+    expect(messages(result.stdout)).to eq(worker_messages)
+  end
+
   it "exits 1 on YAML that doesn't parse, logging why" do
     result = run_with_config("workers: [LoggingStreamWorker\n")
 
