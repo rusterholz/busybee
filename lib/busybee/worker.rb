@@ -62,11 +62,12 @@ module Busybee
       # means the job was handled; raising Shutdown, that the worker is unhealthy.
       #
       # @param job [Busybee::Job] An activated job from the workflow engine
-      # @return [Hash, nil] job.result as it stood before auto-complete (perform's
-      #   Hash or complete!'s vars, from perform or a hook, a frozen
-      #   HashWithIndifferentAccess). nil when no Hash was recorded by then, or when
-      #   an error reached perform_and_resolve's rescue or after_perform's; a failed
-      #   auto-complete call is logged, not raised
+      # @return [Object] around_job_execution's perform.call value. job.result as it
+      #   stood before auto-complete (perform's Hash or complete!'s vars, from perform
+      #   or a hook, a frozen HashWithIndifferentAccess), nil when no Hash was recorded
+      #   by then; with complete_job_on_success off, perform's own return, whatever it
+      #   is, once perform ran. nil when an error reached perform_and_resolve's rescue
+      #   or after_perform's; a failed auto-complete call is logged, not raised
       # @raise [Busybee::Worker::Shutdown] if a shutdown_on exception is caught
       def perform_job(job)
         Client::Call.with_job(job) do # job window spans the whole chain: hooks, perform, autofail all fold it
@@ -168,29 +169,31 @@ module Busybee
       # so a hook that resolves it stops everything after it; the system
       # lifecycle hooks observe a job that never got this far.
       #
-      # @return [Hash, nil] the job's result as it stood before auto-complete
+      # @return [Object] perform_job's value: the job's result as it stood before
+      #   auto-complete, or, with auto-complete off, what around_perform's perform.call returned
       def run_hooked_perform(instance)
         job = instance.job
         validate_inputs!(instance, configuration) if job.ready?
-        hooks_skipped = run_perform_hooks(instance)
-        result = job.result # before auto-complete records its own vars
+        hooks_skipped, core_value = run_perform_hooks(instance)
         log_short_circuit(job, hooks_skipped: hooks_skipped)
-        validate_completion!(job, result, configuration) # again, for a violation a middleware swallowed
-        result
+        validate_completion!(job, job.result, configuration) # again, for a violation a middleware swallowed
+        configuration.complete_job_on_success ? job.result : core_value # read before auto-complete records its vars
       end
 
       # before_perform, then the around_perform chain with perform at its core,
       # each entered only on a job still unresolved.
       #
-      # @return [Boolean] whether a matching before_perform or around_perform
-      #   hook stood down because the job was resolved before it
+      # @return [Array(Boolean, Object)] whether a matching before_perform or
+      #   around_perform hook stood down because the job was resolved before it,
+      #   and the core's value (perform.call's), else the job's result
       def run_perform_hooks(instance)
         job = instance.job
         skipped = job.ready? ? Hooks.run(:before_perform, job).positive? : Hooks.would_fire?(:before_perform, job)
-        return skipped || Hooks.would_fire?(:around_perform, job) unless job.ready?
+        return [skipped || Hooks.would_fire?(:around_perform, job), job.result] unless job.ready?
 
-        Hooks.run_chain(:around_perform, job) { record_perform(instance) }
-        false
+        core_value = nil
+        Hooks.run_chain(:around_perform, job) { core_value = record_perform(instance) } # run_chain returns nil
+        [false, core_value]
       end
 
       # The info line for a job a hook resolved before perform was attempted,
@@ -204,11 +207,17 @@ module Busybee
         Logging.info("Skipping perform#{hooks} for #{job.type} job ##{job.key}, already resolved by a hook", job)
       end
 
-      # The around_perform core: perform.call hands every hook the job's result, or
-      # raises its output contract violation as perform's own error, unwinding middleware.
+      # The around_perform core, whose value perform.call hands every hook: the job's
+      # result, or, with auto-complete off, perform's own return once it ran. Raises
+      # an output contract violation as perform's own error, unwinding middleware.
       def record_perform(instance)
         job = instance.job
-        job._record_result(timed_perform(instance)) if job.ready?
+        return job.result unless job.ready?
+
+        value = timed_perform(instance)
+        return value unless configuration.complete_job_on_success # so complete! sends its own vars
+
+        job._record_result(value)
         job.result.tap { |result| validate_completion!(job, result, configuration) } # recorded first, for after_perform
       end
 
@@ -266,11 +275,7 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, error)
-        return log_post_resolution_error(job, error) unless job.ready?
-
-        attempt_auto_fail(job, error)
-      end
+      def handle_failure(job, err) = job.ready? ? attempt_auto_fail(job, err) : log_post_resolution_error(job, err)
 
       def log_post_resolution_error(job, error)
         suffix = error.backtrace&.first&.then { |location| ", at #{location}" }

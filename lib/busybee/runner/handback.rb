@@ -33,6 +33,18 @@ module Busybee
         raise
       end
 
+      # execute_job's choice, for what escaped its chain: hand the job back as an
+      # activation's escalation does, or close its execution with close_execution.
+      def unstarted_at_shutdown?(job, error, performing)
+        error.is_a?(Busybee::Worker::Shutdown) && !performing && job.ready?
+      end
+
+      # That job's handback, on the run thread, ahead of its Shutdown propagating.
+      def hand_back_unstarted(job, shutdown)
+        declare_unhealthy(shutdown)
+        handle_shutdown_job(job) # no take_job: a job past its buffer is the run thread's alone
+      end
+
       # Holds a handback until this stop has its reason and its T1, as T2 is
       # held, until the deadline.
       def await_stop_before_handback

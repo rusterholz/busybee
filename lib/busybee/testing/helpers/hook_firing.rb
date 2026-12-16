@@ -68,16 +68,23 @@ module Busybee
                                  "or set `without_busybee_hooks: []` on this example"
           end
 
-          # On a job the continuation stands in for perform, so a Hash it returns
-          # is recorded as the job's result, as perform's is, and perform.call
-          # returns that result.
+          # On a job the continuation stands in for perform, so perform.call returns
+          # what production's would: the job's result, a Hash the block returns
+          # recorded as perform's is, or, for a worker that completes its own jobs,
+          # the block's own value, recorded as nothing, unless a hook had resolved the job first.
           def continue(target, continuation)
+            return continuation&.call unless target.is_a?(Busybee::Job)
+
+            was_ready = target.ready? # read before the block, as perform's run is gated on it
             value = continuation&.call
-            return value unless target.is_a?(Busybee::Job)
+            return (was_ready ? value : target.result) unless auto_completes?(target)
 
             target._record_result(value)
             target.result
           end
+
+          # A job of no known worker completes as the gem's default does.
+          def auto_completes?(job) = job.worker_class.nil? || job.worker_class.complete_job_on_success
 
           # The host app's boundary production fires job and worker moments in,
           # around correlating; call hooks run in whatever makes the call.

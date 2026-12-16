@@ -102,15 +102,16 @@ module Busybee
 
       alias and_complete mark_completed
 
-      # Fail the job with optional message and retry count.
+      # Fail the job, which the engine offers again while retries remain.
       #
       # @param message [String, nil] error message
-      # @param retries [Integer] number of retries remaining
+      # @param retries [Integer, nil] retries remaining; by default one fewer than
+      #   the job has, as Busybee::Job#fail! sends. 0 raises an incident.
       # @return [self]
-      def mark_failed(message = nil, retries: 0)
+      def mark_failed(message = nil, retries: nil)
         request = Busybee::GRPC::FailJobRequest.new(
           jobKey: key,
-          retries: retries,
+          retries: retries || [self.retries - 1, 0].max,
           errorMessage: message || ""
         )
         client.fail_job(request)

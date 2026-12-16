@@ -362,7 +362,10 @@ end
 Rules of the middleware road:
 
 - **The return value is safe.** Your worker's result is harvested from the job itself, not from the chain's return value, so middleware can't lose it by returning something else.
-- **`perform.call` returns the job's result**, in every hook of the chain, as `perform` left it: the vars a `complete!` sent (from `perform`, or from a hook that resolved the job before `perform` could run), otherwise the Hash `perform` returned, as a frozen `HashWithIndifferentAccess`, or nil if neither left one. In `around_job_execution` it is also nil once `perform` has raised, unless the error stops the worker, which `perform.call` raises instead: a `Busybee::Worker::Shutdown`, the form a `shutdown_on` match arrives in here, or any other error that isn't a `StandardError`. Middleware can log or measure what the work produced without reaching back into the job.
+- **What `perform.call` returns, in every hook of the chain, depends on who completes the job.** Middleware can log or measure what the work produced without reaching back into the job.
+  - **In a worker that auto-completes** (the default), `perform.call` returns the job's result, which is what `perform` left: the vars a `complete!` sent (from `perform`, or from a hook that resolved the job before `perform` could run), otherwise the Hash `perform` returned, as a frozen `HashWithIndifferentAccess`, or nil if neither left one.
+  - **In a `complete_job_on_success false` worker**, whose `perform` doesn't produce the job's result, `perform.call` returns what `perform` returned, as it was returned and whatever it is, once `perform` has run.
+  - **Once `perform` has raised**, in either kind of worker, `perform.call` in `around_job_execution` returns nil, unless the error stops the worker, which `perform.call` raises instead: a `Busybee::Worker::Shutdown`, the form a `shutdown_on` match arrives in here, or any other error that isn't a `StandardError`.
 - **A hook can resolve the job**, and that's how you [short-circuit](#short-circuiting-a-job) one. `complete!`, `fail!`, and `throw_bpmn_error!` are legal from any job hook.
 - **Adjusting the job short of resolving it is also yours.** `update_timeout` and `update_retries` are legal from every hook, so middleware that knows the work ahead is slow can buy it more time before yielding.
 - **`around_job_execution` is observing.** Errors it raises are logged and swallowed. `around_perform` is the propagating one: errors it raises fail the job (see [When Hooks Raise](#when-hooks-raise)).
@@ -394,7 +397,7 @@ Two things to know before you reach for this:
 
 **Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
 
-**After `perform` has returned, its result wins.** A `complete!` from post-yield `around_perform` transmits the value `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went. A result that breaks the worker's [output contract](workers.md#strict-output-validation) (a required output missing, or an undeclared one present) raises from `perform.call`, as an error from `perform` itself would: the code after it doesn't run, a transaction around it rolls back, and the job fails. With `complete_job_on_success false`, it raises instead from the `complete!` that would send that result.
+**After `perform` has returned a Hash, that Hash wins**, in a worker that auto-completes (the default). There, a `complete!` from post-yield `around_perform` transmits the Hash `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went. And if what `perform` returned breaks the worker's [output contract](workers.md#strict-output-validation) (a required output missing, or an undeclared one present), `perform.call` raises, as an error from `perform` itself would: the code after it doesn't run, a transaction around it rolls back, and the job fails. In a `complete_job_on_success false` worker none of this applies: `perform`'s return isn't the job's result, so any `complete!` sends, and is checked on, the variables you pass it.
 
 ### Gates Before, Middleware Around
 
@@ -423,7 +426,7 @@ config.on_job_not_executed  { |job| Monitoring.job_handed_back(job) }
 
 `on_job_activated` fires before any buffer wait, so on a streaming worker the gap between it and execution is visible as `job.buffer_latency_ms`. `on_job_executed` then fires for every job the worker actually ran, on every exit path: completed, failed, or left unresolved because the resolution call itself failed.
 
-**A job the worker never got to run closes the bracket at `on_job_not_executed`.** When a shutdown arrives with jobs in hand (polled, streamed, or waiting in the buffer), busybee hands each one straight back to the engine rather than starting work it can't finish. That includes the job whose own `on_job_activated` hook declared the worker unhealthy: it is in hand, and nothing has been tried. Exactly one of `on_job_executed` and `on_job_not_executed` fires for every activated job, which is what makes an in-flight gauge come back to zero across a deploy:
+**A job the worker never got to run closes the bracket at `on_job_not_executed`.** When a shutdown arrives with jobs in hand (polled, streamed, or waiting in the buffer), busybee hands each one straight back to the engine rather than starting work it can't finish. That includes the job whose own `on_job_activated` hook declared the worker unhealthy, or whose `around_job_execution` middleware did before calling `perform.call`: it is in hand, and nothing has been tried. Exactly one of `on_job_executed` and `on_job_not_executed` fires for every activated job, which is what makes an in-flight gauge come back to zero across a deploy:
 
 ```ruby
 config.on_job_activated    { Gauge.increment(:in_flight) }
@@ -737,10 +740,12 @@ Two exceptions to the swallowing:
 - **In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. An ordinary `rescue` in your code, around a client call say, doesn't stop it, and a worker already shutting down finishes the stop it was making instead (below). Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
 
   ```ruby
-  config.before_perform do |job|
+  config.on_job_activated do |job|
     raise Busybee::Worker::Shutdown, "read replica has fallen too far behind" if Replica.lagging?
   end
   ```
+
+  Once the job at hand has started, a `Shutdown` no longer hands it back. Raised from `before_perform` or `around_perform` against a job still unresolved, it fails the job as an error from `perform` would.
 
 - **Errors matching `shutdown_on` escalate to a graceful shutdown**, from any hook: a hook that detects a dead database connection gets the same treatment as a `perform` that does. The demo app uses exactly this to simulate rolling restarts from an `around_perform` hook.
 
@@ -879,7 +884,7 @@ end
 
 - The carrier is a `Busybee::Job`, `Busybee::Worker::Status` or `Busybee::Client::Call`, whichever the moment's hooks receive; `build_test_job`, `build_test_worker_status` and `build_test_call` build each. For worker moments you can also pass a test worker from `start_test_worker`, which stands in for its current status. A carrier of the wrong kind raises `ArgumentError`.
 - For an `around_*` moment, the block is what your hook wraps: `fire_busybee_hooks(:around_perform, job) { expect(Order.connection.transaction_open?).to be(true) }`.
-- Pass `build_test_job` the worker it serves (`worker_class:`) and a `fail!` from your hook sends that worker's DSL [`fail_job_backoff`](workers.md#fail_job_backoff); without it, or where the class sets none, `Busybee.default_fail_job_backoff`. Values from your YAML config don't apply.
+- Pass `build_test_job` the worker it serves (`worker_class:`): the job takes that worker's type unless you pass `type:`, and a `fail!` from your hook sends that worker's DSL [`fail_job_backoff`](workers.md#fail_job_backoff); without it, or where the class sets none, `Busybee.default_fail_job_backoff`. Values from your YAML config don't apply. The worker also decides what `perform.call` returns around a `complete_job_on_success false` worker; a job of no known worker fires as one that auto-completes.
 - An error your hook raises propagates to the example.
 - At `before_perform`, a hook that resolves the job skips the ones registered after it, as in a worker. A job you build already resolved fires every one.
 - It fires only the moment you name, and only your hooks for it. `without_busybee_hooks` still applies; if it has silenced the moment entirely, `fire_busybee_hooks` raises rather than quietly running nothing.

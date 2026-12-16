@@ -198,7 +198,7 @@ class ProcessOrderWorker < Busybee::Worker
 end
 ```
 
-**`complete!(vars = {})`** completes the job with optional output variables.
+**`complete!(vars = {})`** completes the job with optional output variables. With `complete_job_on_success false`, these are what the engine receives and what the [output checks](#when-outputs-are-checked) run on: the value `perform` returns isn't the job's result.
 
 **`fail!(error, retries: nil, backoff: nil)`** fails the job. Accepts a String or Exception. Optionally override the retry count or backoff delay.
 
@@ -522,7 +522,7 @@ end
 
 > See the [Dropship Co. demo app's simulation workers](../spec/demo/app/workers/sim/) for a full example of this pattern.
 
-Note that this switches off automatic *completion* only. If `perform` raises, the job is still failed and reported.
+Note that this switches off automatic *completion* only. If `perform` raises, the job is still failed and reported. Whatever `perform` returns, a Hash included, isn't the job's result: `job.result` stays nil until your `complete!`, which sends its own variables.
 
 A job you never resolve is not failed for you. When its lease expires the engine hands it out again, without spending a retry or raising an incident, so a job that is never resolved can loop unseen. Make sure every path through your code resolves it.
 
@@ -1118,7 +1118,7 @@ end
 
 The assertion reads the request as it reached the wire, so it checks the variables' serialization and the TTL's conversion to milliseconds along the way.
 
-To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-publish_message_ttl_ms) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
+To test the waiting side, publish from a workflow test with the [`publish_message`](testing.md#publish_messagename-correlation_key-vars--ttl-nil) helper and check that the instance moves on. From the demo's spec for `deliver_shipment`, where `test_variables` holds the shipment the process starts with:
 
 ```ruby
 with_process_instance("deliver_shipment", test_variables) do
@@ -1206,7 +1206,7 @@ RSpec.describe ProcessOrderWorker, :busybee do
 end
 ```
 
-Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives, and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
+Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
 
 In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 
@@ -1302,11 +1302,19 @@ status = build_test_worker_status(worker_class: ShipOrderWorker, total_job_count
 call   = build_test_call(:complete_job, job: build_test_job(key: 42))
 ```
 
-`build_test_job` also composes with them, and can hand back a job that already resolved:
+`build_test_job` also composes with them, and can hand back a job that already resolved. Given a `worker_class:`, the job takes that worker's type unless you pass `type:`, so a hook filtered on `job_type:` sees it as it would in production:
 
 ```ruby
 job = build_test_job(worker_class: ShipOrderWorker, worker_status: status,
                      source: :stream, buffered: true, status: :complete)
+```
+
+A job built with `status: :failed` carries an exception, as one whose `perform` raised does: a `RuntimeError` reading "test failure" unless you pass your own with `error:`. `error:` also works with `status: :error`, where the BPMN error code is derived from the exception's class:
+
+```ruby
+job = build_test_job(worker_class: ShipOrderWorker, status: :failed,
+                     error: Net::ReadTimeout.new("carrier API"))
+job.error_class # => Net::ReadTimeout
 ```
 
 Fixture construction never fires your hooks, so building one of these cannot pollute what the example is about to observe.
@@ -1324,6 +1332,8 @@ it "copes when the broker rejects the completion" do
   # ...
 end
 ```
+
+Every call busybee makes, except opening a job stream, succeeds until you program it, with an empty response: `start_instance` returns `0`, `deploy_process` returns `{}`.
 
 ### Worker Testing Matchers
 
