@@ -91,7 +91,7 @@ module Busybee
     def extract_workers_from_yaml!
       begin
         @yaml_kwargs = RuntimeConfig.parse_yaml(@parsed_options[:config_file])
-      rescue StandardError => e
+      rescue StandardError, ScriptError => e # ScriptError: Ruby in the ERB that doesn't parse
         Logging.error(config_file_failure, error: e)
         raise
       end

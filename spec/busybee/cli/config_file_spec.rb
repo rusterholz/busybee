@@ -57,6 +57,14 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
     expect(result.stderr).to include("(Errno::ENOENT)")
   end
 
+  it "exits 1 on ERB that isn't valid Ruby, logging why" do
+    result = run_with_config("max_jobs: <%= 1 + %>\nworkers:\n  - LoggingStreamWorker\n")
+
+    expect(result.status&.exitstatus).to eq(1), describe_exit(result)
+    expect(messages(result.stdout)).to contain_exactly(start_with(failure_line("SyntaxError: ")[0..-2]))
+    expect(result.stderr).to include("(SyntaxError)")
+  end
+
   it "runs with no config file at all, from its flags and the workers it's given" do
     result = run_command_to_completion(chdir: dir, env: BusybeeCommand::WITHOUT_RAILS)
 
