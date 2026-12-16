@@ -311,5 +311,23 @@ RSpec.describe Busybee::Testing::ActivatedJob do
       )
       job.update_timeout(5.minutes)
     end
+
+    it "takes a numeric String, as Busybee::Job#update_timeout does" do
+      allow(client).to receive(:update_job_timeout)
+
+      job.update_timeout("120000")
+
+      expect(client).to have_received(:update_job_timeout).with(having_attributes(timeout: 120_000))
+    end
+
+    # Each would otherwise reach the wire as 0 or below, ending the job's lease at once.
+    [nil, "abc", -5, 0].each do |bad|
+      it "refuses #{bad.inspect}, sending nothing" do
+        allow(client).to receive(:update_job_timeout)
+
+        expect { job.update_timeout(bad) }.to raise_error(ArgumentError, /job_timeout/)
+        expect(client).not_to have_received(:update_job_timeout)
+      end
+    end
   end
 end
