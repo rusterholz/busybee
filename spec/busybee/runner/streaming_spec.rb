@@ -529,6 +529,26 @@ RSpec.describe Busybee::Runner::Streaming do
           expect(captured.reason).to eq(:unhealthy)
         end
 
+        # The pump holds the job as @pump_job, already buffered, until the stop
+        # closes the stream: the execution's handback and the drain both see it.
+        it "hands back a job its around_job_execution stopped before perform, exactly once" do
+          not_executed = []
+          Busybee.around_job_execution { raise Busybee::Worker::Shutdown, "replica lag" }
+          Busybee.on_job_not_executed { |handed_back| not_executed << handed_back.key }
+          allow(client).to receive(:fail_job)
+          allow(client).to receive(:open_job_stream) do
+            allow(stream).to receive(:each) do |&block|
+              block.call(job)
+              stream_gate.wait
+            end
+            stream
+          end
+
+          expect { runner.run! }.to raise_error(Busybee::Worker::Shutdown)
+          expect(client).to have_received(:fail_job).with(1, "Worker shutting down", retries: 3, backoff: anything).once
+          expect([not_executed, runner.stop_reason]).to eq([[1], :unhealthy])
+        end
+
         it "stores the error, stops, and re-raises after clean exit" do
           allow(client).to receive(:open_job_stream) do
             allow(stream).to receive(:each) do |&block|

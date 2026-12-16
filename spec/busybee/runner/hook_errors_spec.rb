@@ -194,6 +194,77 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
     end
   end
 
+  describe "a Shutdown from around_job_execution" do
+    def closers
+      seen = []
+      Busybee.on_job_executed { |job| seen << [:executed, job.key] }
+      Busybee.on_job_not_executed { |job| seen << [:not_executed, job.key] }
+      seen
+    end
+
+    def handbacks(outcome) = outcome[:client].received(:fail_job).map { |r| [r.jobKey, r.errorMessage, r.retries] }
+
+    it "hands every job back, retries intact, when raised before the chain yields" do
+      seen = closers
+      Busybee.around_job_execution { raise Busybee::Worker::Shutdown, "replica lag" }
+      outcome = run_jobs(worker_class)
+
+      expect([outcome[:reason], outcome[:performs], handbacks(outcome), seen]).
+        to eq([:unhealthy, 0, [100, 101, 102].map { |key| [key, "Worker shutting down", 3] },
+               [100, 101, 102].map { |key| [:not_executed, key] }])
+    end
+
+    it "leaves a handed-back job unexecuted and uncounted, as activation's handback does" do
+      Busybee.around_job_execution { raise Busybee::Worker::Shutdown, "replica lag" }
+      totals = []
+      Busybee.on_worker_shutdown { |status| totals << status.total_job_count }
+      outcome = run_jobs(worker_class, count: 1)
+
+      expect([outcome[:jobs].first.status, outcome[:jobs].first.timestamps.executed_at, totals]).
+        to eq([:ready, nil, [0]])
+    end
+
+    it "hands the job back for a shutdown_on match raised before the chain yields" do
+      seen = closers
+      Busybee.around_job_execution { raise IOError, "db gone" }
+      outcome = run_jobs(worker_class(shutdown_on: [IOError]), count: 1)
+
+      expect([outcome[:reason], handbacks(outcome), seen]).
+        to eq([:unhealthy, [[100, "Worker shutting down", 3]], [[:not_executed, 100]]])
+    end
+
+    it "hands back nothing once perform_job has run, even for a job it left unresolved" do
+      seen = closers
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+        raise Busybee::Worker::Shutdown, "after the work"
+      end
+      outcome = run_jobs(worker_class(auto: false), count: 1)
+
+      expect([outcome[:reason], outcome[:statuses], handbacks(outcome), seen]).
+        to eq([:unhealthy, [:ready], [], [[:executed, 100]]])
+    end
+
+    it "hands back nothing for a job on_job_activated already resolved" do
+      seen = closers
+      Busybee.on_job_activated(&:complete!)
+      Busybee.around_job_execution { raise Busybee::Worker::Shutdown, "replica lag" }
+      outcome = run_jobs(worker_class, count: 1)
+
+      expect([outcome[:statuses], handbacks(outcome), seen]).to eq([[:complete], [], [[:executed, 100]]])
+    end
+  end
+
+  describe "a Shutdown from before_perform" do
+    it "fails the job at hand, spending a retry, and hands the rest back" do
+      Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag" }
+      outcome = run_jobs(worker_class)
+
+      expect([outcome[:reason], outcome[:statuses], outcome[:client].received(:fail_job).map(&:retries)]).
+        to eq([:unhealthy, %i[failed ready ready], [2, 3, 3]])
+    end
+  end
+
   describe "an error matching shutdown_on" do
     it "stops the worker from on_job_executed" do
       Busybee.on_job_executed { raise IOError, "db gone" }
