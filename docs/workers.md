@@ -915,6 +915,23 @@ workers:
   - NotifyCustomerWorker  # uses top-level defaults
 ```
 
+#### Values From the Environment
+
+Busybee renders the file through ERB before reading it, as Rails does for its own YAML, so a deployment can tune workers from `ENV` without a file per environment:
+
+```yaml
+max_jobs: <%= ENV.fetch("BUSYBEE_MAX_JOBS", 25) %>
+job_timeout: <%= ENV.fetch("BUSYBEE_JOB_TIMEOUT_MS", 120_000) %>
+
+workers:
+  - ProcessOrderWorker
+  <%- if ENV["SHIPPING_ENABLED"] == "true" -%>
+  - ShipOrderWorker
+  <%- end -%>
+```
+
+Durations here are milliseconds, as everywhere in this file: Ruby's `30.seconds` isn't available. Give `ENV.fetch` a default, too, since a variable that's missing without one stops the command the same way a bad value does.
+
 #### YAML Reference
 
 **Top-level keys** (apply to all workers unless overridden):

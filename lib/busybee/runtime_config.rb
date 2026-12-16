@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "erb"
 require "yaml"
 
 require "busybee/configure"
@@ -43,10 +44,10 @@ module Busybee
     }.freeze
     private_constant :YAML_READERS
 
-    # Parses a YAML config file into kwargs for RuntimeConfig.new(**result), each
-    # value validated and converted as its Busybee.* setter would; raises ArgumentError.
+    # Parses a YAML config file, ERB rendered first, into kwargs for RuntimeConfig.new(**result),
+    # each value validated and converted as its Busybee.* setter would; raises ArgumentError.
     def self.parse_yaml(path)
-      raw = YAML.safe_load_file(path) || {}
+      raw = YAML.safe_load(render_erb(path), filename: path) || {}
       raise ArgumentError, "YAML config must be a mapping of settings, got #{raw.class}" unless raw.is_a?(Hash)
 
       result = {}
@@ -62,6 +63,10 @@ module Busybee
 
       refuse_unbuffered_throttle!(result)
     end
+
+    # The file as its ERB renders it; the filename puts the file's own line in a template error.
+    def self.render_erb(path) = ERB.new(File.read(path), trim_mode: "-").tap { |erb| erb.filename = path }.result
+    private_class_method :render_erb
 
     def self.validate_yaml_key!(key)
       if PROCESS_WIDE_FLAGS.include?(key)

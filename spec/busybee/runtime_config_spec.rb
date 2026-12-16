@@ -450,6 +450,45 @@ RSpec.describe Busybee::RuntimeConfig do
       expect(result).to eq(worker_mode: :hybrid, max_jobs: 20, backpressure_delay: 5000)
     end
 
+    context "with ERB in the file" do
+      around do |example|
+        ENV["BUSYBEE_SPEC_MAX_JOBS"] = "40"
+        example.run
+      ensure
+        ENV.delete("BUSYBEE_SPEC_MAX_JOBS")
+      end
+
+      it "renders it before reading the settings" do
+        path = write_yaml("erb.yml", <<~YAML)
+          max_jobs: <%= ENV.fetch("BUSYBEE_SPEC_MAX_JOBS", 5) %>
+          <%- if ENV.key?("BUSYBEE_SPEC_MAX_JOBS") -%>
+          job_timeout: <%= ENV.fetch("BUSYBEE_SPEC_JOB_TIMEOUT_MS", 90_000) %>
+          <%- end -%>
+          workers:
+            - TunedWorker:
+                fail_job_backoff: <%= 2 * 1000 %>
+        YAML
+
+        expect(described_class.parse_yaml(path)).to eq(
+          max_jobs: 40, job_timeout: 90_000, workers: { "TunedWorker" => { fail_job_backoff: 2000 } }
+        )
+      end
+
+      it "still loads only plain YAML from what it renders" do
+        path = write_yaml("erb_object.yml", "<%= '--- !ruby/object:Object {}' %>\n")
+
+        expect { described_class.parse_yaml(path) }.to raise_error(Psych::DisallowedClass)
+      end
+
+      it "names the file and line in an error the template raises" do
+        path = write_yaml("erb_missing.yml", "max_jobs: 5\nmax_poll_backoff: <%= ENV.fetch('BUSYBEE_SPEC_UNSET') %>\n")
+
+        expect { described_class.parse_yaml(path) }.to raise_error(KeyError) do |error|
+          expect(error.backtrace_locations.first.to_s).to start_with("#{path}:2")
+        end
+      end
+    end
+
     it "parses all per-worker keys" do # rubocop:disable RSpec/ExampleLength
       path = write_yaml("all_runner.yml", <<~YAML)
         worker_mode: polling
