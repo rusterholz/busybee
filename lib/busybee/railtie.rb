@@ -133,12 +133,22 @@ module Busybee
     # @api private
     def self.apply_over_cli(config, field, value)
       source, replaced = config._cli_source(field)
-      config.public_send(:"#{field}=", value)
+      naming_key(field) { config.public_send(:"#{field}=", value) }
       applied = config.public_send(field)
       return if source.nil? || config._same_setting?(applied, replaced)
 
       Busybee::Logging.info("Overriding #{source} #{replaced.inspect} " \
                             "with config.x.busybee.#{field} #{applied.inspect}")
+    end
+
+    # A setter's refusal of field, its message led by the config.x.busybee key.
+    # @api private
+    def self.naming_key(field)
+      yield
+    rescue ArgumentError => e
+      raise unless e.message.start_with?("#{field} ")
+
+      raise ArgumentError, "config.x.busybee.#{e.message}", cause: nil
     end
 
     # The guard for a key where false is a value, which presence would drop: nil
@@ -193,7 +203,7 @@ module Busybee
       credential_type = busybee_conf.credential_type.presence
       credential_params = extract_credential_params(busybee_conf)
 
-      config.credential_type = credential_type if credential_type
+      naming_key(:credential_type) { config.credential_type = credential_type } if credential_type
       config.credentials = Busybee::Credentials.build(**credential_params) if credential_params.any?
     end
 
