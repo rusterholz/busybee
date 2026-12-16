@@ -957,6 +957,29 @@ RSpec.describe Busybee::Job do
   end
 
   describe "#update_timeout" do
+    it "takes a numeric String, sending and keeping the same milliseconds" do
+      wire = build_test_client
+      extended = build_test_job(client: wire)
+      now = Time.now.utc
+      allow(Time).to receive(:now).and_return(now)
+
+      extended.update_timeout("120000")
+
+      expect(wire.received(:update_job_timeout).map(&:timeout)).to eq([120_000])
+      expect(extended.deadline).to eq(now + 120)
+    end
+
+    it "refuses nil, leaving the lease and the deadline as they were" do
+      wire = build_test_client
+      extended = build_test_job(client: wire)
+
+      deadline = extended.deadline
+
+      expect { extended.update_timeout(nil) }.to raise_error(ArgumentError, /job_timeout/)
+      expect(wire.received(:update_job_timeout)).to be_empty
+      expect(extended.deadline).to eq(deadline)
+    end
+
     it "calls client.update_job_timeout with job key and duration" do
       allow(client).to receive(:update_job_timeout)
 

@@ -208,13 +208,15 @@ module Busybee
 
     # Update the timeout for this job.
     #
-    # @param duration [Integer, ActiveSupport::Duration] New timeout in milliseconds
+    # @param duration [Integer, ActiveSupport::Duration, String] New timeout in milliseconds
     # @return [Object] Response from update_job_timeout operation
+    # @raise [ArgumentError] unless duration is a positive number, Duration or numeric String
     # @raise [Busybee::GRPC::Error] if the update fails
     def update_timeout(duration)
-      duration_seconds = Busybee::Durations.seconds_from(duration)
-      correlated { @client.update_job_timeout(key, duration) }.
-        tap { @deadline_override = (Time.now.utc + duration_seconds).freeze }
+      correlated { @client.update_job_timeout(key, duration) }.tap do
+        sent_ms = Busybee::Durations.milliseconds_from(duration) # what the client sent, once it checked duration
+        @deadline_override = (Time.now.utc + Busybee::Durations.seconds_from(sent_ms)).freeze
+      end
     end
 
     # Update the priority of this job (Camunda 8.10+).

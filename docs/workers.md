@@ -204,7 +204,7 @@ end
 
 **`throw_bpmn_error!(code, message = "")`** throws a [BPMN error](https://docs.camunda.io/docs/components/modeler/bpmn/error-events/) that can be caught by an [error boundary event](https://docs.camunda.io/docs/components/modeler/bpmn/error-events/#error-boundary-events) in the process definition. The error code can be a String, Symbol (converted to UPPERCASE), or Exception class (it will be converted from `MyApp::OrderNotFound` to the code string `MY_APP_ORDER_NOT_FOUND`). Use BPMN errors when the failure is an anticipated business outcome that the workflow should handle, rather than a technical failure that should be retried.
 
-**`update_retries(count)`** and **`update_timeout(duration)`** modify the job's retry count or lock timeout without completing or failing it. Useful for long-running jobs that need to extend their deadline:
+**`update_retries(count)`** and **`update_timeout(duration)`** modify the job's retry count or lock timeout without completing or failing it. `update_timeout` takes a duration as `job_timeout` does, and raises `ArgumentError` for `nil`, zero or a negative ([Client: update_job_timeout](client.md#update_job_timeout)). Both are useful for long-running jobs that need to extend their deadline:
 
 ```ruby
 def perform
