@@ -845,6 +845,12 @@ RSpec.describe Busybee do
       )
     end
 
+    it "reports an env var refusal once, not chained to the setter's" do
+      described_class.instance_variable_set(:@credential_type, nil)
+      allow(ENV).to receive(:fetch).with("BUSYBEE_CREDENTIAL_TYPE", nil).and_return("tsl")
+      expect { described_class.credential_type }.to raise_error(ArgumentError) { |error| expect(error.cause).to be_nil }
+    end
+
     it "returns nil when not configured" do
       described_class.instance_variable_set(:@credential_type, nil)
       allow(ENV).to receive(:fetch).with("BUSYBEE_CREDENTIAL_TYPE", nil).and_return(nil)

@@ -50,7 +50,7 @@ module Busybee
       begin
         self.credential_type = env_value
       rescue ArgumentError => e
-        raise ArgumentError, "#{e.message} (from BUSYBEE_CREDENTIAL_TYPE)"
+        raise ArgumentError, "#{e.message} (from BUSYBEE_CREDENTIAL_TYPE)", cause: nil
       end
       @credential_type
     end
