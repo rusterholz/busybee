@@ -179,7 +179,7 @@ module Busybee
       @job_timeout = job_timeout
       @fail_job_backoff = fail_job_backoff
       @shutdown_wait_timeout = shutdown_wait_timeout
-      @log_format = coerce_symbol!(log_format, Configure::VALID_LOG_FORMATS, "log format") if log_format
+      @log_format = Configure.one_of!(:log_format, log_format, Configure::VALID_LOG_FORMATS) if log_format
       @worker_name = worker_name
       @cluster_address = cluster_address
       @workers = workers.each_with_object({}) do |(name, overrides), validated|

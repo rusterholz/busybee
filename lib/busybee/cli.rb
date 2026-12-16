@@ -166,7 +166,7 @@ module Busybee
 
     def process_wide_options(opts)
       opts.on("-l", "--log-format FORMAT", "Log format (#{Configure::VALID_LOG_FORMATS.join(', ')})") do |format|
-        @parsed_options[:log_format] = format.to_sym
+        @parsed_options[:log_format] = format
       end
 
       opts.on("-n", "--worker-name NAME", "Worker name for identification") do |name|

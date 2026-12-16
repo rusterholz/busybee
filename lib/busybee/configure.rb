@@ -53,6 +53,15 @@ module Busybee
 
         Busybee::Durations.validate!(name, value)
       end
+
+      # log_format='s and credential_type='s reader, shared with the busybee command's
+      # --log-format: one of valid's Symbols, from a String or Symbol, or ArgumentError naming them.
+      def one_of!(name, value, valid)
+        sym = value.to_s.to_sym
+        return sym if valid.include?(sym)
+
+        raise ArgumentError, "#{name} must be one of #{valid.map(&:inspect).join(', ')}, got #{value.inspect}"
+      end
     end
 
     # --- String configs ---
@@ -289,7 +298,7 @@ module Busybee
         return
       end
 
-      @log_format = one_of!(:log_format, value, VALID_LOG_FORMATS)
+      @log_format = Configure.one_of!(:log_format, value, VALID_LOG_FORMATS)
     end
 
     # --- Credential type ---
@@ -300,7 +309,7 @@ module Busybee
         return
       end
 
-      @credential_type = one_of!(:credential_type, value, VALID_CREDENTIAL_TYPES)
+      @credential_type = Configure.one_of!(:credential_type, value, VALID_CREDENTIAL_TYPES)
     end
 
     # --- Credentials object ---
@@ -356,14 +365,6 @@ module Busybee
     rescue NoMethodError
       raise ArgumentError,
             "#{name} accepts Symbol or String, got #{value.inspect} (#{value.class})"
-    end
-
-    # The value as one of valid's Symbols, from a String or Symbol, or ArgumentError naming them.
-    def one_of!(name, value, valid)
-      sym = value.to_s.to_sym
-      return sym if valid.include?(sym)
-
-      raise ArgumentError, "#{name} must be one of #{valid.map(&:inspect).join(', ')}, got #{value.inspect}"
     end
 
     def validate_error_classes!(name, value)

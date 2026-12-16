@@ -82,8 +82,8 @@ RSpec.describe "the busybee command with a config file it can't use", :busybee_c
   end
 
   {
-    ["-l", "xml"] => "[busybee] Failed to apply --log-format (ArgumentError: Invalid log format: :xml. " \
-                     "Valid: :text, :json)",
+    ["-l", "xml"] => "[busybee] Failed to apply --log-format (ArgumentError: log_format must be one of :text, :json, " \
+                     "got \"xml\")",
     ["-m", "pumping"] => "[busybee] Failed to apply --worker-mode (ArgumentError: Invalid worker mode: :pumping. " \
                          "Valid: :polling, :streaming, :hybrid)"
   }.each do |flag, line|

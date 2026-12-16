@@ -119,7 +119,7 @@ RSpec.describe Busybee::RuntimeConfig do
 
       it "rejects invalid string log_format" do
         expect { described_class.new(log_format: "xml") }.
-          to raise_error(ArgumentError, /Invalid log format/)
+          to raise_error(ArgumentError, 'log_format must be one of :text, :json, got "xml"')
       end
 
       it "coerces per-worker string worker_mode to symbol" do
