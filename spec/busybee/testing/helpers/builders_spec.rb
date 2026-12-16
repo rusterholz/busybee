@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "active_support/core_ext/numeric/time"
+require "tempfile"
 
+require "busybee/hooks/filters"
 require "busybee/testing"
 
 RSpec.describe Busybee::Testing::Helpers::Builders do
@@ -66,6 +68,28 @@ RSpec.describe Busybee::Testing::Helpers::Builders do
 
     it "answers assign_business_id without any programming" do
       expect(build_test_client.assign_business_id(42, "ORD-1")).to be_truthy
+    end
+
+    it "answers starting and canceling an instance without any programming" do
+      client = build_test_client
+
+      expect(client.start_instance("order-fulfillment")).to be_an(Integer)
+      expect(client.cancel_instance(42)).to be(true)
+    end
+
+    it "answers deploying and resolving an incident without any programming" do
+      client = build_test_client
+
+      Tempfile.create(["order", ".bpmn"]) do |file|
+        expect(client.deploy_process(file.path)).to eq({})
+      end
+      expect(client.resolve_incident(42)).to be(true)
+    end
+
+    it "has a default for every message RPC busybee issues; the job stream needs an operation" do
+      expected = Busybee::Hooks::Filters::RPCS - %i[stream_activated_jobs]
+
+      expect(Busybee::Testing::Client::DEFAULT_RESPONSES.keys).to match_array(expected)
     end
 
     it "takes a programmed response, the block being the handler" do

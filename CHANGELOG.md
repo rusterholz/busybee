@@ -82,7 +82,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `execute_worker` runs your worker's full lifecycle, so its hooks fire in production order
   - `fire_busybee_hooks` fires one moment's hooks, filters included; `without_busybee_hooks` (or `without_busybee_hooks:` metadata) subtracts them; `isolate_busybee_hooks` keeps a spec's registrations from leaking
   - `start_test_worker` holds a worker open to test its lifecycle
-  - `build_test_client` is a real `Busybee::Client` with an in-process transport: program the gateway with `client.on`, read what was sent with `client.received`
+  - `build_test_client` is a real `Busybee::Client` with an in-process transport: every call succeeds until you program it with `client.on`; read what was sent with `client.received`
   - `build_test_worker_status` and `build_test_call` build the other carriers; `build_test_job` adds `worker_class:`, `worker_status:`, `source:`, `buffered:`, `status:` and `key:`
 
 - **Wait for Every Job a Step Creates** – `activate_jobs(type, expected: 3)` waits until all three are in hand, so no `sleep` before activating:
