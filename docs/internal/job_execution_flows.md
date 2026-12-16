@@ -98,12 +98,13 @@ HOOK: on_job_executed (safe)
 A8. Continuing the `around_perform` middleware chain core:
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
-  - With `complete_job_on_success` off, the core returns `raw_result` here, so `perform.call` hands `around_perform` perform's own value (and `run_perform_hooks` catches it as `perform_job`'s return, `around_job_execution`'s `perform.call` at A14), and records nothing: the result axis stays open for the worker's own `complete!` (A9, A12).
-  - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
-    - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
-  - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
-    - Exits early if the job is no longer `ready?` (perform resolved it itself: Variant B or D).
-    - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
+  - With `complete_job_on_success` on (the core's value is the job's result, `perform.call`'s in both chains):
+    - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
+      - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
+    - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
+      - Exits early if the job is no longer `ready?` (perform resolved it itself: Variant B or D).
+      - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
+  - With `complete_job_on_success` off, the core records and checks nothing and returns `raw_result`: `perform.call` hands `around_perform` perform's own value, and `run_perform_hooks` catches it as `perform_job`'s return (`around_job_execution`'s `perform.call`, A14). The result axis stays open for the worker's own `complete!` (A9).
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
@@ -516,10 +517,10 @@ Distinguishing detail: if the resolving hook returns *without* calling `perform.
 
 **F3. From `around_perform` post-yield.**
 
-Perform ran and returned, so this is not a short-circuit at all: the work happened. Two things follow, and the second one surprises people.
+Perform ran and returned, so this is not a short-circuit at all: the work happened. Two things follow, and with auto-complete on, the second one surprises people.
 
   - `perform_started_at` **is** stamped, so `after_perform` fires normally and no `:info` line is emitted.
-  - The chain's core already captured perform's return value onto the result axis, and that axis is **set-once**. A `complete!(vars)` here therefore transmits *perform's* result, not `vars`. The work's own answer wins over a wrapper's, and so the variables aren't dropped silently, `Job#warn_discarded_result` logs:
+  - With `complete_job_on_success` on, the chain's core already captured perform's return value onto the result axis, and that axis is **set-once**. A `complete!(vars)` here therefore transmits *perform's* result, not `vars`. The work's own answer wins over a wrapper's, and so the variables aren't dropped silently, `Job#warn_discarded_result` logs:
 
     ```
     [busybee] Discarding variables passed to complete! on <type> job #<key>, result
@@ -527,7 +528,7 @@ Perform ran and returned, so this is not a short-circuit at all: the work happen
     ```
 
     The gem's own auto-complete is exempt: it hands back the very object it captured, so there is nothing to discard.
-    With `complete_job_on_success` off, none of this applies: the core captured nothing (A8), so a `complete!(vars)` here sends `vars`, checked on their own, and discards nothing.
+    With it off, the core captured nothing (A8), so a `complete!(vars)` here sends `vars`, checked on their own, with no warning.
 
 **F4. From `on_job_activated`, or `around_job_execution` pre-yield.**
 
