@@ -81,7 +81,10 @@ module Busybee
         floor = FLOORS.fetch(name, :non_negative)
         seconds = seconds_from(valid)
         below = floor == :positive ? !seconds.positive? : floor == :non_negative && seconds.negative?
-        raise ArgumentError, "#{name} must be #{floor.to_s.tr('_', '-')}, got #{value.inspect}" if below
+        return unless below
+
+        off = " (false disables it)" if name.start_with?("grpc_keepalive_") # 0 is the usual guess for "off"
+        raise ArgumentError, "#{name} must be #{floor.to_s.tr('_', '-')}, got #{value.inspect}#{off}"
       end
 
       # Advises, never rejects. A units slip lands positive, so only a positive value warns.

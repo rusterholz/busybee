@@ -306,7 +306,7 @@ Gem default (Busybee.default_*)     (lowest priority)
 
 Process-wide fields have no chain of their own: a value the CLI was given is set on `Busybee`, whose readers supply the default otherwise.
 
-Resolution uses `first_non_nil` semantics: `0` and `false` are valid explicit values (important for `buffer_throttle: false` meaning "no throttle" and `backpressure_delay: 0` for testing).
+Resolution uses `first_non_nil` semantics: `0` and `false` are valid explicit values (`buffer_throttle: false` means "no throttle", and `fail_job_backoff: 0` "retry at once").
 
 ### YAML Parsing
 

@@ -90,8 +90,9 @@ RSpec.describe Busybee::Durations do
       positive.each do |knob|
         [0, -1, "-1", "0", -1.seconds].each do |value|
           it "refuses #{value.inspect} for #{knob}, which must be positive" do
+            hint = " (false disables it)" if knob.start_with?("grpc_keepalive_")
             expect { described_class.validate!(knob, value) }.
-              to raise_error(ArgumentError, "#{knob} must be positive, got #{value.inspect}")
+              to raise_error(ArgumentError, "#{knob} must be positive, got #{value.inspect}#{hint}")
           end
         end
       end
@@ -106,6 +107,13 @@ RSpec.describe Busybee::Durations do
 
         it "takes 0 for #{knob}" do
           expect(described_class.validate!(knob, 0)).to eq(0)
+        end
+      end
+
+      %i[grpc_keepalive_interval grpc_keepalive_timeout].each do |knob|
+        it "says how to turn #{knob} off when it refuses 0" do
+          expect { described_class.validate!(knob, 0) }.
+            to raise_error(ArgumentError, "#{knob} must be positive, got 0 (false disables it)")
         end
       end
 
