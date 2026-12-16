@@ -3,10 +3,10 @@
 require "active_support/core_ext/module/delegation"
 
 require "busybee/client/call"
-require "busybee/error"
 require "busybee/hooks"
 require "busybee/logging"
 require "busybee/worker/configuration"
+require "busybee/worker/contract"
 require "busybee/worker/dsl"
 require "busybee/worker/shutdown"
 require "busybee/worker/status"
@@ -31,6 +31,7 @@ module Busybee
   #
   class Worker
     extend DSL
+    extend Contract
 
     attr_reader :job
 
@@ -75,36 +76,6 @@ module Busybee
         rescue StandardError => e # after_perform's; a Shutdown passes
           handle_perform_exception(job, e)
         end
-      end
-
-      # Validate that `result` includes every output declared `required: true`.
-      # Used by both auto-complete (perform_job's success path) and the
-      # instance #complete! method.
-      #
-      # @raise [Busybee::MissingOutput] if any required output is missing
-      def validate_required_outputs!(result, config = configuration)
-        missing = config.outputs.select(&:required).reject { |o| result.key?(o.name) || result.key?(o.name.to_s) }
-        return if missing.empty?
-
-        names = missing.map { |o| ":#{o.name}" }.join(", ")
-        raise Busybee::MissingOutput, "Missing required outputs for #{config.job_type} worker: #{names}"
-      end
-
-      # Validate that `result` includes no keys beyond the declared outputs,
-      # when `strict_outputs` is enabled. Used by both auto-complete and the
-      # instance #complete! method.
-      #
-      # @raise [Busybee::UndeclaredOutput] if any undeclared output is present
-      def validate_undeclared_outputs!(result, config = configuration)
-        return unless config.strict_outputs?
-
-        declared = config.outputs.flat_map { |o| [o.name, o.name.to_s] }
-        undeclared = result.keys.reject { |k| declared.include?(k) }
-        return if undeclared.empty?
-
-        names = undeclared.map { |k| ":#{k}" }.join(", ")
-        raise Busybee::UndeclaredOutput, "Undeclared outputs for #{config.job_type} worker: #{names}. " \
-                                         "Declare with `output :name` or set `strict_outputs false`"
       end
 
       private
@@ -228,18 +199,6 @@ module Busybee
         ensure
           instance.job.timestamps.stamp!(:perform_finished_at)
         end
-      end
-
-      def validate_inputs!(instance, config)
-        missing = config.inputs.select(&:required).reject { |input| input_present?(instance, input) }
-        return if missing.empty?
-
-        names = missing.map { |i| ":#{i.name}" }.join(", ")
-        raise Busybee::MissingInput, "Missing required inputs for #{configuration.job_type} worker: #{names}"
-      end
-
-      def input_present?(instance, input)
-        Array(input.source).any? { |src| !instance.public_send(:"#{src}s")[input.name.to_s].nil? }
       end
 
       # Auto-complete's output check, at the around_perform core and once the chain

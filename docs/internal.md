@@ -101,6 +101,7 @@ lib/busybee/
 ├── worker.rb                # Worker base class, perform_job lifecycle, Shutdown error
 └── worker/                  # Worker support classes
     ├── configuration.rb     # Stores DSL-declared metadata per worker class
+    ├── contract.rb          # Checks a job's inputs and outputs against those declarations
     └── dsl.rb               # Class-level DSL methods (job_type, input, output, etc.)
 ```
 
