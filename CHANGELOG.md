@@ -144,6 +144,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
 - **Credentials Can Be Built by Hand** – `Busybee::Credentials::Insecure`, `TLS`, `OAuth` and `CamundaCloud` are available after `require "busybee"`, so `Credentials::TLS.new(...)` works without a `NameError`
+- **OAuth Tokens Refresh When Your Identity Provider Says, on Rails 7.0 Too** – On ActiveSupport 7.0, the first token is refreshed by its `expires_in`, as every later one is, instead of being kept for 50 minutes, so a token issued for five minutes is never sent after it expires
 - **Processes Named in Any Language Deploy** – `Client#deploy_process` and the testing module's `deploy_process` accept BPMN with umlauts, accents or the typographic quotes and dashes Modeler writes, instead of raising `Encoding::UndefinedConversionError`; in the testing module, a process id outside ASCII comes back equal to the one in your file, and works as a `uniquify:` id
 - **JSON Logs Work on json 3 Without Rails** – A service on ActiveSupport 8.0 or older with json 3 gets its JSON log lines, not a `[busybee] Failed to log …` notice on stderr for each one
 
