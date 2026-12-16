@@ -339,14 +339,14 @@ end
 
 ### Variable Management
 
-#### `set_variables(scope_key, variables, local: true)`
+#### `set_variables(scope_key, variables, local: false)`
 
 Sets variables on a process scope (process instance or element instance).
 
 **Parameters:**
 - `scope_key` (Integer) - Element instance key
 - `variables` (Hash) - Variables to set
-- `local` (Boolean) - Whether variables are local to scope (default: `true`)
+- `local` (Boolean) - Whether variables are local to scope (default: `false`, as on `Busybee::Client#set_variables`)
 
 **Example:**
 

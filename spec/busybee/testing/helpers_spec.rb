@@ -347,22 +347,22 @@ RSpec.describe Busybee::Testing::Helpers do
       allow(mock_client).to receive(:set_variables)
     end
 
-    it "sets variables on a scope" do
+    it "sets variables on a scope, not local to it, as Busybee::Client#set_variables does" do
       expect(mock_client).to receive(:set_variables) do |request| # rubocop:disable RSpec/MessageSpies
         expect(request.elementInstanceKey).to eq(12_345)
         expect(JSON.parse(request.variables)).to eq("foo" => "bar")
-        expect(request.local).to be(true)
+        expect(request.local).to be(false)
       end
 
       helper.set_variables(12_345, { foo: "bar" })
     end
 
-    it "allows non-local variables" do
+    it "allows local variables" do
       expect(mock_client).to receive(:set_variables) do |request| # rubocop:disable RSpec/MessageSpies
-        expect(request.local).to be(false)
+        expect(request.local).to be(true)
       end
 
-      helper.set_variables(12_345, { foo: "bar" }, local: false)
+      helper.set_variables(12_345, { foo: "bar" }, local: true)
     end
   end
 

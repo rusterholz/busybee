@@ -171,6 +171,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Testing Helpers Keep Their Own Timings** – `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS`, `ACTIVATE_JOB_LOCK_MS` and `PUBLISH_MESSAGE_TTL_MS`, no longer `Busybee.default_polling_request_timeout`
 - **Testing Helper `publish_message` Parameters Renamed** – `variables:` → `vars:`, `ttl_ms:` → `ttl:`
 - **Testing Helper `zeebe_available?(timeout:)` Is Now `zeebe_available?(wait:)`** – In seconds
+- **Testing Helper `set_variables` Sets Variables the Way `Busybee::Client` Does** – Not local to the scope by default; pass `local: true` to keep them on that scope alone
 
 ## v0.3.0 (2026-03-13)
 

@@ -233,8 +233,9 @@ module Busybee
       #
       # @param scope_key [Integer] element instance key
       # @param variables [Hash] variables to set
-      # @param local [Boolean] whether variables are local to scope
-      def set_variables(scope_key, variables, local: true)
+      # @param local [Boolean] whether variables are local to scope; false by
+      #   default, as on Busybee::Client#set_variables
+      def set_variables(scope_key, variables, local: false)
         request = Busybee::GRPC::SetVariablesRequest.new(
           elementInstanceKey: scope_key,
           variables: Busybee::Serialization.to_json(variables),
