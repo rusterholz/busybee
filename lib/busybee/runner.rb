@@ -207,26 +207,32 @@ module Busybee
       end
     end
 
-    # Runs an activated job, its whole unit of work in one host-app boundary:
-    # perform_job inside the around_job_execution chain, then, whatever it raised
-    # (run_chain's Shutdown re-raise included), stamps executed_at and fires
-    # on_job_executed. The chain always descends, even for a job a hook already
+    # Every run loop's step for an activated job while intake is open: the job's
+    # whole unit of work in one host-app boundary, closed by close_execution
+    # whatever escapes, except a Shutdown escaping before perform_job began,
+    # which hands the job back as activate_job's escalation does, then
+    # propagates. The chain always descends, even for a job a hook already
     # resolved: middleware brackets every activated job, and only the innermost
     # gate decides whether work happens.
     def execute_job(job)
+      performing = false
       AppBoundary.around("job.busybee") do
         with_fresh_worker_status(job) do
           Hooks.run_chain(:around_job_execution, job, safe: true) do
             warn_of_late_start(job)
+            performing = true
             @worker_class.perform_job(job) # seeds its own job carrier (Call.with_job) for perform
           end
         rescue Exception => e # rubocop:disable Lint/RescueException
           error = e
           raise
         ensure
-          close_execution(job, error)
+          close_execution(job, error) unless unstarted_at_shutdown?(job, error, performing)
         end
       end
+    rescue Busybee::Worker::Shutdown => e
+      hand_back_unstarted(job, e) if unstarted_at_shutdown?(job, e, performing)
+      raise
     end
 
     # execute_job's ensure, inside the job's boundary; error is what the job's

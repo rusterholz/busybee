@@ -435,24 +435,38 @@ RSpec.describe Busybee::Runner do
 
     it "escalates a shutdown_on-declared hook error to Shutdown instead of swallowing it" do
       original = Busybee.shutdown_on_errors
+      allow(client).to receive(:fail_job)
       begin
         Busybee.shutdown_on_errors = [RuntimeError]
         Busybee.around_job_execution { |_job, _process| raise "db gone" }
 
         expect { runner.send(:execute_job, job) }.to raise_error(Busybee::Worker::Shutdown)
-        # Raised pre-yield, so the job is never dispatched: the engine re-delivers
-        # it after the activation timeout, same as a hook raising Shutdown directly.
+        # Raised pre-yield, so the job is never dispatched: it goes back unworked,
+        # as from a hook raising Shutdown directly.
         expect(worker_class).not_to have_received(:perform_job)
+        expect(client).to have_received(:fail_job).with(12_345, "Worker shutting down", retries: 3, backoff: anything)
       ensure
         Busybee.shutdown_on_errors = original
       end
     end
 
-    it "propagates Shutdown errors from hooks" do
+    it "hands the job back, then propagates, when a hook raises Shutdown before delegating" do
+      allow(client).to receive(:fail_job)
       Busybee.around_job_execution do |_event, _process|
         raise Busybee::Worker::Shutdown.new(worker_class: nil)
       end
       expect { runner.send(:execute_job, job) }.to raise_error(Busybee::Worker::Shutdown)
+      expect(client).to have_received(:fail_job).with(12_345, "Worker shutting down", retries: 3, backoff: anything)
+    end
+
+    it "propagates a hook's Shutdown after delegating, handing nothing back" do
+      allow(client).to receive(:fail_job)
+      Busybee.around_job_execution do |_event, process|
+        process.call
+        raise Busybee::Worker::Shutdown.new(worker_class: nil)
+      end
+      expect { runner.send(:execute_job, job) }.to raise_error(Busybee::Worker::Shutdown)
+      expect(client).not_to have_received(:fail_job)
     end
 
     it "respects prefiltering by source (via carried event)" do
