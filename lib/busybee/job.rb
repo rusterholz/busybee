@@ -97,7 +97,7 @@ module Busybee
     # High-cardinality projection of the job's state. Strict superset of
     # context_tags: each component's logging_context contains everything its
     # context_tags does plus additional unbounded-dimension values. Job prepends
-    # the override-aware values it owns (see owned_logging_context).
+    # the values it owns (see owned_logging_context).
     def logging_context
       owned_logging_context.
         merge(payload.logging_context).
@@ -239,9 +239,11 @@ module Busybee
 
     attr_reader :activation, :resolution
 
+    # logging_context's share that only the Job can give: its own overrides, and the
+    # container's worker_name, logging-only as on a worker's lines.
     def owned_logging_context
       { retries: retries, deadline: deadline, priority: priority,
-        process_instance_business_id: process_instance_business_id }.compact
+        process_instance_business_id: process_instance_business_id, worker_name: worker_name }.compact
     end
 
     # The attached worker's output contract, on the vars passed and on a recorded result (what's sent).

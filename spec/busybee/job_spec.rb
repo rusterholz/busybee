@@ -1529,6 +1529,11 @@ RSpec.describe Busybee::Job do
       expect(logging).not_to have_key(:span) # complex object dropped
     end
 
+    it "names the container the job ran in, as a worker's lines do, but never as a tag" do
+      expect(job.logging_context[:worker_name]).to eq(Busybee.worker_name).and(be_present)
+      expect(job.context_tags).not_to have_key(:worker_name)
+    end
+
     # perform's result is workflow-instance data, so it never reaches a log.
     it "leaves out perform's result" do
       job._record_result(customer_email: "someone@example.com")
