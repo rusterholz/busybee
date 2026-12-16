@@ -507,15 +507,15 @@ activate_job("process-payment")
   .and_complete(payment_id: "pay-789")
 ```
 
-#### `mark_failed(message = nil, retries: 0)`
+#### `mark_failed(message = nil, retries: nil)`
 
-Fails the job with an error message and retry count.
+Fails the job with an error message. While retries remain, the engine offers the job again at once.
 
 **Alias:** `and_fail`
 
 **Parameters:**
 - `message` (String, nil) - Error message
-- `retries` (Integer) - Number of retries remaining (default: `0`)
+- `retries` (Integer, nil) - Number of retries remaining. Defaults to one fewer than the job has, as `job.fail!` sends from a worker; pass `0` to raise an incident
 
 **Example:**
 

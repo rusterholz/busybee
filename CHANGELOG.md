@@ -172,6 +172,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Testing Helper `publish_message` Parameters Renamed** – `variables:` → `vars:`, `ttl_ms:` → `ttl:`
 - **Testing Helper `zeebe_available?(timeout:)` Is Now `zeebe_available?(wait:)`** – In seconds
 - **Testing Helper `set_variables` Sets Variables the Way `Busybee::Client` Does** – Not local to the scope by default; pass `local: true` to keep them on that scope alone
+- **Testing Helper `and_fail` Spends One Retry, as a Worker's `fail!` Does** – `mark_failed`/`and_fail` with no `retries:` sends one fewer than the job has, so the job comes back instead of raising an incident; pass `retries: 0` for the incident
 
 ## v0.3.0 (2026-03-13)
 

@@ -206,6 +206,22 @@ RSpec.describe Busybee::Testing::ActivatedJob do
       end
       job.mark_failed("Something went wrong", retries: 2)
     end
+
+    it "spends one of the job's retries when given none, as Busybee::Job#fail! does" do
+      expect(client).to receive(:fail_job) do |request| # rubocop:disable RSpec/MessageSpies
+        expect(request.retries).to eq(2)
+        expect(request.retryBackOff).to eq(0)
+      end
+      job.mark_failed("Something went wrong")
+    end
+
+    it "sends no fewer than zero retries" do
+      spent = described_class.new(Busybee::GRPC::ActivatedJob.new(key: 1, retries: 0), client: client)
+      expect(client).to receive(:fail_job) do |request| # rubocop:disable RSpec/MessageSpies
+        expect(request.retries).to eq(0)
+      end
+      spent.mark_failed
+    end
   end
 
   describe "#and_fail" do
