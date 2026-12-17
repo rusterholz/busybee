@@ -254,8 +254,8 @@ RSpec.describe Busybee::Worker do
         end)
       end
 
-      def warning_for(worker, rpc:, status: GRPC::Unavailable, mode: nil)
-        failing = build_test_client.on(rpc) { raise status, "refused" }
+      def warning_for(worker, rpc:, status: GRPC::Unavailable, mode: nil, details: "refused")
+        failing = build_test_client.on(rpc) { raise status, details }
         worker_status = build_test_worker_status(worker_class: worker, worker_mode: mode) if mode
         job = build_test_job(key: 7, client: failing, worker_status: worker_status)
         capture_busybee_log { worker.perform_job(job) }.grep(/\AWARN/).sole
@@ -281,12 +281,49 @@ RSpec.describe Busybee::Worker do
         end
       end
 
-      it "says another activation resolved a job it answers FAILED_PRECONDITION for, in any mode" do
-        %i[polling streaming].each do |mode|
-          expect(warning_for(performing_worker, rpc: :complete_job, status: GRPC::FailedPrecondition, mode: mode)).
-            to start_with("WARN [busybee] Failed to complete test job #7, which another activation already resolved (")
-          expect(warning_for(raising_worker, rpc: :fail_job, status: GRPC::FailedPrecondition, mode: mode)).
-            to start_with("WARN [busybee] Failed to fail test job #7, which another activation already resolved (")
+      context "when the engine refuses it with FAILED_PRECONDITION" do
+        # The details Camunda 8.10.9 sends, verbatim.
+        def refused(command, reason)
+          "Command '#{command}' rejected with code 'INVALID_STATE': Expected to #{reason}"
+        end
+
+        def warning_on(worker, rpc:, details:, mode: :polling)
+          warning_for(worker, rpc: rpc, status: GRPC::FailedPrecondition, mode: mode, details: details)
+        end
+
+        let(:resolved) { ", which another activation already resolved (" }
+        let(:business_id) { ", which can't be completed with that business ID (" }
+
+        it "says another activation resolved a job the engine has in another state, in any mode" do
+          %i[polling streaming].each do |mode|
+            completing = refused("COMPLETE", "complete job with key '7', but it is in state 'FAILED'")
+            failing = refused("FAIL", "fail job with key '7', but it is in state 'ERROR_THROWN'")
+            expect(warning_on(performing_worker, rpc: :complete_job, details: completing, mode: mode)).
+              to start_with("WARN [busybee] Failed to complete test job #7#{resolved}")
+            expect(warning_on(raising_worker, rpc: :fail_job, details: failing, mode: mode)).
+              to start_with("WARN [busybee] Failed to fail test job #7#{resolved}")
+          end
+        end
+
+        it "says a job can't be completed with the business ID its instance already has" do
+          details = refused("COMPLETE", "assign a business id to process instance with key '9', " \
+                                        "but it already has a business id assigned")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7#{business_id}")
+        end
+
+        it "says a call activity's child job can't be completed with a business ID" do
+          details = refused("COMPLETE", "assign a business id to process instance with key '9', but it is a " \
+                                        "child process instance; a business id can only be assigned to root " \
+                                        "process instances")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7#{business_id}")
+        end
+
+        it "says where the job goes by its mode when the engine's reason is one it doesn't recognize" do
+          details = refused("COMPLETE", "do something busybee has never seen")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7, left to time out and be polled again (")
         end
       end
 
