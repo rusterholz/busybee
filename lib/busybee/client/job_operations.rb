@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "busybee/defaults"
 require "busybee/durations"
 require "busybee/grpc"
 require "busybee/job"
@@ -166,7 +165,8 @@ module Busybee
       # Activate and process jobs with a block (bounded, non-streaming).
       #
       # @param job_type [String] The job type to activate
-      # @param max_jobs [Integer] Maximum number of jobs to activate
+      # @param max_jobs [Integer, nil] Maximum number of jobs to activate
+      #   (defaults to Busybee.default_max_jobs)
       # @param job_timeout [Integer, ActiveSupport::Duration, nil] Job lock timeout in milliseconds
       #   (defaults to Busybee.default_job_timeout)
       # @param request_timeout [Integer, ActiveSupport::Duration, nil] Request timeout in milliseconds
@@ -183,9 +183,7 @@ module Busybee
       #     job.complete!
       #   end
       #
-      def with_each_job(job_type, max_jobs: Busybee::Defaults::DEFAULT_MAX_JOBS,
-                        job_timeout: nil,
-                        request_timeout: nil)
+      def with_each_job(job_type, max_jobs: nil, job_timeout: nil, request_timeout: nil)
         raise ArgumentError, "block required" unless block_given?
 
         count = 0
@@ -252,7 +250,7 @@ module Busybee
         Busybee::GRPC::ActivateJobsRequest.new(
           type: job_type.to_s,
           worker: Busybee.worker_name,
-          maxJobsToActivate: max_jobs.to_i,
+          maxJobsToActivate: (max_jobs || Busybee.default_max_jobs).to_i,
           timeout: Busybee::Durations.milliseconds_from(job_timeout || Busybee.default_job_timeout),
           requestTimeout: Busybee::Durations.milliseconds_from(poll_for)
         )

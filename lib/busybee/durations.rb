@@ -10,8 +10,20 @@ module Busybee
   # Values are stored as written, fractions included, and converted once, by
   # whichever consumer needs them.
   module Durations
-    # A duration below its knob's floor is likelier a units slip (seconds written
-    # for milliseconds, a factor of 1000) than a choice, so it warns. Floors sit
+    # The least each knob takes, both spellings listed: positive where 0 would be
+    # a lease, a pause or a grace period of nothing; anything for request_timeout,
+    # whose 0 and negatives are Zeebe's own. A name not listed takes 0 and up.
+    FLOORS = {
+      **%i[job_timeout default_job_timeout backpressure_delay default_backpressure_delay max_poll_backoff
+           default_max_poll_backoff grpc_keepalive_interval grpc_keepalive_timeout
+           shutdown_wait_timeout].to_h { |knob| [knob, :positive] },
+      **%i[fail_job_backoff default_fail_job_backoff default_message_ttl grpc_retry_delay buffer_throttle
+           default_buffer_throttle].to_h { |knob| [knob, :non_negative] },
+      **%i[request_timeout default_polling_request_timeout].to_h { |knob| [knob, :any] }
+    }.freeze
+
+    # A duration below its knob's threshold is likelier a units slip (seconds written
+    # for milliseconds, a factor of 1000) than a choice, so it warns. Thresholds sit
     # one to two orders under each default; both spellings of a knob are listed,
     # not derived. buffer_throttle's sub-millisecond values are a documented cap.
     IMPLAUSIBLE_BELOW_MS = {
@@ -48,26 +60,35 @@ module Busybee
       # (the worker DSL rewraps it). Fractions survive to truncate at the wire, so
       # one contract covers a job timeout and buffer_throttle's sub-millisecond
       # values. A Duration answers is_a?(Numeric) truthfully enough here.
-      def validate!(name, value)
-        return warn_if_implausible(name, value) if value.is_a?(Numeric)
-        return warn_if_implausible(name, validated_string(name, value)) if value.is_a?(String)
+      # surface: :yaml for a value read from YAML, whose units-slip remedy can't be 30.seconds.
+      def validate!(name, value, surface: :ruby)
+        valid = numeric(name, value)
+        refuse_below_floor!(name, value, valid)
+        warn_if_implausible(name, valid, surface)
+      end
+
+      private
+
+      def numeric(name, value)
+        return value if value.is_a?(Numeric)
+        return validated_string(name, value) if value.is_a?(String)
 
         raise ArgumentError,
               "#{name} accepts a number, ActiveSupport::Duration, or numeric String, got #{value.class}"
       end
 
-      # validate!, for a knob where zero and negatives mean nothing.
-      def validate_positive!(name, value)
-        validate!(name, value).tap do |valid|
-          raise ArgumentError, "#{name} must be positive, got #{value.inspect}" unless seconds_from(valid).positive?
-        end
+      def refuse_below_floor!(name, value, valid)
+        floor = FLOORS.fetch(name, :non_negative)
+        seconds = seconds_from(valid)
+        below = floor == :positive ? !seconds.positive? : floor == :non_negative && seconds.negative?
+        return unless below
+
+        off = " (false disables it)" if name.start_with?("grpc_keepalive_") # 0 is the usual guess for "off"
+        raise ArgumentError, "#{name} must be #{floor.to_s.tr('_', '-')}, got #{value.inspect}#{off}"
       end
 
-      private
-
-      # Advises, never rejects. Zero and negatives are sentinels ("no delay";
-      # -1, "answer immediately, don't long-poll"); a units slip lands positive.
-      def warn_if_implausible(name, value)
+      # Advises, never rejects. A units slip lands positive, so only a positive value warns.
+      def warn_if_implausible(name, value, surface)
         floor = IMPLAUSIBLE_BELOW_MS[name]
         return value unless floor
 
@@ -75,8 +96,10 @@ module Busybee
         return value unless ms.positive? && ms < floor
 
         shown = readable(ms)
+        meant = readable(ms * 1000)
+        remedy = surface == :yaml ? "write #{meant}" : "use #{meant} or #{shown}.seconds"
         Logging.warn("#{name}: #{shown}ms seems unusually small for this setting. Durations here are " \
-                     "milliseconds; if you meant #{shown} seconds, use #{readable(ms * 1000)} or #{shown}.seconds")
+                     "milliseconds; if you meant #{shown} seconds, #{remedy}")
         value
       end
 
@@ -86,8 +109,8 @@ module Busybee
       end
 
       def validated_string(name, value)
-        return value.to_i if value.match?(/\A\d+\z/)
-        return value.to_f if value.match?(/\A\d+\.\d+\z/)
+        return value.to_i if value.match?(/\A-?\d+\z/)
+        return value.to_f if value.match?(/\A-?\d+\.\d+\z/)
 
         raise ArgumentError,
               "#{name} accepts a number, ActiveSupport::Duration, or numeric String, " \

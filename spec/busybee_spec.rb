@@ -780,23 +780,15 @@ RSpec.describe Busybee do
       expect(described_class.log_format).to be(:json)
     end
 
-    it "rejects invalid format and returns default when no previous value set" do
-      described_class.instance_variable_set(:@log_format, nil)
-      described_class.log_format = "invalid"
-      expect(described_class.log_format).to be(:text)
+    it "refuses a format outside its set, naming the valid ones" do
+      expect { described_class.log_format = "xml" }.
+        to raise_error(ArgumentError, 'log_format must be one of :text, :json, got "xml"')
     end
 
-    it "does not clobber previous valid value when invalid value is set" do
+    it "keeps the format it had when it refuses one" do
       described_class.log_format = "json"
-      described_class.log_format = "invalid"
+      expect { described_class.log_format = "xml" }.to raise_error(ArgumentError)
       expect(described_class.log_format).to be(:json)
-    end
-
-    it "logs warning when invalid format is set" do
-      logger = instance_double(Logger)
-      described_class.logger = logger
-      expect(Busybee::Logging).to receive(:warn).with(/Invalid log_format.*invalid.*Valid formats: text, json/) # rubocop:disable RSpec/MessageSpies
-      described_class.log_format = "invalid"
     end
 
     it "allows setting to nil explicitly" do
@@ -825,28 +817,16 @@ RSpec.describe Busybee do
       expect(described_class.credential_type).to be(:insecure)
     end
 
-    it "rejects invalid type and returns nil when no previous value set" do
-      described_class.instance_variable_set(:@credential_type, nil)
-      described_class.credential_type = "invalid"
-      expect(described_class.credential_type).to be_nil
+    it "refuses a type outside its set, naming the valid ones" do
+      expect { described_class.credential_type = "tsl" }.
+        to raise_error(ArgumentError,
+                       'credential_type must be one of :insecure, :tls, :oauth, :camunda_cloud, got "tsl"')
     end
 
-    it "does not clobber previous valid value when invalid value is set" do
+    it "keeps the type it had when it refuses one" do
       described_class.credential_type = "insecure"
-      described_class.credential_type = "invalid"
+      expect { described_class.credential_type = "tsl" }.to raise_error(ArgumentError)
       expect(described_class.credential_type).to be(:insecure)
-    end
-
-    it "logs warning when invalid type is set" do
-      logger = instance_double(Logger)
-      described_class.logger = logger
-      expect(logger).to receive(:warn).with(/Invalid credential_type.*invalid.*Valid types: insecure/) # rubocop:disable RSpec/MessageSpies
-      described_class.credential_type = "invalid"
-    end
-
-    it "does not log warning when logger is nil" do
-      described_class.logger = nil
-      expect { described_class.credential_type = "invalid" }.not_to raise_error
     end
 
     it "falls back to BUSYBEE_CREDENTIAL_TYPE env var" do
@@ -855,10 +835,20 @@ RSpec.describe Busybee do
       expect(described_class.credential_type).to be(:insecure)
     end
 
-    it "validates env var value" do
+    it "refuses an env var value outside its set, naming the variable" do
       described_class.instance_variable_set(:@credential_type, nil)
-      allow(ENV).to receive(:fetch).with("BUSYBEE_CREDENTIAL_TYPE", nil).and_return("invalid")
-      expect(described_class.credential_type).to be_nil
+      allow(ENV).to receive(:fetch).with("BUSYBEE_CREDENTIAL_TYPE", nil).and_return("tsl")
+      expect { described_class.credential_type }.to raise_error(
+        ArgumentError,
+        'credential_type must be one of :insecure, :tls, :oauth, :camunda_cloud, got "tsl" ' \
+        "(from BUSYBEE_CREDENTIAL_TYPE)"
+      )
+    end
+
+    it "reports an env var refusal once, not chained to the setter's" do
+      described_class.instance_variable_set(:@credential_type, nil)
+      allow(ENV).to receive(:fetch).with("BUSYBEE_CREDENTIAL_TYPE", nil).and_return("tsl")
+      expect { described_class.credential_type }.to raise_error(ArgumentError) { |error| expect(error.cause).to be_nil }
     end
 
     it "returns nil when not configured" do

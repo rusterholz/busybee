@@ -47,7 +47,11 @@ module Busybee
       env_value = ENV.fetch("BUSYBEE_CREDENTIAL_TYPE", nil).presence
       return nil if env_value.nil?
 
-      self.credential_type = env_value
+      begin
+        self.credential_type = env_value
+      rescue ArgumentError => e
+        raise ArgumentError, "#{e.message} (from BUSYBEE_CREDENTIAL_TYPE)", cause: nil
+      end
       @credential_type
     end
 

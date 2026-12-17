@@ -3,7 +3,6 @@
 require "active_support/core_ext/string/inflections"
 
 require "busybee/configure"
-require "busybee/defaults"
 require "busybee/durations"
 require "busybee/error"
 
@@ -55,7 +54,7 @@ module Busybee
       end
 
       def worker_mode=(value)
-        sym = value.to_sym
+        sym = value.to_sym if value.respond_to?(:to_sym)
         unless Configure::VALID_WORKER_MODES.include?(sym)
           raise InvalidWorkerDefinition,
                 "Invalid worker mode #{value.inspect}. " \
@@ -69,10 +68,9 @@ module Busybee
         validate_polling_keys!(kwargs)
         jobs = kwargs[:max_jobs]
         kwargs[:max_jobs] = validate_max_jobs!(jobs) unless jobs.nil?
-        timeout = kwargs[:request_timeout] # negative is legal: -1 is Zeebe's "answer immediately"
-        kwargs[:request_timeout] = validate_duration!(:request_timeout, timeout) unless timeout.nil?
-        backoff = kwargs[:max_poll_backoff]
-        kwargs[:max_poll_backoff] = validate_duration!(:max_poll_backoff, backoff, positive: true) unless backoff.nil?
+        %i[request_timeout max_poll_backoff].each do |knob|
+          kwargs[knob] = validate_duration!(knob, kwargs[knob]) unless kwargs[knob].nil?
+        end
 
         @polling_config = kwargs
       end
@@ -153,33 +151,6 @@ module Busybee
         validate_unique_output!(output.name)
 
         @outputs << output
-      end
-
-      # Resolved buffer throttle for the streaming pump thread.
-      # Returns false (no throttling), 0 (minimal throttle), or a positive Numeric (ms).
-      def buffer_throttle
-        streaming_config.fetch(:buffer_throttle, Busybee.default_buffer_throttle)
-      end
-
-      # Whether this worker uses a pump thread + buffer for streaming.
-      # Default: true. Set to false via `streaming buffer: false` for inline stream processing.
-      def buffer?
-        streaming_config.fetch(:buffer, Busybee::Defaults::DEFAULT_STREAMING_BUFFER)
-      end
-
-      # Returns resolved polling options for client.with_each_job, merging
-      # DSL overrides with gem-level defaults.
-      def polling_options
-        {
-          max_jobs: polling_config[:max_jobs] || Busybee::Defaults::DEFAULT_MAX_JOBS,
-          request_timeout: polling_config[:request_timeout] || Busybee.default_polling_request_timeout,
-          job_timeout: job_timeout || Busybee.default_job_timeout
-        }
-      end
-
-      # Returns resolved streaming options for client.open_job_stream.
-      def streaming_options
-        { job_timeout: job_timeout || Busybee.default_job_timeout }
       end
 
       def to_h
@@ -289,22 +260,12 @@ module Busybee
         value = kwargs[:buffer_throttle]
         return if value == false
 
-        throttle = validate_duration!(:buffer_throttle, value)
-        if throttle.negative?
-          raise InvalidWorkerDefinition,
-                "`buffer_throttle:` must be non-negative, got #{value.inspect}"
-        end
-
-        kwargs[:buffer_throttle] = throttle
+        kwargs[:buffer_throttle] = validate_duration!(:buffer_throttle, value)
       end
 
       # The gem-wide duration contract (Durations), re-raised in the DSL's own
       # error vocabulary. Returns the value to assign (numeric Strings coerce).
-      def validate_duration!(attr, value, positive: false)
-        as_definition_error do
-          positive ? Busybee::Durations.validate_positive!(attr, value) : Busybee::Durations.validate!(attr, value)
-        end
-      end
+      def validate_duration!(attr, value) = as_definition_error { Busybee::Durations.validate!(attr, value) }
 
       def validate_max_jobs!(value) = as_definition_error { Configure.validate_positive_integer!(:max_jobs, value) }
 

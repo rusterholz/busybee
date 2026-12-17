@@ -601,9 +601,9 @@ See [Worker Modes](#worker-modes) for what these options mean and when to use ea
 | `worker_mode` | Symbol | `:hybrid` | `:polling`, `:streaming`, or `:hybrid` |
 | `polling` | `max_jobs:`, `request_timeout:`, `max_poll_backoff:` | `25`, `60_000`, `60_000` | Polling options (see [Polling](#polling) and [Hybrid](#hybrid)) |
 | `streaming` | `buffer:`, `buffer_throttle:` | `true`, `false` | Streaming mode options |
-| `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | `60_000` | Job lock timeout (ms) |
+| `job_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | `60_000` | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | `5_000` | Retry backoff delay (ms) |
-| `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | `2_000` | Delay after backpressure error (ms) |
+| `backpressure_delay` | A positive [duration](configuration.md#how-busybee-reads-durations) | `2_000` | Delay after backpressure error (ms) |
 | `complete_job_on_success` | Boolean | `true` | Auto-complete on success |
 | `strict_outputs` | Boolean | `Busybee.default_strict_outputs` (`true`) | Raise [`UndeclaredOutput`](#strict-output-validation) on undeclared return keys |
 | `shutdown_on` | Exception class(es) | `[]` | Exceptions that trigger shutdown |
@@ -915,6 +915,23 @@ workers:
   - NotifyCustomerWorker  # uses top-level defaults
 ```
 
+#### Values From the Environment
+
+Busybee renders the file through ERB before reading it, as Rails does for its own YAML, so a deployment can tune workers from `ENV` without a file per environment:
+
+```yaml
+max_jobs: <%= ENV.fetch("BUSYBEE_MAX_JOBS", 25) %>
+job_timeout: <%= ENV.fetch("BUSYBEE_JOB_TIMEOUT_MS", 120_000) %>
+
+workers:
+  - ProcessOrderWorker
+  <%- if ENV["SHIPPING_ENABLED"] == "true" -%>
+  - ShipOrderWorker
+  <%- end -%>
+```
+
+Durations here are milliseconds, as everywhere in this file: Ruby's `30.seconds` isn't available. Give `ENV.fetch` a default, too, since a variable that's missing without one stops the command the same way a bad value does.
+
 #### YAML Reference
 
 **Top-level keys** (apply to all workers unless overridden):
@@ -924,16 +941,16 @@ workers:
 | `worker_mode` | String | `polling`, `streaming`, or `hybrid` |
 | `max_jobs` | Positive Integer | Max jobs per polling request |
 | `request_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Long-poll timeout (ms) |
-| `max_poll_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
-| `job_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
+| `max_poll_backoff` | A positive [duration](configuration.md#how-busybee-reads-durations) | Longest pause between a hybrid worker's polls that find nothing (ms) |
+| `job_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | Job lock timeout (ms) |
 | `fail_job_backoff` | A [duration](configuration.md#how-busybee-reads-durations) | Retry backoff (ms) |
-| `backpressure_delay` | A [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
-| `shutdown_wait_timeout` | A [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
+| `backpressure_delay` | A positive [duration](configuration.md#how-busybee-reads-durations) | Delay after backpressure error (ms) |
+| `shutdown_wait_timeout` | A positive [duration](configuration.md#how-busybee-reads-durations) | How long a worker's stop may take once `perform` has finished, busybee's own handback work aside (ms); for the whole process, so top level only |
 | `buffer` | Boolean | Enable job buffering in streaming mode; off for `false` or `"false"`, on for any other value |
-| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false` in the same mapping, as in the [DSL](#buffer-throttle) |
+| `buffer_throttle` | A [duration](configuration.md#how-busybee-reads-durations), or Boolean | Job buffer delay (ms). `false` to disable; refused beside `buffer: false`, as in the [DSL](#buffer-throttle), including a worker's own `buffer_throttle` under a top-level `buffer: false` it doesn't override. A top-level `buffer_throttle` still applies to the workers that buffer when one sets `buffer: false` |
 | `workers` | Array | Worker class names, with optional per-worker overrides |
 
-`max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command with exit status 1 before any worker starts, logging the setting's own error (and the worker's name, in a `workers:` entry); an unknown key or a file that doesn't parse stops it the same way:
+`max_jobs`, `buffer_throttle` and the durations are read as their `Busybee.*` settings read them, so `"32"` is 32 and `"2000"` is 2,000 milliseconds, while `max_jobs: lots` or `job_timeout: 30 seconds` stops the command with exit status 1 before any worker starts, logging the setting's own error (and the worker's name, in a `workers:` entry); an unknown key, or a file that's missing or doesn't parse, stops it the same way:
 
 ```
 E, [2026-12-15T03:56:37.677118 #55298] ERROR -- : [busybee] Failed to load config file config/busybee.yml (ArgumentError: TunedWorker: job_timeout accepts a number, ActiveSupport::Duration, or numeric String, got non-numeric String "30 seconds")

@@ -67,7 +67,9 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - Fractions are kept, so `buffer_throttle: 0.1` means what it says
   - A `Duration` reaches the wire and the worker's backoff at its true length
 
-- **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds`, and still applies your value
+- **Worker YAML That Reads Your Environment** – `config/busybee.yml` runs through ERB first, as Rails' own YAML does, so one file serves every deployment: `max_jobs: <%= ENV.fetch("BUSYBEE_MAX_JOBS", 25) %>`
+
+- **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds` (in YAML, `30000`), and still applies your value
 
 - **A Warning When a Job Starts Past Its Lease** – A worker logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` for a job that waited longer than its `job_timeout`, behind its polled batch or in the buffer, so a worker falling behind its jobs shows in your logs; the job still runs
 
@@ -121,6 +123,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - A hybrid worker keeps working jobs from its stream while it backs off, including one started under backpressure
 - **Backoff and Retry Delays Wait the Length You Configured** – `backpressure_delay` waits milliseconds, not seconds; `grpc_retry_delay` and `buffer_throttle` honor a `Duration`; a sub-second `Duration` no longer rounds to zero
 - **A Failed Job Waits the Backoff You Configured** – Automatic failures and `fail!` (from `perform` or a hook) now send the worker's `fail_job_backoff`, YAML top-level and per-worker values included; `fail!` had sent the gem default even over the DSL's. A `backoff:` you pass still wins
+- **`with_each_job` Fetches the Batch Size You Configured** – Without `max_jobs:`, it asks for `Busybee.default_max_jobs`, not a fixed 25
 - **Extending a Job's Lock in a Test Accepts a Duration** – The testing module's `update_timeout(5.minutes)` asks for five minutes
 - **Job Matchers Accept a Regexp or Any Matcher** – In `have_received_variables` and `have_received_headers`
 - **Workflow Tests Leave No Instance Behind, Nested or Not** – Each `with_process_instance` cancels its own instance and restores the outer one; `assert_process_completed!` outside one raises `Busybee::Testing::NoCurrentProcessInstance`
@@ -135,7 +138,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Rails Settings Apply Whichever Loads First** – The Railtie loads whether busybee or Rails is required first; set `config.x.busybee` in `config/application.rb` or `config/environments/*.rb`, not an initializer
 - **Rails Config No Longer Overwrites Settings It Doesn't Mention** – Including `cluster_address`, `worker_name` and a logger set before Rails boots (`nil` included); a blank value counts as unset
 - **`"false"` Turns a Toggle Off** – In `config.x.busybee` and YAML's `buffer`, so a value from `ENV` reads as you meant it
-- **YAML Settings Are Checked Like Every Other Setting** – A bad `max_jobs`, `buffer_throttle` or duration stops `busybee` at start, naming the setting, instead of a worker that polls for nothing or a 30 ms lock; `polling max_jobs:` in a worker class is checked the same way
+- **YAML Settings Are Checked Like Every Other Setting** – A bad `max_jobs`, `buffer_throttle` or duration stops `busybee` at start, naming the setting, instead of a worker that polls for nothing or a 30 ms lock, and a file that's missing or doesn't parse logs why the same way; `polling max_jobs:` in a worker class is checked the same way
 - **A Refused `--log-format` or `--worker-mode` Says Which** – `--log-format xml` or `-m pumping` logs `Failed to apply --log-format` (or `--worker-mode`) with the reason, then exits with status 1
 - **A Rails App That Fails to Boot Stops the `busybee` Command** – It logs why and exits with status 1; `busybee` logs from its first line, to stdout until your app's logger takes over
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
@@ -158,6 +161,13 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
   - `Busybee.default_job_request_timeout` → `Busybee.default_polling_request_timeout`
   - Worker DSL and YAML `backoff` → `fail_job_backoff`
   - In Rails, `config.x.busybee.grpc_retry_delay_ms`, `default_job_lock_timeout` and `default_job_request_timeout` log a warning naming the new key; the default applies until you rename them
+- **Durations Refuse a Negative, and a Zero Where It Would Mean No Wait at All** – A negative duration raises `ArgumentError` wherever you set it (setters, `config.x.busybee`, the worker DSL, YAML), except Zeebe's own `request_timeout`, so a typo'd sign can't turn a retry delay into an error or backpressure into a tight loop:
+  - `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings (`false` still turns keepalive off), where it would mean a lease, a pause or a grace period of nothing; in specs that skipped the backpressure wait with `0`, use `1`
+  - `"-1"` reads as `-1`, so `request_timeout` takes it from `ENV` too
+- **A Misspelled `credential_type` or `log_format` Raises** – A value outside the set raises `ArgumentError` naming the valid values, instead of warning and keeping the previous value. Fix the spelling where it's set:
+  - `Busybee.credential_type = :tsl` or `log_format = "jsn"` raises where you assign it
+  - `config.x.busybee.credential_type` or `log_format` stops the Rails boot, naming the key
+  - `BUSYBEE_CREDENTIAL_TYPE` raises when busybee builds its first `Busybee::Client`: as the `busybee` command starts its workers, or in a Rails app, at the app's first client (at boot, if `config.x.busybee` sets credential parameters)
 - **Unknown Rails Settings Stop the Boot** – A `config.x.busybee` key Busybee doesn't read, a typo say, raises `ArgumentError` naming it, instead of leaving that setting on its default
 - **Accepted Configuration Values Have One Home** – `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` → `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols
 - **`busybee` Flags Give Way to Your App's Own Configuration** – `--cluster-address`, `--worker-name` and `--log-format` apply only where your app sets nothing

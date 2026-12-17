@@ -486,6 +486,17 @@ RSpec.describe Busybee::Client::JobOperations do
       )
     end
 
+    it "uses configured default_max_jobs" do
+      Busybee.default_max_jobs = 7
+      allow(stub).to receive(:activate_jobs).and_return(responses)
+
+      client.with_each_job("test-job") { |_job| }
+
+      expect(stub).to have_received(:activate_jobs).with(having_attributes(maxJobsToActivate: 7))
+    ensure
+      Busybee.default_max_jobs = nil
+    end
+
     it "accepts custom max_jobs parameter" do
       allow(stub).to receive(:activate_jobs).and_return(responses)
 

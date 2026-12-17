@@ -155,7 +155,7 @@ RSpec.describe "a hybrid worker polling for the whole of its run", :gateway do #
       let(:max_poll_backoff) { 4_000 }
 
       it "leaves the pause between empty polls where it was" do
-        worker_class.backpressure_delay 0
+        worker_class.backpressure_delay 1
         refused = false
         gateway.on(:activate_jobs) do
           poll_times << now

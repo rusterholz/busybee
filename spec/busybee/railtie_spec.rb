@@ -138,6 +138,12 @@ RSpec.describe "Busybee::Railtie", :rails do
         configure_and_initialize
         expect(Busybee.log_format).to eq(:text)
       end
+
+      it "stops the boot on a format outside its set, naming the key" do
+        expect { configure_and_initialize(log_format: "jsn") }.to raise_error(
+          ArgumentError, 'config.x.busybee.log_format must be one of :text, :json, got "jsn"'
+        )
+      end
     end
 
     describe "cluster_address" do
@@ -221,6 +227,13 @@ RSpec.describe "Busybee::Railtie", :rails do
       it "leaves nil when not configured" do
         configure_and_initialize
         expect(Busybee.instance_variable_get(:@credential_type)).to be_nil
+      end
+
+      it "stops the boot on a type outside its set, naming the key" do
+        expect { configure_and_initialize(credential_type: :tsl) }.to raise_error(
+          ArgumentError,
+          "config.x.busybee.credential_type must be one of :insecure, :tls, :oauth, :camunda_cloud, got :tsl"
+        )
       end
     end
 
