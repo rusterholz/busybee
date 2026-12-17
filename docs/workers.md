@@ -475,7 +475,7 @@ To opt out everywhere, set [`Busybee.default_strict_outputs = false`](configurat
 
 #### When Outputs Are Checked
 
-When busybee completes the job for you, both checks run on the Hash `perform` returns, the moment it returns, while your [`around_perform`](hooks.md) middleware is still open. A violation is raised there as if `perform` had raised it on its last line: the middleware's code after `perform.call` doesn't run, a transaction middleware rolls back rather than committing, and the job fails, spending a retry like any other error. Middleware that rescues the error doesn't change the outcome: the job still fails, unless the middleware resolves the job itself (see [Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
+When busybee completes the job for you, both checks run on the Hash `perform` returns, the moment it returns, while your [`around_perform`](hooks.md) middleware is still open. A violation is raised there as if `perform` had raised it on its last line: the middleware's code after `perform.call` doesn't run, a transaction middleware rolls back rather than committing, and the job fails, spending a retry like any other error. Middleware that rescues the error doesn't change the outcome: the job still fails, unless the middleware fails it or throws a BPMN error itself (see [Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
 
 Validation runs on automatic completion and on `complete!`, whether you call the worker's or the job's; see [Direct Job Access](#direct-job-access) for the one case it can't, a job with no worker attached.
 
