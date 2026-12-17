@@ -110,8 +110,8 @@ module Busybee
 
         # Observing links: a hook raising or not yielding must not stop the hooks
         # below it or the core. A link classifies only its own error; one passing
-        # through on the way up belongs to whoever raised it. A stop from below
-        # leaves every link, swallowed or raised over.
+        # through on the way up belongs to whoever raised it. A stop or a fire
+        # alarm from below leaves every link, swallowed or raised over.
         def build_safe(hooks, target, core)
           hooks.reverse.inject(classifying(core, target)) do |next_link, hook|
             safe_link(next_link, hook, target)
@@ -124,7 +124,7 @@ module Busybee
             descent = Descent.new(false)
             continuation = continuation(next_link, hook, target, descent)
             call_safe(hook, target, continuation, descent)
-            raise descent.error if descent.error.is_a?(Busybee::Worker::Shutdown) # swallowed, it still leaves
+            raise descent.error if descent.error && !descent.error.is_a?(StandardError) # swallowed, it still leaves
 
             continuation.call unless descent.called # a swallowed pre-yield error must not cancel downstream
             descent.value

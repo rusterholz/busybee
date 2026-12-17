@@ -283,7 +283,7 @@ C15. Continuing `Worker.perform_job(job)`:
     - HOOKS: `after_perform` via `Hooks.run(:after_perform, job)`. Fires whenever `perform_started_at` is set: an `ensure` on perform-plus-auto-resolution, so it runs here whether `attempt_auto_fail` succeeded or its GRPC also failed (C12). When the job is `:ready` it still carries the error captured in C10 **and is still resolvable**, which is the case the hook exists to reach. Errors from the hook propagate out of `run_perform_envelope` into `perform_job`'s outer rescue, which routes them back through `handle_perform_exception`, so a hook error against an unresolved job autofails it, and against a resolved one is logged via `log_post_resolution_error` without re-resolving. A `Shutdown` passes straight through that rescue untouched, so an escalation on its way out is not re-reported as a second error.
 
 C16. Continuing `Runner#execute_job(job)`:
-  - If a `Shutdown` left `perform_job` (escalated in C12, or re-raised or wrapped in C14), it propagates through the `around_job_execution` chain. The chain is `safe: true`, but `safe:` governs *hook* errors only: an error arriving from below a link is marked on the way up and re-raised untouched, and the shared policy re-raises `Shutdown` in any case. A middleware that rescues the Shutdown, or raises its own error over it, doesn't keep it: the link raises it once the hook returns. The Shutdown therefore bubbles out of `Runner#execute_job` after the ensure block completes, and so does anything else that escapes `perform_job`. The chain's innermost boundary still classifies what passes through it: an escaping error matching `shutdown_on` becomes a `Shutdown` there even when no hook is registered.
+  - If a `Shutdown` left `perform_job` (escalated in C12, or re-raised or wrapped in C14), it propagates through the `around_job_execution` chain. The chain is `safe: true`, but `safe:` governs *hook* errors only: an error arriving from below a link is marked on the way up and re-raised untouched, and the shared policy re-raises `Shutdown` in any case. A middleware that rescues the Shutdown, or raises its own ordinary error over it, doesn't keep it: the link raises it once the hook returns. The Shutdown therefore bubbles out of `Runner#execute_job` after the ensure block completes, and so does anything else that escapes `perform_job`. The chain's innermost boundary still classifies what passes through it: an escaping error matching `shutdown_on` becomes a `Shutdown` there even when no hook is registered.
   - Otherwise: HOOKS: Continuing `around_job_execution` middleware, portions after yield (safe: errors are logged and swallowed).
   - execute_job's ensure block (runs regardless of whether Shutdown bubbled):
     - TIMESTAMP: `executed_at`.
@@ -718,7 +718,7 @@ TIMESTAMP: perform_finished_at
 -- error NOT captured to Job (perform_and_resolve's rescue StandardError, Shutdown does NOT match) --
 -- autofail NOT attempted (handle_perform_exception did not run) --
 HOOK: after_perform (contained behind the in-flight error; the ensure runs for a non-StandardError too; job is :ready with no error captured)
--- around_job_execution post-yield NOT run (build_safe's rescue is StandardError-only) --
+-- around_job_execution post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- fire alarm raised (exit immediately) --
 TIMESTAMP: executed_at
 -- on_job_executed NOT fired (the alarm is up) --
@@ -735,7 +735,7 @@ TIMESTAMP: executed_at
   - The error reaches `perform_and_resolve`'s `rescue StandardError, Shutdown` and **does NOT match**. EARLY ERROR CAPTURE does not run; `attempt_auto_fail` does not run; the `Shutdown.triggered_by?` check at C14 is unreachable. The Job's error axis stays unset; the result axis stays unset (perform raised before `job._record_result` ran).
   - `run_perform_envelope`'s ensure block:
     - HOOK: `after_perform` **fires**. A Ruby `ensure` runs for a non-`StandardError` too, and `perform_started_at` is set. The Job it receives is `:ready` with neither axis set, since the capture at C10 was never reached. It runs contained behind the in-flight error (`fire_after_perform` with `unwinding:` set): an error or `Shutdown` it raises is logged, and the poison pill carries on, never turned into an ordinary reported failure.
-  - MIDDLEWARE: `around_job_execution` finish (safe) does NOT run. `Chain.build_safe`'s `rescue StandardError` does NOT match; non-`StandardError` propagates through.
+  - MIDDLEWARE: `around_job_execution` finish (safe) does NOT run. `Chain.build_safe`'s `rescue StandardError` does NOT match; non-`StandardError` propagates through. A middleware that rescues it still sees it leave its link once it returns, as a `Shutdown` from below does, and one raising its own ordinary error over it has that error logged.
   - `execute_job`'s ensure block (always runs):
     - The in-flight error pulls the fire alarm, so it is raised here, the first runner code it passes.
     - TIMESTAMP: `executed_at`.

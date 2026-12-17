@@ -114,6 +114,20 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
           end
         end.to raise_error(Busybee::Worker::Shutdown, /replica lag/)
       end
+
+      it "raises a fire alarm from the block past an around_job_execution that rescues it" do
+        Busybee.around_job_execution do |_job, perform|
+          perform.call
+        rescue Exception # rubocop:disable Lint/RescueException
+          nil
+        end
+
+        expect do
+          fire_busybee_hooks(:around_job_execution, build_test_job(type: "fired")) do
+            raise NotImplementedError, "out of luck"
+          end
+        end.to raise_error(NotImplementedError, "out of luck")
+      end
     end
 
     describe "around a continuation" do

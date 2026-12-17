@@ -350,6 +350,45 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
     end
   end
 
+  describe "a fire alarm from below, rescued in observing middleware" do
+    def rescuing_everything(type, **filters)
+      Busybee.public_send(type, **filters) do |_carrier, continuation|
+        continuation.call
+      rescue Exception # rubocop:disable Lint/RescueException
+        nil
+      end
+    end
+
+    # Two jobs through one worker, rescuing what ends the run.
+    def run_until_alarm(klass, client: build_test_client)
+      worker = start_test_worker(klass, client: client)
+      jobs = Array.new(2) { |i| build_test_job(type: "hook_errors", client: client, key: 100 + i) }
+      error = nil
+      begin
+        worker.activate(jobs)
+      rescue NotImplementedError => e
+        error = e
+      end
+      [error&.message, worker.stop_reason, jobs.map(&:status), Busybee::Runner.exit_immediately_reason]
+    end
+
+    it "unwinds as itself when perform raised it, ending the run" do
+      rescuing_everything(:around_job_execution)
+
+      expect(run_until_alarm(worker_class { raise NotImplementedError, "out of luck" })).
+        to eq(["out of luck", :crash, %i[ready ready], :crash])
+    end
+
+    it "unwinds as itself when an inner around_call raised it, with the call never sent" do
+      rescuing_everything(:around_call, rpc: :complete_job)
+      Busybee.around_call(rpc: :complete_job) { raise NotImplementedError, "out of luck" }
+      client = build_test_client
+
+      expect(run_until_alarm(worker_class, client: client)).to eq(["out of luck", :crash, %i[ready ready], :crash])
+      expect(client.received(:complete_job)).to be_empty
+    end
+  end
+
   describe "a Shutdown from before_perform" do
     it "fails the job at hand, spending a retry, and hands the rest back" do
       Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag" }
