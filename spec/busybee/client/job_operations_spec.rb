@@ -323,6 +323,33 @@ RSpec.describe Busybee::Client::JobOperations do
       expect { client.update_job_timeout(123456) }.to raise_error(ArgumentError)
     end
 
+    it "takes a numeric String, as a duration setting does" do
+      allow(stub).to receive(:update_job_timeout).and_return(response)
+
+      client.update_job_timeout(123456, "120000")
+
+      expect(stub).to have_received(:update_job_timeout).with(having_attributes(timeout: 120_000))
+    end
+
+    # Each would otherwise reach the wire as 0 or below, ending the job's lease at once.
+    [nil, "abc", -5, 0].each do |bad|
+      it "refuses #{bad.inspect}, sending nothing" do
+        allow(stub).to receive(:update_job_timeout).and_return(response)
+
+        expect { client.update_job_timeout(123456, bad) }.to raise_error(ArgumentError, /job_timeout/)
+        expect(stub).not_to have_received(:update_job_timeout)
+      end
+    end
+
+    it "warns of a likely units slip, then sends it" do
+      allow(stub).to receive(:update_job_timeout).and_return(response)
+
+      lines = capture_busybee_log { client.update_job_timeout(123456, 30) }
+
+      expect(lines).to contain_exactly(/\AWARN \[busybee\] job_timeout: 30ms seems unusually small/)
+      expect(stub).to have_received(:update_job_timeout).with(having_attributes(timeout: 30))
+    end
+
     it "supports timeout as Duration object" do
       allow(stub).to receive(:update_job_timeout).and_return(response)
 

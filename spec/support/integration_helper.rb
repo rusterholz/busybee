@@ -6,6 +6,7 @@
 
 require "json"
 require "net/http"
+require "time"
 require "webmock"
 
 require "busybee"
@@ -16,14 +17,18 @@ module IntegrationHelpers
   # BUSYBEE_SPEC_REST_ADDRESS points elsewhere.
   INCIDENT_SEARCH_URI = URI("#{ENV.fetch('BUSYBEE_SPEC_REST_ADDRESS', 'http://localhost:8088').chomp('/')}/v2/incidents/search")
   WEBMOCK_NET_SETTINGS = %i[allow_net_connect allow_localhost allow net_http_connect_on_start].freeze
+  INCIDENT_RECENCY_SECONDS = 120 # far longer than a spec takes, far shorter than an engine reset
 
   # A process instance's incidents, as the REST API's search items. Incidents
   # reach the search through secondary storage, about a second behind the
   # engine, so this waits for the first to appear; [] once timeout passes.
+  # Only recent ones: secondary storage can outlive a reset engine, whose new
+  # instances reuse old keys.
   def incidents_for(process_instance_key, timeout: 20)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+    since = Time.now - INCIDENT_RECENCY_SECONDS
     loop do
-      items = search_incidents(process_instance_key)
+      items = search_incidents(process_instance_key).select { |item| Time.iso8601(item["creationTime"]) >= since }
       return items if items.any? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
       sleep 0.25

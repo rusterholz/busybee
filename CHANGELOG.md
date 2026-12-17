@@ -71,6 +71,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds` (in YAML, `30000`), and still applies your value
 
+- **A Failed Job Comes Back for Its Remaining Retries** – When `perform` raises, or a worker or hook calls `fail!` without `retries:`, busybee sends one fewer retry than the job has, down to 0, so the job is tried again until its BPMN `retries` run out instead of raising an incident on the first failure; pass `retries:` to set the count yourself. `Client#fail_job` without `retries:` still sends 0
+
 - **A Warning When a Job Starts Past Its Lease** – A worker logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` for a job that waited longer than its `job_timeout`, behind its polled batch or in the buffer, so a worker falling behind its jobs shows in your logs; the job still runs
 
 - **The Client, Right From `perform`** – `client` (delegating to `job.client`) makes any other gRPC call from inside your worker
@@ -144,6 +146,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Empty Environment Variables Count as Unset** – `CLUSTER_ADDRESS`, `BUSYBEE_WORKER_NAME`, `BUSYBEE_CREDENTIAL_TYPE`, the credential variables and `BUSYBEE_SKIP_RAILS`
 - **A Configured Cluster Address Wins Over `CLUSTER_ADDRESS`** – `Busybee.cluster_address` or `--cluster-address` takes precedence; `CLUSTER_ADDRESS` still applies when neither is set
 - **Credentials Can Be Built by Hand** – `Busybee::Credentials::Insecure`, `TLS`, `OAuth` and `CamundaCloud` are available after `require "busybee"`, so `Credentials::TLS.new(...)` works without a `NameError`
+- **OAuth Tokens Refresh When Your Identity Provider Says, on Rails 7.0 Too** – On ActiveSupport 7.0, the first token is refreshed by its `expires_in`, as every later one is, instead of being kept for 50 minutes, so a token issued for five minutes is never sent after it expires
 - **Processes Named in Any Language Deploy** – `Client#deploy_process` and the testing module's `deploy_process` accept BPMN with umlauts, accents or the typographic quotes and dashes Modeler writes, instead of raising `Encoding::UndefinedConversionError`; in the testing module, a process id outside ASCII comes back equal to the one in your file, and works as a `uniquify:` id
 - **JSON Logs Work on json 3 Without Rails** – A service on ActiveSupport 8.0 or older with json 3 gets its JSON log lines, not a `[busybee] Failed to log …` notice on stderr for each one
 
@@ -164,6 +167,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 - **Durations Refuse a Negative, and a Zero Where It Would Mean No Wait at All** – A negative duration raises `ArgumentError` wherever you set it (setters, `config.x.busybee`, the worker DSL, YAML), except Zeebe's own `request_timeout`, so a typo'd sign can't turn a retry delay into an error or backpressure into a tight loop:
   - `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings (`false` still turns keepalive off), where it would mean a lease, a pause or a grace period of nothing; in specs that skipped the backpressure wait with `0`, use `1`
   - `"-1"` reads as `-1`, so `request_timeout` takes it from `ENV` too
+  - `job.update_timeout`, in a worker or on a job from `activate_job`, and `Client#update_job_timeout` check their timeout as `job_timeout` is: `nil`, `0`, a negative or a non-numeric String raises instead of ending the job's lock at once, and `job.update_timeout("120000")` now works
 - **A Misspelled `credential_type` or `log_format` Raises** – A value outside the set raises `ArgumentError` naming the valid values, instead of warning and keeping the previous value. Fix the spelling where it's set:
   - `Busybee.credential_type = :tsl` or `log_format = "jsn"` raises where you assign it
   - `config.x.busybee.credential_type` or `log_format` stops the Rails boot, naming the key

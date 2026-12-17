@@ -259,7 +259,7 @@ RSpec.describe "a Shutdown on its way to the runner" do # rubocop:disable RSpec/
           aggregate_failures do
             expect([outcome[:reason], outcome[:raised]&.cause]).to match([:unhealthy, an_instance_of(IOError)])
             expect(errors).to match([an_instance_of(IOError)])
-            expect(log.grep(/Failed to fail shutdown_propagation job #1, will time out/).size).to eq(1)
+            expect(log.grep(/Failed to fail shutdown_propagation job #1, left to time out/).size).to eq(1)
           end
         end
       end

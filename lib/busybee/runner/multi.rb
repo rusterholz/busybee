@@ -159,7 +159,7 @@ module Busybee
       def record_child_failure(runner, error)
         @thread_error.update { |prev| prev || error }
         name = runner_worker_name(runner)
-        Logging.error("Stopping all workers after #{name} failed", error: error)
+        Logging.error("Stopping all workers after #{name} failed", runner.lifecycle_carrier, error: error)
       end
 
       # Not #kill!: its @thread_pool.kill would end this very pool thread

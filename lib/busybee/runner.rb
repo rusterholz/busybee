@@ -89,6 +89,12 @@ module Busybee
       @stop_announced.set # a teardown waiting on another thread's T1 goes on
     end
 
+    protected
+
+    # A status snapshot for a lifecycle line, unless there is no worker to describe
+    # or the process may be out of memory. Multi logs a child's fatal error with it.
+    def lifecycle_carrier = (worker_status unless @worker_class.nil? || exit_immediately?)
+
     class << self
       # Resolves worker mode and returns the matching runner. Mode precedence,
       # lowest first: Busybee.default_worker_mode, the worker DSL's worker_mode,
@@ -151,10 +157,6 @@ module Busybee
     def worker_mode = @runtime_config&.worker_mode
     def logged_worker_name = @worker_class&.name || "(anonymous worker)"
     def logged_job_type = @worker_class&.configuration&.job_type
-
-    # A status snapshot for a lifecycle line, unless there is no worker to describe
-    # or the process may be out of memory.
-    def lifecycle_carrier = (worker_status unless @worker_class.nil? || exit_immediately?)
 
     # The fetch/process loop, filling run!'s body between T0 and the ensure.
     def run_loop = raise(NotImplementedError)

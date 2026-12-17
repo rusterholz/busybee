@@ -56,10 +56,10 @@ module Busybee
         value.is_a?(ActiveSupport::Duration) ? value.to_f : value / 1000.0
       end
 
-      # Validating form for config surfaces: the value to assign, or ArgumentError
-      # (the worker DSL rewraps it). Fractions survive to truncate at the wire, so
-      # one contract covers a job timeout and buffer_throttle's sub-millisecond
-      # values. A Duration answers is_a?(Numeric) truthfully enough here.
+      # Validating form for a duration from config or a call that sends one: the value
+      # to use, or ArgumentError (the worker DSL rewraps it). Fractions survive to
+      # truncate at the wire, so one contract covers a job timeout and buffer_throttle's
+      # sub-millisecond values. A Duration answers is_a?(Numeric) truthfully enough here.
       # surface: :yaml for a value read from YAML, whose units-slip remedy can't be 30.seconds.
       def validate!(name, value, surface: :ruby)
         valid = numeric(name, value)

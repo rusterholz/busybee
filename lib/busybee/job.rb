@@ -97,7 +97,7 @@ module Busybee
     # High-cardinality projection of the job's state. Strict superset of
     # context_tags: each component's logging_context contains everything its
     # context_tags does plus additional unbounded-dimension values. Job prepends
-    # the override-aware values it owns (see owned_logging_context).
+    # the values it owns (see owned_logging_context).
     def logging_context
       owned_logging_context.
         merge(payload.logging_context).
@@ -208,13 +208,15 @@ module Busybee
 
     # Update the timeout for this job.
     #
-    # @param duration [Integer, ActiveSupport::Duration] New timeout in milliseconds
+    # @param duration [Integer, ActiveSupport::Duration, String] New timeout in milliseconds
     # @return [Object] Response from update_job_timeout operation
+    # @raise [ArgumentError] unless duration is a positive number, Duration or numeric String
     # @raise [Busybee::GRPC::Error] if the update fails
     def update_timeout(duration)
-      duration_seconds = Busybee::Durations.seconds_from(duration)
-      correlated { @client.update_job_timeout(key, duration) }.
-        tap { @deadline_override = (Time.now.utc + duration_seconds).freeze }
+      correlated { @client.update_job_timeout(key, duration) }.tap do
+        sent_ms = Busybee::Durations.milliseconds_from(duration) # what the client sent, once it checked duration
+        @deadline_override = (Time.now.utc + Busybee::Durations.seconds_from(sent_ms)).freeze
+      end
     end
 
     # Update the priority of this job (Camunda 8.10+).
@@ -239,9 +241,11 @@ module Busybee
 
     attr_reader :activation, :resolution
 
+    # logging_context's share that only the Job can give: its own overrides, and the
+    # container's worker_name, logging-only as on a worker's lines.
     def owned_logging_context
       { retries: retries, deadline: deadline, priority: priority,
-        process_instance_business_id: process_instance_business_id }.compact
+        process_instance_business_id: process_instance_business_id, worker_name: worker_name }.compact
     end
 
     # The attached worker's output contract, on the vars passed and on a recorded result (what's sent).
@@ -294,7 +298,7 @@ module Busybee
     # worker owns it. A bare fail! decrements the current count; an explicit
     # retries: (incl. 0) sets it outright. Either way #retries mirrors it after.
     def next_retries(explicit)
-      explicit || ((@retries_override || payload.retries) - 1)
+      explicit || [(@retries_override || payload.retries) - 1, 0].max # a job arriving with 0 sends 0, not -1
     end
 
     # Stamp resolved_at and advance Resolution to its terminal status (fire-once);

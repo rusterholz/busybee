@@ -150,14 +150,16 @@ module Busybee
         self
       end
 
-      # Update the job's timeout.
+      # Update the job's timeout, checked as Busybee::Client#update_job_timeout checks it.
       #
-      # @param timeout [Integer, ActiveSupport::Duration] new timeout
+      # @param timeout [Integer, ActiveSupport::Duration, String] new timeout
       # @return [self]
+      # @raise [ArgumentError] before anything is sent, unless timeout is a positive
+      #   number, Duration or numeric String
       def update_timeout(timeout)
         request = Busybee::GRPC::UpdateJobTimeoutRequest.new(
           jobKey: key,
-          timeout: Busybee::Durations.milliseconds_from(timeout)
+          timeout: Busybee::Durations.milliseconds_from(Busybee::Durations.validate!(:job_timeout, timeout))
         )
         client.update_job_timeout(request)
         self

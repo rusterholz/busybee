@@ -128,7 +128,7 @@ RSpec.describe Busybee::Worker do
           lines = capture_busybee_log { expect { performing_worker.perform_job(job) }.not_to raise_error }
 
           expect(lines).to contain_exactly(
-            /\AWARN \[busybee\] Failed to complete test job #123456, will time out and retry \(Busybee::GRPC::Error: [^()]*\(connection lost\)\)\z/ # rubocop:disable Layout/LineLength
+            /\AWARN \[busybee\] Failed to complete test job #123456, left to time out \(Busybee::GRPC::Error: [^()]*\(connection lost\)\)\z/ # rubocop:disable Layout/LineLength
           )
         end
 
@@ -214,7 +214,7 @@ RSpec.describe Busybee::Worker do
         lines = capture_busybee_log { expect { worker.perform_job(job) }.not_to raise_error }
 
         expect(lines).to contain_exactly(
-          /\AWARN \[busybee\] Failed to fail test job #42, will time out and retry \(Busybee::GRPC::Error: [^()]*\(connection lost\)\)\z/ # rubocop:disable Layout/LineLength
+          /\AWARN \[busybee\] Failed to fail test job #42, left to time out \(Busybee::GRPC::Error: [^()]*\(connection lost\)\)\z/ # rubocop:disable Layout/LineLength
         )
       end
 
@@ -253,6 +253,107 @@ RSpec.describe Busybee::Worker do
         expect(job.error).to be_a(RuntimeError)
         expect(job.error.message).to eq("boom")
         expect(job).to be_ready
+      end
+    end
+
+    # The operator's next move depends on where the warning says the job went.
+    context "when a resolution call fails, saying where the job goes next" do
+      around { |example| isolate_busybee_hooks { example.run } }
+
+      let(:raising_worker) do
+        stub_const("RaisingWorker", Class.new(described_class) do
+          define_method(:perform) do
+            raise "boom"
+          end
+        end)
+      end
+
+      def warning_for(worker, rpc:, status: GRPC::Unavailable, mode: nil, details: "refused")
+        failing = build_test_client.on(rpc) { raise status, details }
+        worker_status = build_test_worker_status(worker_class: worker, worker_mode: mode) if mode
+        job = build_test_job(key: 7, client: failing, worker_status: worker_status)
+        capture_busybee_log { worker.perform_job(job) }.grep(/\AWARN/).sole
+      end
+
+      { polling: ", left to time out and be polled again (",
+        hybrid: ", left to time out and be polled again (",
+        streaming: ", left to time out, must be polled for (" }.each do |mode, said|
+        it "says a #{mode} worker's job #{said.delete_prefix(', ').delete_suffix(' (')}" do
+          expect(warning_for(performing_worker, rpc: :complete_job, mode: mode)).
+            to start_with("WARN [busybee] Failed to complete test job #7#{said}")
+          expect(warning_for(raising_worker, rpc: :fail_job, mode: mode)).
+            to start_with("WARN [busybee] Failed to fail test job #7#{said}")
+        end
+      end
+
+      it "says the engine no longer has a job it answers NOT_FOUND for, in any mode" do
+        %i[polling streaming].each do |mode|
+          expect(warning_for(performing_worker, rpc: :complete_job, status: GRPC::NotFound, mode: mode)).
+            to start_with("WARN [busybee] Failed to complete test job #7, which the engine no longer has (")
+          expect(warning_for(raising_worker, rpc: :fail_job, status: GRPC::NotFound, mode: mode)).
+            to start_with("WARN [busybee] Failed to fail test job #7, which the engine no longer has (")
+        end
+      end
+
+      context "when the engine refuses it with FAILED_PRECONDITION" do
+        # The details Camunda 8.10.9 sends, verbatim.
+        def refused(command, reason)
+          "Command '#{command}' rejected with code 'INVALID_STATE': Expected to #{reason}"
+        end
+
+        def warning_on(worker, rpc:, details:, mode: :polling)
+          warning_for(worker, rpc: rpc, status: GRPC::FailedPrecondition, mode: mode, details: details)
+        end
+
+        let(:resolved) { ", which another activation already resolved (" }
+        let(:business_id) { ", which can't be completed with that business ID (" }
+
+        it "says another activation resolved a job the engine has in another state, in any mode" do
+          %i[polling streaming].each do |mode|
+            completing = refused("COMPLETE", "complete job with key '7', but it is in state 'FAILED'")
+            failing = refused("FAIL", "fail job with key '7', but it is in state 'ERROR_THROWN'")
+            expect(warning_on(performing_worker, rpc: :complete_job, details: completing, mode: mode)).
+              to start_with("WARN [busybee] Failed to complete test job #7#{resolved}")
+            expect(warning_on(raising_worker, rpc: :fail_job, details: failing, mode: mode)).
+              to start_with("WARN [busybee] Failed to fail test job #7#{resolved}")
+          end
+        end
+
+        it "says a job can't be completed with the business ID its instance already has" do
+          details = refused("COMPLETE", "assign a business id to process instance with key '9', " \
+                                        "but it already has a business id assigned")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7#{business_id}")
+        end
+
+        it "says a call activity's child job can't be completed with a business ID" do
+          details = refused("COMPLETE", "assign a business id to process instance with key '9', but it is a " \
+                                        "child process instance; a business id can only be assigned to root " \
+                                        "process instances")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7#{business_id}")
+        end
+
+        it "says where the job goes by its mode when the engine's reason is one it doesn't recognize" do
+          details = refused("COMPLETE", "do something busybee has never seen")
+          expect(warning_on(performing_worker, rpc: :complete_job, details: details)).
+            to start_with("WARN [busybee] Failed to complete test job #7, left to time out and be polled again (")
+        end
+      end
+
+      # hooks.md's after_perform backstop, after a failed auto-complete: two lines that agree.
+      it "logs one coherent pair when the after_perform backstop then fails the job" do
+        Busybee.after_perform { |job| job.fail!(job.error || "worker never resolved this job") if job.ready? }
+        client = build_test_client.on(:complete_job) { raise GRPC::Unavailable, "connection lost" }
+        job = build_test_job(key: 7, client: client,
+                             worker_status: build_test_worker_status(worker_class: performing_worker))
+
+        lines = capture_busybee_log(level: Logger::INFO) { performing_worker.perform_job(job) }
+
+        left = "WARN [busybee] Failed to complete test job #7, left to time out and be polled again ("
+        failed = "INFO [busybee] Failed test job #7, 2 retries left (Busybee::GRPC::Error:"
+        expect(lines).to match([start_with(left), start_with(failed)])
+        expect(job).to be_failed
       end
     end
 
@@ -900,6 +1001,13 @@ RSpec.describe Busybee::Worker do
     it "raises NotImplementedError by default" do
       instance = minimal_worker.new(job)
       expect { instance.perform }.to raise_error(NotImplementedError, /perform/)
+    end
+
+    it "names an anonymous worker class by its inspect" do
+      anonymous = Class.new(described_class)
+
+      expect { anonymous.new(job).perform }.
+        to raise_error(NotImplementedError, /\A#<Class:0x\h+> must implement `perform`\z/)
     end
 
     it "can be overridden in subclasses" do
@@ -1571,7 +1679,7 @@ RSpec.describe Busybee::Worker do
       # The four :ready shapes: perform ran, the engine was never told.
       it "fires when autofail's own GRPC call failed, with the job still :ready" do
         allow(Busybee).to receive(:logger).and_return(instance_double(Logger, warn: nil))
-        allow(client).to receive(:fail_job).and_raise(GRPC::Unavailable, "connection lost")
+        job = build_test_job(client: build_test_client.on(:fail_job) { raise GRPC::Unavailable, "connection lost" })
         received = []
         Busybee.after_perform { |j| received << j }
         worker = stub_const("AfterFailingGrpcWorker", Class.new(Busybee::Worker) do
@@ -1587,14 +1695,14 @@ RSpec.describe Busybee::Worker do
 
       it "fires when auto-complete's own GRPC call failed" do
         allow(Busybee).to receive(:logger).and_return(instance_double(Logger, warn: nil))
-        allow(client).to receive(:complete_job).and_raise(GRPC::Unavailable, "connection lost")
+        job = build_test_job(client: build_test_client.on(:complete_job) { raise GRPC::Unavailable, "connection lost" })
         received = []
         Busybee.after_perform { |j| received << j.status }
 
         performing_worker.perform_job(job)
 
         expect(received).to eq([:ready])
-        expect(job.error).to be_a(GRPC::Unavailable)
+        expect(job.error).to be_a(Busybee::GRPC::Error).and(have_attributes(grpc_status: :unavailable))
       end
 
       it "fires when perform hands resolution to something else" do
@@ -1759,7 +1867,7 @@ RSpec.describe Busybee::Worker do
       # The operator's next move depends on this sentence. A job the engine has
       # already been told about is not coming back, and saying otherwise sends
       # them looking for a redelivery that will never arrive.
-      it "never says a job that resolved before the raise will time out and retry" do
+      it "never says a job that resolved before the raise was left to time out" do
         worker = stub_const("ResolvedThenRaisingWorker", Class.new(Busybee::Worker) do
           strict_outputs false
           define_method(:perform) do
@@ -1771,7 +1879,7 @@ RSpec.describe Busybee::Worker do
         lines = capture_busybee_log { worker.perform_job(job) }
 
         expect(job.status).to eq(:complete)
-        expect(lines.grep(/time out and retry/)).to be_empty
+        expect(lines.grep(/time out/)).to be_empty
       end
     end
 
