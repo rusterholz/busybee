@@ -73,12 +73,50 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
   end
 
   describe "token refresh behavior" do
-    # Helper to prime the cache with learned expiry (for Rails < 7.1 compatibility)
-    # In Rails < 7.1, the first fetch uses default expiry but learns the actual value.
-    # Clearing and re-fetching ensures subsequent fetches use the learned expiry.
-    def prime_cache_expiry
+    # Another thread's refresh, landing between the first fetch and its return.
+    def refresh_concurrently_after_first_fetch
+      cache = subject.send(:token_cache)
+      interleaved = false
+      allow(cache).to receive(:fetch).and_wrap_original do |original, *args, **kwargs, &block|
+        original.call(*args, **kwargs, &block).tap do
+          next if interleaved
+
+          interleaved = true
+          cache.delete(subject.send(:cache_key))
+          subject.send(:token_updater, nil)
+        end
+      end
+    end
+
+    it "refreshes the first token by its expires_in, not the 50-minute default" do
+      stub_request(:post, token_url).
+        to_return(
+          status: 200,
+          body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }),
+          headers: { "Content-Type" => "application/json" }
+        )
+
       subject.send(:token_updater, nil)
-      subject.send(:token_cache).clear
+      travel 300 - 31
+      subject.send(:token_updater, nil)
+      expect(WebMock).to have_requested(:post, token_url).once
+
+      travel 1 # Total: 300 - 30
+      subject.send(:token_updater, nil)
+      expect(WebMock).to have_requested(:post, token_url).twice
+    end
+
+    it "keeps a token no longer than its own expires_in, whatever a concurrent refresh learned" do
+      stub_request(:post, token_url).
+        to_return({ status: 200, body: JSON.generate({ access_token: "sixty-second-token", expires_in: 60 }) },
+                  { status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }) },
+                  { status: 200, body: JSON.generate({ access_token: "next-token", expires_in: 300 }) })
+      refresh_concurrently_after_first_fetch
+
+      subject.send(:token_updater, nil)
+      travel 45
+
+      expect(subject.send(:token_updater, nil)).not_to eq({ authorization: "Bearer sixty-second-token" })
     end
 
     it "refreshes token when expired" do
@@ -127,20 +165,17 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
           headers: { "Content-Type" => "application/json" }
         )
 
-      # Prime cache to learn expiry (Rails < 7.1 compatibility)
-      prime_cache_expiry # Makes 1 request
-
-      subject.send(:token_updater, nil) # Request 2
+      subject.send(:token_updater, nil)
 
       # Token expires in 60s, refresh at 30s, so should be valid for 29s
       travel 29
-      subject.send(:token_updater, nil) # Still cached, request 2
-      expect(WebMock).to have_requested(:post, token_url).times(2)
+      subject.send(:token_updater, nil) # Still cached
+      expect(WebMock).to have_requested(:post, token_url).once
 
       # But should refresh at 30s
       travel 1 # Total: 30s
-      subject.send(:token_updater, nil) # Refresh, request 3
-      expect(WebMock).to have_requested(:post, token_url).times(3)
+      subject.send(:token_updater, nil)
+      expect(WebMock).to have_requested(:post, token_url).twice
     end
 
     it "defaults to 50 minute expiry if expires_in not in response" do
@@ -151,19 +186,16 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
           headers: { "Content-Type" => "application/json" }
         )
 
-      # Prime cache to learn default expiry (Rails < 7.1 compatibility)
-      prime_cache_expiry # Makes 1 request
-
-      subject.send(:token_updater, nil) # Request 2
+      subject.send(:token_updater, nil)
 
       # Should use default 50 minute (3000s) expiry
       travel 3000 - 31
-      subject.send(:token_updater, nil) # Still cached, request 2
-      expect(WebMock).to have_requested(:post, token_url).times(2)
+      subject.send(:token_updater, nil) # Still cached
+      expect(WebMock).to have_requested(:post, token_url).once
 
       travel 1 # Total: 3000 - 30
-      subject.send(:token_updater, nil) # Refresh, request 3
-      expect(WebMock).to have_requested(:post, token_url).times(3)
+      subject.send(:token_updater, nil)
+      expect(WebMock).to have_requested(:post, token_url).twice
     end
   end
 

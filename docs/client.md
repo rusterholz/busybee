@@ -770,11 +770,11 @@ update_job_timeout(job_key, timeout) → Object
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `job_key` | `Integer` | The job key |
-| `timeout` | `Integer`, `Duration` | New timeout in milliseconds or as a Duration |
+| `timeout` | `Integer`, `Duration`, `String` | New timeout in milliseconds, as a Duration, or as a numeric String; checked as the `job_timeout` setting is, so a value under a second logs a warning that it may be seconds written as milliseconds |
 
 **Returns:** A truthy response from the gateway.
 
-**Raises:** `Busybee::GRPC::Error` if the update fails.
+**Raises:** `ArgumentError`, before anything is sent, unless `timeout` is a positive number, Duration or numeric String (`nil`, `0` and a non-numeric String all raise). `Busybee::GRPC::Error` if the update fails.
 
 ```ruby
 client.update_job_timeout(job_key, 30.seconds)

@@ -1,43 +1,38 @@
 # frozen_string_literal: true
 
 RSpec.describe Busybee::Client, "#throw_bpmn_error" do
-  let(:job_bpmn_path) { File.expand_path("../../fixtures/job_process.bpmn", __dir__) }
+  # look-up-order carries an error boundary event catching ORDER_NOT_FOUND, which leads to handle-missing-order.
+  let(:error_boundary_bpmn_path) { File.expand_path("../../fixtures/error_boundary_process.bpmn", __dir__) }
 
   shared_examples "throw_bpmn_error" do
     around do |example|
       if example.metadata[:skip_process_instance]
         example.run
       else
-        # Deploy the job process
-        client.deploy_process(job_bpmn_path)
+        client.deploy_process(error_boundary_bpmn_path)
 
-        with_process_instance("job-process") do
+        with_process_instance("error-boundary-process") do
           example.run
         end
       end
     end
 
-    it "throws a BPMN error successfully" do
-      # Activate the job
-      job = activate_job("process-order")
-
-      expect(job.bpmn_process_id).to eq("job-process")
+    it "throws a BPMN error the process catches" do
+      job = activate_job("look-up-order")
       expect(job.process_instance_key).to eq(process_instance_key)
 
-      # Throw a BPMN error
-      result = client.throw_bpmn_error(job.key, "ORDER_NOT_FOUND")
+      expect(client.throw_bpmn_error(job.key, "ORDER_NOT_FOUND")).to be_truthy
 
-      expect(result).to be_truthy
+      activate_job("handle-missing-order").mark_completed
+      assert_process_completed!
     end
 
-    it "throws a BPMN error with message" do
-      # Activate the job
-      job = activate_job("process-order")
+    it "throws a BPMN error with a message, caught the same way" do
+      job = activate_job("look-up-order")
 
-      # Throw error with message
-      result = client.throw_bpmn_error(job.key, "PAYMENT_FAILED", message: "Insufficient funds")
+      expect(client.throw_bpmn_error(job.key, "ORDER_NOT_FOUND", message: "No order 42")).to be_truthy
 
-      expect(result).to be_truthy
+      expect(activate_job("handle-missing-order").process_instance_key).to eq(process_instance_key)
     end
 
     it "raises error when job key does not exist", :skip_process_instance do
@@ -51,14 +46,10 @@ RSpec.describe Busybee::Client, "#throw_bpmn_error" do
     end
 
     it "raises error when trying to throw error on already completed job" do
-      # Activate a job
-      job = activate_job("process-order")
-
-      # Complete the job first
+      job = activate_job("look-up-order")
       client.complete_job(job.key)
 
-      # Attempting to throw error should fail
-      expect { client.throw_bpmn_error(job.key, "ERROR_CODE") }.
+      expect { client.throw_bpmn_error(job.key, "ORDER_NOT_FOUND") }.
         to raise_error(Busybee::GRPC::Error) do |error|
           expect(error.cause).to be_a(GRPC::NotFound)
         end
@@ -76,6 +67,19 @@ RSpec.describe Busybee::Client, "#throw_bpmn_error" do
     let(:client) { local_busybee_client }
 
     it_behaves_like "throw_bpmn_error"
+
+    it "raises an incident for an error code the process doesn't catch" do
+      client.deploy_process(error_boundary_bpmn_path)
+      with_process_instance("error-boundary-process") do
+        job = activate_job("look-up-order")
+
+        client.throw_bpmn_error(job.key, "PAYMENT_FAILED", message: "Insufficient funds")
+
+        expect(incidents_for(process_instance_key)).to contain_exactly(
+          include("errorType" => "UNHANDLED_ERROR_EVENT", "errorMessage" => include("PAYMENT_FAILED"))
+        )
+      end
+    end
   end
 
   context "with Camunda Cloud", :camunda_cloud do

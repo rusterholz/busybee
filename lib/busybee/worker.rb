@@ -11,6 +11,7 @@ require "busybee/worker/dsl"
 require "busybee/worker/shutdown"
 require "busybee/worker/status"
 require "busybee/worker/timestamps"
+require "busybee/worker/whereabouts"
 
 module Busybee
   # Base class for defining job workers.
@@ -54,7 +55,7 @@ module Busybee
       @job = job
     end
 
-    def perform = raise(NotImplementedError, "#{self.class.name} must implement `perform`")
+    def perform = raise(NotImplementedError, "#{self.class.name || self.class.inspect} must implement `perform`")
 
     class << self
       # Entry point called by Runners: instantiates the worker, validates inputs,
@@ -261,7 +262,7 @@ module Busybee
       rescue StandardError, Shutdown => e
         job._record_error(Shutdown.unwrap(e)) # on the error axis, so after_perform and on_job_executed see why
         escalate_unhealthy(e)
-        Logging.warn("Failed to complete #{job.type} job ##{job.key}, will time out and retry", job, error: e)
+        Logging.warn("Failed to complete #{job.type} job ##{job.key}, #{Whereabouts.of(job, e)}", job, error: e)
       end
 
       def auto_completes?(job, config) = config.complete_job_on_success && job.ready?
@@ -288,7 +289,7 @@ module Busybee
         job.fail!(Shutdown.unwrap(error))
       rescue StandardError => e
         escalate_unhealthy(e)
-        Logging.warn("Failed to fail #{job.type} job ##{job.key}, will time out and retry", job, error: e)
+        Logging.warn("Failed to fail #{job.type} job ##{job.key}, #{Whereabouts.of(job, e)}", job, error: e)
       end
     end
   end

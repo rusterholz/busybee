@@ -247,6 +247,18 @@ RSpec.describe Busybee::Runner::Multi do
         expect(lines).to include("ERROR [busybee] Stopping all workers after TestMultiWorker2 failed " \
                                  "(StandardError: kaboom)")
       end
+
+      it "carries the failed worker's fields in JSON" do
+        multi = described_class.new(worker_classes, client: client)
+        allow(multi.runners[0]).to receive(:run!).and_return(true)
+        allow(multi.runners[1]).to receive(:run!).and_raise(StandardError, "kaboom")
+
+        lines = capture_busybee_log(format: :json) { expect { multi.run! }.to raise_error(StandardError) }
+
+        fatal = lines.find { |line| line["message"].include?("Stopping all workers after") }
+        expect(fatal).to include("worker_class" => "TestMultiWorker2", "job_type" => "test_worker_2",
+                                 "error_class" => "StandardError")
+      end
     end
 
     context "when multiple runners raise exceptions" do

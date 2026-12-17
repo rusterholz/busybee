@@ -120,8 +120,10 @@ module Busybee
       # Update the timeout for a job.
       #
       # @param job_key [Integer] The unique job identifier
-      # @param timeout [Integer, ActiveSupport::Duration] New timeout in milliseconds
+      # @param timeout [Integer, ActiveSupport::Duration, String] New timeout in milliseconds, checked
+      #   as the job_timeout setting is
       # @return [Object] Response from the gateway (truthy)
+      # @raise [ArgumentError] unless timeout is a positive number, Duration or numeric String
       # @raise [Busybee::GRPC::Error] if update operation fails
       #
       # @example Update job timeout with milliseconds
@@ -131,7 +133,7 @@ module Busybee
       #   client.update_job_timeout(123456, 30.seconds)
       #
       def update_job_timeout(job_key, timeout)
-        timeout_ms = Busybee::Durations.milliseconds_from(timeout)
+        timeout_ms = Busybee::Durations.milliseconds_from(Busybee::Durations.validate!(:job_timeout, timeout))
 
         request = Busybee::GRPC::UpdateJobTimeoutRequest.new(
           jobKey: job_key.to_i,

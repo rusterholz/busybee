@@ -162,12 +162,12 @@ Controls log message formatting. Every line Busybee writes honors it, and every 
 
 **Text format** (default): the message names what it's about, and ends with the error when there is one, so each line reads on its own:
 ```
-[busybee] Failed to complete ship_order job #2251799813685292, will time out and retry (Busybee::GRPC::Error: GRPC call failed (connection lost))
+[busybee] Failed to complete ship_order job #2251799813685292, left to time out and be polled again (Busybee::GRPC::Error: GRPC call failed (connection lost))
 ```
 
 **JSON format**: the same message, plus the `logging_context` of the job, worker or call the line concerns (see [Hooks: Metrics and Logs](hooks.md#metrics-and-logs-the-two-projections)), and the error as fields of its own:
 ```json
-{"retries":3,"deadline":"2026-10-20T12:40:00.000Z","priority":0,"job_type":"ship_order","bpmn_process_id":"order_fulfillment","element_id":"ship","job_key":2251799813685292,"process_instance_key":2251799813685281,"worker_class":"ShipOrderWorker","status":"ready","error_class":"Busybee::GRPC::Error","error_message":"GRPC call failed (connection lost)","execution_started_at":"2026-10-20T04:37:58.836Z","perform_started_at":"2026-10-20T04:37:58.836Z","perform_finished_at":"2026-10-20T04:37:58.836Z","error_location":".../busybee/grpc/error.rb:27:in `wrap'","message":"[busybee] Failed to complete ship_order job #2251799813685292, will time out and retry (Busybee::GRPC::Error: GRPC call failed (connection lost))","level":"warn","time":"2026-10-20T04:37:58.836Z"}
+{"retries":3,"deadline":"2026-10-20T04:42:58.829Z","priority":0,"worker_name":"orders-worker-7d9f8","job_type":"ship_order","bpmn_process_id":"order_fulfillment","element_id":"ship","job_key":2251799813685292,"process_instance_key":2251799813685281,"source":"stream","worker_class":"ShipOrderWorker","buffered":true,"status":"ready","error_class":"Busybee::GRPC::Error","error_message":"GRPC call failed (connection lost)","activated_at":"2026-10-20T04:37:58.829Z","execution_started_at":"2026-10-20T04:37:58.836Z","perform_started_at":"2026-10-20T04:37:58.836Z","perform_finished_at":"2026-10-20T04:37:58.836Z","error_location":".../busybee/grpc/error.rb:27:in `wrap'","message":"[busybee] Failed to complete ship_order job #2251799813685292, left to time out and be polled again (Busybee::GRPC::Error: GRPC call failed (connection lost))","level":"warn","time":"2026-10-20T04:37:58.836Z"}
 ```
 
 Besides warnings and errors, Busybee logs ordinary conditions at `info` (each worker's start and stop, and each job's completion, failure, BPMN error and handback) and each job's activation at `debug`. Set your logger's level to `warn` to quiet them.

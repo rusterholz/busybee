@@ -96,15 +96,25 @@ module Busybee
       # thread near expiry while the others keep the old token (no thundering herd).
       def current_token
         fetch_options = { expires_in: @current_expiry, race_condition_ttl: RACE_CONDITION_TTL_SECONDS }
-        token_cache.fetch(cache_key, fetch_options) do |_key, options = nil|
-          token_data = fetch_token_response
-
-          @current_expiry =
-            token_data.fetch("expires_in", DEFAULT_EXPIRY_SECONDS).to_i - RACE_CONDITION_TTL_SECONDS
-          options.expires_in = @current_expiry if options&.respond_to?(:expires_in=) # AS 7.1+ # rubocop:disable Lint/RedundantSafeNavigation
-
-          token_data["access_token"]
+        rewrite_expiry = nil
+        token = token_cache.fetch(cache_key, fetch_options) do |_key, options = nil|
+          fresh, expiry = fresh_token(options)
+          rewrite_expiry = expiry unless options.respond_to?(:expires_in=) || expiry == fetch_options[:expires_in]
+          fresh
         end
+        # AS 7.0 caches for the expiry passed in; rewrite only this call's own token, by its own expiry.
+        token_cache.write(cache_key, token, expires_in: rewrite_expiry) if rewrite_expiry
+        token
+      end
+
+      # current_token's refresh: a token from the IdP and the expiry this fetch learned,
+      # kept for the next fetch, and given to this one where the cache lets the block say (AS 7.1+).
+      def fresh_token(options)
+        token_data = fetch_token_response
+        expiry = token_data.fetch("expires_in", DEFAULT_EXPIRY_SECONDS).to_i - RACE_CONDITION_TTL_SECONDS
+        @current_expiry = expiry
+        options.expires_in = expiry if options.respond_to?(:expires_in=)
+        [token_data["access_token"], expiry]
       end
 
       def fetch_token_response
