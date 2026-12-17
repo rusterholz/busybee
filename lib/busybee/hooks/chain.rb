@@ -77,10 +77,12 @@ module Busybee
           settle_behind(descent.error, e, target, held)
         end
 
-        # A hook raising over the error from below raises that one instead,
-        # unless its own pulls the fire alarm first. Its own stop (a Shutdown, or
-        # a shutdown_on match, wrapped) is held for the chain's exit, unless a
-        # stop or an alarm is already on its way; anything else is logged.
+        # A hook's own error raised over the error from below, which its link
+        # raises next, outside the rescue, so the one from below keeps its cause;
+        # every chain's rule. Its own fire alarm raises first, unless one is on
+        # its way already. Its own stop (a Shutdown, or a shutdown_on match,
+        # wrapped) is held for the chain's exit, unless a stop or an alarm is
+        # already on its way; anything else is logged.
         def settle_behind(below, own, target, held)
           raise own if fire_alarm?(own) && !fire_alarm?(below)
 
@@ -90,7 +92,6 @@ module Busybee
           else
             Hooks.log_swallowed_error(own, target)
           end
-          raise below
         end
 
         # own as a stop, or nil. Called inside own's rescue: classify_hook_error
@@ -107,6 +108,8 @@ module Busybee
         end
 
         def fire_alarm?(error) = !error.is_a?(StandardError) && !error.is_a?(Busybee::Worker::Shutdown)
+        # A stop or a fire alarm.
+        def unwinding?(error) = !error.nil? && !error.is_a?(StandardError)
 
         # Observing links: a hook raising or not yielding must not stop the hooks
         # below it or the core. A link classifies only its own error; one passing
@@ -124,20 +127,23 @@ module Busybee
             descent = Descent.new(false)
             continuation = continuation(next_link, hook, target, descent)
             call_safe(hook, target, continuation, descent)
-            raise descent.error if descent.error && !descent.error.is_a?(StandardError) # swallowed, it still leaves
+            raise descent.error if unwinding?(descent.error) # swallowed, it still leaves
 
             continuation.call unless descent.called # a swallowed pre-yield error must not cancel downstream
             descent.value
           end
         end
 
-        # An observing link's hook call: its own error is classified, and an
-        # error from below passes.
+        # An observing link's hook call: its own error is classified, or, over a
+        # stop or an alarm from below, settled as in every chain; an error from
+        # below passes.
         def call_safe(hook, target, continuation, descent)
           Metering.as_user_code { hook[:callback].call(target, continuation) }
           force_continuation(hook, continuation, target) unless descent.called
-        rescue StandardError => e
+        rescue Exception => e # rubocop:disable Lint/RescueException
           raise if e.equal?(descent.error) # identity, not class: a hook's own error after a good descent is its own
+          return settle_behind(descent.error, e, target, Held.new) if unwinding?(descent.error)
+          raise unless e.is_a?(StandardError)
 
           Hooks.classify_hook_error(target, safe: true)
         end

@@ -126,6 +126,23 @@ RSpec.describe "the around_perform chain, seen from where it is entered" do # ru
       expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(ArgumentError: reporter down\)\z/)
     end
 
+    it "hands perform's error on as it was raised, causeless, when its own comes after its rescue" do
+      error_class = not_found
+      observe_from_outside
+      Busybee.around_perform do |_job, perform|
+        failed = false
+        begin
+          perform.call
+        rescue error_class
+          failed = true
+        end
+        raise ArgumentError, "reporter down" if failed
+      end
+      run_job
+
+      expect(seen).to contain_exactly(have_attributes(class: not_found, cause: nil))
+    end
+
     it "stops the worker on its own error the worker shuts down on, after failing the job with perform's" do
       breaker_open = stub_const("BreakerOpen", Class.new(StandardError))
       worker.shutdown_on(breaker_open)
