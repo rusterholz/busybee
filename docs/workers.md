@@ -170,7 +170,7 @@ end
 
 Anything your rescue doesn't catch is still reported for you.
 
-Two neighboring tools for the cases a rescue doesn't cover. To take the whole worker process down on a class of errors rather than failing job after job, use [`shutdown_on`](#shutdown-handling). To adjust what reaches the engine across *every* worker (redacting sensitive text out of error messages, say), reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker.
+Three neighboring tools for the cases a rescue in `perform` doesn't cover. To take the whole worker process down on a class of errors rather than failing job after job, use [`shutdown_on`](#shutdown-handling). To adjust what reaches the engine across *every* worker (redacting sensitive text out of error messages, say), reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker. To resolve a class of errors the same way across workers, `around_perform` middleware can rescue them and resolve the job itself ([Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
 
 #### Manual Lifecycle Control
 
@@ -475,7 +475,7 @@ To opt out everywhere, set [`Busybee.default_strict_outputs = false`](configurat
 
 #### When Outputs Are Checked
 
-When busybee completes the job for you, both checks run on the Hash `perform` returns, the moment it returns, while your [`around_perform`](hooks.md) middleware is still open. A violation is raised there as if `perform` had raised it on its last line: the middleware's code after `perform.call` doesn't run, a transaction middleware rolls back rather than committing, and the job fails, spending a retry like any other error. Middleware that rescues the error doesn't change the outcome: the job still fails.
+When busybee completes the job for you, both checks run on the Hash `perform` returns, the moment it returns, while your [`around_perform`](hooks.md) middleware is still open. A violation is raised there as if `perform` had raised it on its last line: the middleware's code after `perform.call` doesn't run, a transaction middleware rolls back rather than committing, and the job fails, spending a retry like any other error. Middleware that rescues the error doesn't change the outcome: the job still fails, unless the middleware fails it or throws a BPMN error itself (see [Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
 
 Validation runs on automatic completion and on `complete!`, whether you call the worker's or the job's; see [Direct Job Access](#direct-job-access) for the one case it can't, a job with no worker attached.
 

@@ -3,10 +3,10 @@
 require "active_support/core_ext/module/delegation"
 
 require "busybee/client/call"
-require "busybee/error"
 require "busybee/hooks"
 require "busybee/logging"
 require "busybee/worker/configuration"
+require "busybee/worker/contract"
 require "busybee/worker/dsl"
 require "busybee/worker/shutdown"
 require "busybee/worker/status"
@@ -32,6 +32,7 @@ module Busybee
   #
   class Worker
     extend DSL
+    extend Contract
 
     attr_reader :job
 
@@ -78,36 +79,6 @@ module Busybee
         end
       end
 
-      # Validate that `result` includes every output declared `required: true`.
-      # Used by both auto-complete (perform_job's success path) and the
-      # instance #complete! method.
-      #
-      # @raise [Busybee::MissingOutput] if any required output is missing
-      def validate_required_outputs!(result, config = configuration)
-        missing = config.outputs.select(&:required).reject { |o| result.key?(o.name) || result.key?(o.name.to_s) }
-        return if missing.empty?
-
-        names = missing.map { |o| ":#{o.name}" }.join(", ")
-        raise Busybee::MissingOutput, "Missing required outputs for #{config.job_type} worker: #{names}"
-      end
-
-      # Validate that `result` includes no keys beyond the declared outputs,
-      # when `strict_outputs` is enabled. Used by both auto-complete and the
-      # instance #complete! method.
-      #
-      # @raise [Busybee::UndeclaredOutput] if any undeclared output is present
-      def validate_undeclared_outputs!(result, config = configuration)
-        return unless config.strict_outputs?
-
-        declared = config.outputs.flat_map { |o| [o.name, o.name.to_s] }
-        undeclared = result.keys.reject { |k| declared.include?(k) }
-        return if undeclared.empty?
-
-        names = undeclared.map { |k| ":#{k}" }.join(", ")
-        raise Busybee::UndeclaredOutput, "Undeclared outputs for #{config.job_type} worker: #{names}. " \
-                                         "Declare with `output :name` or set `strict_outputs false`"
-      end
-
       private
 
       # perform_job's body: perform plus its automatic resolution, then
@@ -134,15 +105,27 @@ module Busybee
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
+        perform_error = nil
         begin
-          result = run_hooked_perform(instance)
+          result = run_hooked_perform(instance) { |e| perform_error = e }
         rescue StandardError, Shutdown => e
           error = e
         end
-        return handle_perform_exception(job, error) if error
+        if error # the job's own error first: perform's, behind a hook's stop
+          ignored = Shutdown.unwrap(perform_error || error)
+          level = perform_error && settled_after_perform?(job) ? :info : :warn
+          return handle_perform_exception(job, error, outcome: job.error || ignored, ignored: ignored, level: level)
+        end
 
         complete_automatically(job, result, configuration) # its failure never fails the job
         result
+      end
+
+      # Whether the job was resolved after perform finished: before automatic
+      # resolution, only post-yield around_perform middleware can have done that.
+      def settled_after_perform?(job)
+        finished = job.timestamps.perform_finished_at(:monotonic)
+        finished && job.resolved? && job.timestamps.resolved_at(:monotonic) > finished
       end
 
       # Fires after_perform, whose error or Shutdown propagates; behind anything
@@ -156,12 +139,14 @@ module Busybee
         Hooks.log_swallowed_error(e, job)
       end
 
-      # Records the error first, so after_perform sees it on the job even when
-      # autofail never runs because the job had already resolved (fail!'s own
-      # capture otherwise no-ops).
-      def handle_perform_exception(job, exception)
-        job._record_error(Shutdown.unwrap(exception))
-        handle_failure(job, exception)
+      # An error out of the perform envelope: its outcome (the error the job
+      # fails with) is recorded first, so after_perform sees it on the job even
+      # when autofail never runs because the job had already resolved (fail!'s
+      # own capture otherwise no-ops); the exception itself is what escalates.
+      # On a settled job, the ignored error is logged at the given level.
+      def handle_perform_exception(job, exception, outcome: Shutdown.unwrap(exception), ignored: outcome, level: :warn)
+        job._record_error(outcome)
+        job.ready? ? attempt_auto_fail(job, outcome) : log_post_resolution_error(job, ignored, level: level)
         escalate_unhealthy(exception)
       end
 
@@ -170,14 +155,14 @@ module Busybee
       # so a hook that resolves it stops everything after it; the system
       # lifecycle hooks observe a job that never got this far.
       #
+      # @yieldparam error [Exception] perform's own error, as the around_perform core raised it
       # @return [Object] perform_job's value: the job's result as it stood before
       #   auto-complete, or, with auto-complete off, what around_perform's perform.call returned
-      def run_hooked_perform(instance)
+      def run_hooked_perform(instance, &)
         job = instance.job
         validate_inputs!(instance, configuration) if job.ready?
-        hooks_skipped, core_value = run_perform_hooks(instance)
+        hooks_skipped, core_value = run_perform_hooks(instance, &)
         log_short_circuit(job, hooks_skipped: hooks_skipped)
-        validate_completion!(job, job.result, configuration) # again, for a violation a middleware swallowed
         configuration.complete_job_on_success ? job.result : core_value # read before auto-complete records its vars
       end
 
@@ -187,14 +172,30 @@ module Busybee
       # @return [Array(Boolean, Object)] whether a matching before_perform or
       #   around_perform hook stood down because the job was resolved before it,
       #   and the core's value (perform.call's), else the job's result
-      def run_perform_hooks(instance)
+      def run_perform_hooks(instance, &)
         job = instance.job
         skipped = job.ready? ? Hooks.run(:before_perform, job).positive? : Hooks.would_fire?(:before_perform, job)
         return [skipped || Hooks.would_fire?(:around_perform, job), job.result] unless job.ready?
 
-        core_value = nil
-        Hooks.run_chain(:around_perform, job) { core_value = record_perform(instance) } # run_chain returns nil
-        [false, core_value]
+        [false, run_around_perform(instance, &)]
+      end
+
+      # The around_perform chain, returning its core's value (run_chain returns
+      # nil) and yielding its core's error. That error stays the job's outcome
+      # when a hook's stop or fire alarm leaves the chain instead, so it goes
+      # on the job first.
+      def run_around_perform(instance)
+        core_value = core_error = nil
+        Hooks.run_chain(:around_perform, instance.job) do
+          core_value = record_perform(instance)
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          yield(core_error = e)
+          raise
+        end
+        core_value
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        instance.job._record_error(Shutdown.unwrap(core_error)) if core_error && !e.equal?(core_error)
+        raise
       end
 
       # The info line for a job a hook resolved before perform was attempted,
@@ -231,20 +232,8 @@ module Busybee
         end
       end
 
-      def validate_inputs!(instance, config)
-        missing = config.inputs.select(&:required).reject { |input| input_present?(instance, input) }
-        return if missing.empty?
-
-        names = missing.map { |i| ":#{i.name}" }.join(", ")
-        raise Busybee::MissingInput, "Missing required inputs for #{configuration.job_type} worker: #{names}"
-      end
-
-      def input_present?(instance, input)
-        Array(input.source).any? { |src| !instance.public_send(:"#{src}s")[input.name.to_s].nil? }
-      end
-
-      # Auto-complete's output check, at the around_perform core and once the chain
-      # returns, inside perform's rescue: a violation fails the job as perform's error would.
+      # Auto-complete's output check, at the around_perform core: a violation is
+      # perform's own error, raised through the middleware, and fails the job.
       def validate_completion!(job, result, config)
         return unless auto_completes?(job, config)
 
@@ -276,12 +265,13 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, err) = job.ready? ? attempt_auto_fail(job, err) : log_post_resolution_error(job, err)
-
-      def log_post_resolution_error(job, error)
+      # The line for an error arriving on a job already settled: info when
+      # middleware rescued perform's own error and settled the job itself, the
+      # supported pattern; warn otherwise, as for a hook's own error.
+      def log_post_resolution_error(job, error, level:)
         suffix = error.backtrace&.first&.then { |location| ", at #{location}" }
-        Logging.warn("Ignoring error from #{job.type} job ##{job.key}, already #{job.status}#{suffix}",
-                     job, error: error)
+        Logging.public_send(level, "Ignoring error from #{job.type} job ##{job.key}, already #{job.status}#{suffix}",
+                            job, error: error)
       end
 
       # With the job's own backoff: the runner's resolved fail_job_backoff.

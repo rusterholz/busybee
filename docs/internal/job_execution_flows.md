@@ -79,9 +79,9 @@ At the branch point, `instance.perform` exits normally, returning a Hash (or any
 -- instance.perform returns --
 TIMESTAMP: perform_finished_at
 -- result captured to Job --
-MIDDLEWARE: around_perform finish (unsafe)
 VALIDATION: required outputs (unsafe)
 VALIDATION: undeclared outputs (unsafe)
+MIDDLEWARE: around_perform finish (unsafe)
 -- automatic completion, outside perform's rescue --
 GRPC: job completed (engine sees it as completed)
 TIMESTAMP: resolved_at
@@ -100,42 +100,37 @@ A8. Continuing the `around_perform` middleware chain core:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits; fires regardless of how perform exits, so this same step happens in every variant).
   - With `complete_job_on_success` on (the core's value is the job's result, `perform.call`'s in both chains):
     - `job._record_result(raw_result)` (the core block's wrapper around perform's return):
-      - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A12 records it.
+      - `resolution.set_result(raw_result)`: set-once, accepts only Hash values; coerces to a frozen `HashWithIndifferentAccess`. **Result is now set.** A non-Hash perform return is silently rejected here, leaving the result axis open: `complete_automatically` passes `{}` instead, and A11 records it.
     - `validate_completion!(job, job.result, config)`, still inside the core, after the result is recorded (so `after_perform` sees the result beside any violation):
       - Exits early if the job is no longer `ready?` (perform resolved it itself: Variant B or D).
-      - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C9): no post-yield code runs, and a transaction middleware rolls back. Errors jump to Variant C and fail the job.
-  - With `complete_job_on_success` off, the core records and checks nothing and returns `raw_result`: `perform.call` hands `around_perform` perform's own value, and `run_perform_hooks` catches it as `perform_job`'s return (`around_job_execution`'s `perform.call`, A14). The result axis stays open for the worker's own `complete!` (A9).
+      - VALIDATION: required outputs, then undeclared outputs. A violation raises out of `perform.call`, so middleware unwinds through it as through perform's own error (C8): no post-yield code runs, a transaction middleware rolls back, and a middleware that rescues it still sees it leave the chain. Errors jump to Variant C and fail the job.
+  - With `complete_job_on_success` off, the core records and checks nothing and returns `raw_result`: `perform.call` hands `around_perform` perform's own value, and `run_perform_hooks` catches it as `perform_job`'s return (`around_job_execution`'s `perform.call`, A13). The result axis stays open for the worker's own `complete!` (A9).
 
 A9. Continuing `run_hooked_perform`:
   - HOOKS: Continuing `around_perform` middleware, portions after yield (unsafe: errors propagate, jump to Variant C, and fail the job).
-  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A12). A violation in that result already raised at A8, so this check meets it only in a middleware that rescued it, and raises it again (Variant C). With `complete_job_on_success` off, A8 recorded nothing, so this `complete!` sends, and checks, only its own vars.
+  - A `job.complete!` from here checks the vars it is given and then perform's recorded result, which is what it sends (A11). A violation in that result already raised at A8, so this check meets it only in a middleware that rescued it; it raises again there, and the chain raises A8's violation in its place (C8). With `complete_job_on_success` off, A8 recorded nothing, so this `complete!` sends, and checks, only its own vars.
 
-A10. `validate_completion!(job, result, config)`, again:
-  - The last step inside perform's rescue. It finds a violation only when a middleware rescued the one A8 raised and returned normally; raising it again here fails the job, spending a retry, rather than letting A12 refuse the completion and leave the job to time out.
+A10. `complete_automatically(job, result, config)`:
+  - Called by `perform_and_resolve` after perform's rescue has closed, only once everything through A9 has returned without raising, so it sits outside that rescue: a failed completion never fails the job.
   - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
-  - VALIDATION: required outputs, then undeclared outputs (errors propagate, jump to Variant C, fail the job).
-
-A11. `complete_automatically(job, result, config)`:
-  - Called by `perform_and_resolve` after perform's rescue has closed, only once everything through A10 has returned without raising, so it sits outside that rescue: a failed completion never fails the job.
-  - Exits early if `complete_job_on_success` is off or the job is no longer `ready?`.
-  - Calls `job.complete!` (A12) with the result, or `{}` in place of a non-Hash.
+  - Calls `job.complete!` (A11) with the result, or `{}` in place of a non-Hash.
   - If `job.complete!` raises (G1), the job is still `:ready`; the rescue records the error on its error axis, then:
     - re-raises a `Shutdown` (from a `complete_job` call hook), or wraps and raises an error matching the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (`escalate_unhealthy`, the check C14 makes for perform's own errors): either stops the worker, and the trace continues as E1 from `after_perform`;
     - otherwise logs and swallows the error, leaving the activation to time out.
 
-A12. `job.complete!(result)`:
-  - VALIDATION: required outputs, then undeclared outputs, against the worker attached to the job: on the vars passed, then on the recorded result whenever one is set, since that is what the call sends. Here A11 passes the result itself, so the one object is checked once. A Job with no worker attached skips both. Errors propagate to A11's rescue.
+A11. `job.complete!(result)`:
+  - VALIDATION: required outputs, then undeclared outputs, against the worker attached to the job: on the vars passed, then on the recorded result whenever one is set, since that is what the call sends. Here A10 passes the result itself, so the one object is checked once. A Job with no worker attached skips both. Errors propagate to A10's rescue.
   - `resolution.set_result(vars)`: a silent no-op when A8 set the result (set-once). After a non-Hash perform return it records `vars`, so `job.result` is a frozen, empty `HashWithIndifferentAccess`, and that is what `after_perform` sees.
   - GRPC CALL: `client.complete_job(key, vars: resolution.result || {})`. **Workflow engine now sees the job as completed.**
   - `resolve!(:complete)`:
     - TIMESTAMP: `resolved_at`.
     - STATUS CHANGE: `Resolution#resolve_to(:complete)` → `@status = :complete` (fire-once enforced).
 
-A13. Continuing `Worker.perform_job(job)`:
+A12. Continuing `Worker.perform_job(job)`:
   - run_perform_envelope's ensure block:
     - HOOKS: `after_perform` via `Hooks.run(:after_perform, job)` (propagating; see C15). Fires because `perform_started_at` is set; perform was attempted, so the hook runs however the attempt turned out.
 
-A14. Continuing `Runner#execute_job(job)`:
+A13. Continuing `Runner#execute_job(job)`:
   - HOOKS: Continuing `around_job_execution` middleware, portions after yield (safe: errors are logged and swallowed).
   - execute_job's ensure block:
     - TIMESTAMP: `executed_at`.
@@ -214,14 +209,14 @@ Runner continues to the next job.
 
 ### Variant C: Auto-Fail (Perform Raises)
 
-At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A8: `validate_completion!` output validations at the chain's core, which unwind the chain as perform's own error does; A9: `around_perform` middleware post-yield; A10: a violation a middleware swallowed, raised again), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
+At the branch point, `instance.perform` raises some subclass of `StandardError`. This variant can also be reached from any of the "errors propagate, jump to Variant C" points elsewhere in the lifecycle: Common preamble (step 6: `validate_inputs!`, `before_perform`, `around_perform` middleware pre-yield), Variant A (A8: `validate_completion!` output validations at the chain's core, which unwind the chain as perform's own error does; A9: `around_perform` middleware post-yield), and Variant B (B9: `job.complete!` output validations). **All secondary entry points land at step C10: `perform_and_resolve`'s rescue is the common catch point; C8 and C9 describe the primary case where the error unwinds through `timed_perform` and the `around_perform` chain.**
 
 **At a glance:**
 
 ```
 -- instance.perform raises StandardError --
 TIMESTAMP: perform_finished_at
--- around_perform middleware post-yield NOT run --
+-- around_perform middleware post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- error captured to Job (early in handle_perform_exception) --
 -- autofail attempted (if ready?) --
 GRPC: job failed (engine sees it as failed)
@@ -240,20 +235,28 @@ C8. Continuing the `around_perform` middleware chain core:
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure regardless of how perform exited).
   - The error propagates past `job._record_result` (the core block's wrapper around perform's return); no result is captured.
-  - The error propagates through the chain: portions of `around_perform` middleware after yield **do not get run** (around_perform uses propagating semantics, not safe; errors short-circuit the rest of the chain).
+  - The error propagates through the chain (`Chain.build_propagating`): portions of `around_perform` middleware after yield **do not get run**, unless the middleware rescues it, and it leaves the chain either way:
+    - A link whose hook rescues it and returns raises it again on the way out, so every outer `perform.call` raises it too. A hook that rescued it may have resolved the job first (C11's early exit).
+    - A hook raising its own error over it has that error logged (`Ignoring error raised by a hook`), and this one raised in its place. One the worker shuts down on (`classify_hook_error`) is wrapped in a `Shutdown` first, and treated as the next case.
+    - A `Shutdown` a hook raises over it is held (the first, if several), every outer link still raises perform's error, and the chain raises the held `Shutdown` as it exits (C9). One raised over a `Shutdown` from `perform` is logged instead.
+    - An error that pulls the fire alarm, from a hook, unwinds as itself through every outer link; anything a hook raises over one is logged.
 
-C9. Continuing `run_hooked_perform`:
-  - The error propagates through; `validate_completion!` does not run.
+C9. Continuing `run_perform_hooks` (`run_around_perform`):
+  - When the chain exits on something other than perform's error (a held `Shutdown`, or a hook's fire alarm), `run_around_perform` records perform's error on the job's error axis first, so it stays the job's outcome: the error `fail_job` carries (C12), and `job.error` for `after_perform` and `on_job_executed`. A fire alarm then leaves `perform_job` with no autofail, as one from `perform` would.
+  - The error propagates through `run_hooked_perform`.
 
 C10. Continuing `Worker.perform_job(job)`:
-  - `perform_and_resolve`'s `rescue StandardError, Shutdown` only captures the error, so `complete_automatically` (A11) never runs.
-  - `handle_perform_exception(job, exception)` runs after that rescue has closed, so nothing `fail!` or its call hooks raise in C11–C13 takes the perform error as its implicit `cause`:
-    - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(exception))`: records the error on the error axis before `handle_failure` runs, so `after_perform` sees it even when the job had already resolved and autofail never runs (C11's early exit). A failed autofail (C12) is covered by `fail!`'s own pre-GRPC capture. `Shutdown.unwrap` reduces a `Shutdown` to its `cause`; every other error passes through untouched.
-    - Calls `handle_failure(job, exception)`.
+  - `perform_and_resolve`'s `rescue StandardError, Shutdown` only captures the error, so `complete_automatically` (A10) never runs.
+  - `run_hooked_perform`'s block hands `perform_and_resolve` the core's own error, perform's (C9), when there is one.
+  - `handle_perform_exception(job, exception, outcome:, ignored:, level:)` runs after that rescue has closed, so nothing `fail!` or its call hooks raise in C11–C13 takes the perform error as its implicit `cause`:
+    - IGNORED: perform's own error, else `exception`, through `Shutdown.unwrap`: what C11 logs if the job has already settled. `Shutdown.unwrap` reduces a `Shutdown` to its `cause`; every other error passes through untouched. `exception` itself is what C14 escalates.
+    - OUTCOME: the error already on the job (C9's, or the exception a `fail!(error)` or `throw_bpmn_error!(error)` recorded before its call raised), else IGNORED. The message and code forms, `fail!("message")` and `throw_bpmn_error!("CODE")`, claim the error axis without setting `job.error`, so after one of those the outcome is IGNORED too.
+    - LEVEL: `info` when there is a perform error and the job was resolved after perform finished (`settled_after_perform?`: middleware rescued perform's error and settled the job itself), else `warn`.
+    - EARLY ERROR CAPTURE: `job._record_error(outcome)`: records the outcome on the error axis before C11, so `after_perform` sees it even when the job had already resolved and autofail never runs (C11). A failed autofail (C12) is covered by `fail!`'s own pre-GRPC capture.
 
-C11. `handle_failure(job, error)`:
-  - Exits early if the job is no longer `ready?`, reachable from the multi-variant interactions where Variant B's `complete!` or Variant D's `fail!`/`throw_bpmn_error!` succeeded before `instance.perform` raised. Logs inline via `log_post_resolution_error` and returns. C14's checks still run, so a `Shutdown` or `shutdown_on` match still stops the worker.
-  - Otherwise calls `attempt_auto_fail(job, error)`.
+C11. Continuing `handle_perform_exception`, on `job.ready?`:
+  - When the job is no longer `ready?`, reachable from the multi-variant interactions where Variant B's `complete!` or Variant D's `fail!`/`throw_bpmn_error!` succeeded before `instance.perform` raised, or where `around_perform` middleware resolved the job (C8), `log_post_resolution_error` logs IGNORED at LEVEL, and no autofail runs. So a middleware that rescues perform's error and fails the job with one of its own logs perform's. C14's checks still run, so a `Shutdown` or `shutdown_on` match still stops the worker.
+  - Otherwise calls `attempt_auto_fail(job, outcome)`.
 
 C12. `attempt_auto_fail(job, error)`:
   - Calls `job.fail!(Shutdown.unwrap(error))` (C13), naming no backoff. `Shutdown.unwrap` extracts a Shutdown's `cause` (or returns the error itself) so the engine sees the real failure cause, not the Shutdown wrapper. See **E5** for the full unwrap callout and **E3** for the inverse direction (where the Shutdown wrap is created in the first place).
@@ -280,7 +283,7 @@ C15. Continuing `Worker.perform_job(job)`:
     - HOOKS: `after_perform` via `Hooks.run(:after_perform, job)`. Fires whenever `perform_started_at` is set: an `ensure` on perform-plus-auto-resolution, so it runs here whether `attempt_auto_fail` succeeded or its GRPC also failed (C12). When the job is `:ready` it still carries the error captured in C10 **and is still resolvable**, which is the case the hook exists to reach. Errors from the hook propagate out of `run_perform_envelope` into `perform_job`'s outer rescue, which routes them back through `handle_perform_exception`, so a hook error against an unresolved job autofails it, and against a resolved one is logged via `log_post_resolution_error` without re-resolving. A `Shutdown` passes straight through that rescue untouched, so an escalation on its way out is not re-reported as a second error.
 
 C16. Continuing `Runner#execute_job(job)`:
-  - If a `Shutdown` left `perform_job` (escalated in C12, or re-raised or wrapped in C14), it propagates through the `around_job_execution` chain. The chain is `safe: true`, but `safe:` governs *hook* errors only: an error arriving from below a link is marked on the way up and re-raised untouched, and the shared policy re-raises `Shutdown` in any case. The Shutdown therefore bubbles out of `Runner#execute_job` after the ensure block completes, and so does anything else that escapes `perform_job`. The chain's innermost boundary still classifies what passes through it: an escaping error matching `shutdown_on` becomes a `Shutdown` there even when no hook is registered.
+  - If a `Shutdown` left `perform_job` (escalated in C12, or re-raised or wrapped in C14), it propagates through the `around_job_execution` chain. The chain is `safe: true`, but `safe:` governs *hook* errors only: an error arriving from below a link is marked on the way up and re-raised untouched, and the shared policy re-raises `Shutdown` in any case. A middleware that rescues the Shutdown, or raises its own error or `Shutdown` over it (logged), doesn't keep it: the link raises it once the hook returns. Only the middleware's own fire alarm leaves instead. The Shutdown therefore bubbles out of `Runner#execute_job` after the ensure block completes, and so does anything else that escapes `perform_job`. The chain's innermost boundary still classifies what passes through it: an escaping error matching `shutdown_on` becomes a `Shutdown` there even when no hook is registered.
   - Otherwise: HOOKS: Continuing `around_job_execution` middleware, portions after yield (safe: errors are logged and swallowed).
   - execute_job's ensure block (runs regardless of whether Shutdown bubbled):
     - TIMESTAMP: `executed_at`.
@@ -401,11 +404,11 @@ HOOK: on_job_executed (safe)
 
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits, same as A8/B11/C8/D10).
-  - MIDDLEWARE: `around_perform` finish (unsafe: Shutdown propagates through the chain; post-yield does NOT run).
+  - MIDDLEWARE: `around_perform` finish (unsafe: Shutdown propagates through the chain; post-yield does NOT run, and a middleware that rescues it, `rescue Exception` included, still sees it leave its link: C8).
   - The error is rescued by the perform envelope's `rescue StandardError, Shutdown` (`perform_and_resolve`, inside `run_perform_envelope`).
   - `handle_perform_exception(job, shutdown)`:
     - EARLY ERROR CAPTURE: `job._record_error(Shutdown.unwrap(shutdown))` captures `shutdown.cause` (not the wrapper). See E5.
-    - `handle_failure` → `attempt_auto_fail` → `job.fail!(Shutdown.unwrap(shutdown))` (when `job.ready?`):
+    - `attempt_auto_fail` → `job.fail!(Shutdown.unwrap(shutdown))` (when `job.ready?`):
       - GRPC CALL: `client.fail_job(key, message, retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`. **Workflow engine now sees the job as failed with the Shutdown's underlying cause, one retry drained.**
       - TIMESTAMP: `resolved_at`.
       - STATUS CHANGE: `Resolution#resolve_to(:failed)` → `@status = :failed`.
@@ -414,7 +417,7 @@ HOOK: on_job_executed (safe)
     - HOOK: `after_perform` via `fire_after_perform`, whether or not autofail succeeded. The Job carries the early-captured error either way.
     - The hook runs contained: a Shutdown is unwinding, so the hook's own error or Shutdown is logged, never replacing this one.
     - The in-flight Shutdown resumes propagating once the hooks return, and `perform_job`'s outer rescue lets it past untouched.
-  - MIDDLEWARE: `around_job_execution` finish (safe: a Shutdown arriving from below is re-raised untouched, so middleware post-yield does NOT run).
+  - MIDDLEWARE: `around_job_execution` finish (safe: a Shutdown arriving from below is re-raised untouched, so middleware post-yield does NOT run; a middleware that rescues it still sees it leave its link once it returns).
   - `execute_job`'s ensure block:
     - TIMESTAMP: `executed_at`.
     - Job counters increment; fresh `Worker::Status` re-stamp.
@@ -427,14 +430,15 @@ HOOK: on_job_executed (safe)
 The three origin sites converge on E1's "rescued by the perform envelope's `rescue StandardError, Shutdown`"; from there, **the trace continues as E1**. The pre-rescue prefix differs per site:
 
   - From `before_perform` (flag set in Common 6): `Hooks.run(:before_perform, ..., safe: false)` lets it through, rescuing only `StandardError`. The around chain never starts; `perform_started_at` and `perform_finished_at` are NOT stamped.
-  - From `around_perform` pre-yield (flag set in Common 6): `Chain.build_propagating` has no rescues at the middleware layer, so Shutdown propagates straight out. The around chain's core block was never entered, so the core ensure (which re-sets the flag) does NOT fire. `perform_started_at` and `perform_finished_at` are NOT stamped.
-  - From `around_perform` post-yield (flag re-set by the core ensure): `perform_finished_at` IS stamped (perform completed before the offending hook). The result axis may carry whatever `perform` returned: `job._record_result` ran in the core block before the ensure unwound into the offending middleware.
+  - From `around_perform` pre-yield (flag set in Common 6): `Chain.build_propagating` lets a hook's own error through as raised when nothing came up from below, so Shutdown propagates straight out. The around chain's core block was never entered, so the core ensure (which re-sets the flag) does NOT fire. `perform_started_at` and `perform_finished_at` are NOT stamped.
+  - From `around_perform` post-yield (flag re-set by the core ensure): `perform_finished_at` IS stamped. After a good `perform`, the result axis may carry whatever `perform` returned: `job._record_result` ran in the core block before the ensure unwound into the offending middleware.
+  - From `around_perform` post-yield, raised over perform's error (or a `shutdown_on` match, wrapped): held until the chain exits, every outer middleware's `perform.call` still raising perform's error (C8). `run_around_perform` records perform's error on the job (C9), so the job is failed with it, and the held Shutdown is the exception that reaches E1's rescue and escalates. Raised over a `Shutdown` from `perform`, it is logged instead, and perform's Shutdown goes on.
 
 **E3. Triggered by `shutdown_on` match: a non-Shutdown `StandardError` matches the worker's `shutdown_on` configuration.**
 
 Wrap site depends on origin:
 
-  - **From perform or any unsafe hook surface** that propagates to `perform_and_resolve`'s rescue: `handle_perform_exception` runs as in C10–C14. After `handle_failure` runs autofail (the original error is not yet Shutdown: regular StandardError path), `Shutdown.triggered_by?(exception, self)` matches (C14's MATCHING), and `raise Shutdown.new(worker_class: self), cause: exception` fires. From here, **the trace continues as E1** from "MIDDLEWARE: `around_job_execution` finish".
+  - **From perform or any unsafe hook surface** that propagates to `perform_and_resolve`'s rescue: `handle_perform_exception` runs as in C10–C14. After autofail runs (the original error is not yet Shutdown: regular StandardError path), `Shutdown.triggered_by?(exception, self)` matches (C14's MATCHING), and `raise Shutdown.new(worker_class: self), cause: exception` fires. From here, **the trace continues as E1** from "MIDDLEWARE: `around_job_execution` finish".
   - **From a safe hook** (`on_job_activated`, `on_job_executed`, `around_job_execution`): `Hooks.run`'s rescue checks `Shutdown.triggered_by?` inline (C14's MATCHING) and raises `Shutdown.new(worker_class: <the target's worker_class>)` directly, so the message names the worker that declared the error fatal. Hook iteration short-circuits. From here, **cross-link to E4**; propagation depends on hook site.
 
 Important asymmetry: in the perform-side path, **autofail runs before the Shutdown wrap**, so the engine sees the underlying error via `fail_job` in addition to learning the worker is shutting down via the abandoned activation. In the safe-hook path, autofail does not run (it's only reachable from `perform_and_resolve`'s rescue and, for an `after_perform` error, `perform_job`'s outer one).
@@ -582,9 +586,9 @@ What these two modes mean for retry budgets in production is in [Operating Busyb
 -- instance.perform returns --
 TIMESTAMP: perform_finished_at
 -- result captured to Job --
-MIDDLEWARE: around_perform finish (unsafe)
 VALIDATION: required outputs (unsafe)
 VALIDATION: undeclared outputs (unsafe)
+MIDDLEWARE: around_perform finish (unsafe)
 -- automatic completion, outside perform's rescue --
 GRPC: complete_job FAILS (engine still sees the job as activated)
 -- error captured to Job (in complete_automatically rescue) --
@@ -598,13 +602,13 @@ HOOK: on_job_executed (safe; observes :ready + both axes set)
 
 **Walkthrough:**
 
-Follows Variant A unchanged through A11. G1 deviates at A12, inside the `job.complete!` that `complete_automatically` calls:
+Follows Variant A unchanged through A10. G1 deviates at A11, inside the `job.complete!` that `complete_automatically` calls:
 
   - `job.complete!(result)`:
     - `resolution.set_result(vars)`: silent no-op (set-once; already set in A8). **The result axis is set even though completion is about to fail.**
     - GRPC CALL: `client.complete_job(key, vars: ...)` raises `Busybee::GRPC::Error`. **Workflow engine never hears about the completion; it still sees the job as activated.**
     - `resolve!(:complete)` does NOT run (`.tap`'s block is never reached). No `resolved_at` timestamp, no status change; the job remains `:ready`.
-  - The error unwinds out of `job.complete!` into `complete_automatically`'s rescue (A11), never perform's:
+  - The error unwinds out of `job.complete!` into `complete_automatically`'s rescue (A10), never perform's:
     - ERROR CAPTURE: `job._record_error(Shutdown.unwrap(e))` records the rescued `Busybee::GRPC::Error` on the error axis. Symmetry with G2's early capture in `handle_perform_exception`: both telemetry surfaces (`after_perform`, `on_job_executed`) see *why* the completion failed.
     - ESCALATION CHECK: `escalate_unhealthy(e)` returns when nothing matches, as by default. A match in the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (an ancestor of `Busybee::GRPC::Error`; C14's MATCHING never reaches the raw status under it), or a `Shutdown` from a `complete_job` call hook, re-raises here instead, stopping the worker with the job still `:ready`.
     - Logged: `"Failed to complete #{job.type} job ##{job.key}, #{Whereabouts.of(job, e)}"`, with the job as the line's carrier and the error appended, and swallowed. `Whereabouts.of` says where the job goes: `which the engine no longer has` for `NOT_FOUND` (a canceled instance, or another activation that completed the job or threw a BPMN error a boundary caught); for `FAILED_PRECONDITION`, whatever the engine's details say, by the first match in `REFUSALS`: `which another activation already resolved` when the job "is in state" `FAILED` or `ERROR_THROWN` (another activation failed it or threw a BPMN error nothing caught), `which can't be completed with that business ID` when the instance already has one or is a call activity's child; otherwise, for any other status or unmatched details, by the `worker_mode` on the job's `worker_status`, `left to time out and be polled again` (polling, hybrid), `left to time out, must be polled for` (streaming), or `left to time out` (no runner, as from a test's `perform_job`).
@@ -654,7 +658,7 @@ Begins as B8–B9 and ends as C10–C16; what's distinctive is the state carried
   - The GRPC::Error raises out of `complete!` at its perform call site, aborting the remainder of `instance.perform`. From here **the trace continues as Variant C from C8** ("instance.perform raises StandardError", here the GRPC::Error): `perform_finished_at` stamps, the flag re-sets, `around_perform` post-yield middleware does NOT run, and the error lands at C10.
   - Distinctive state at C10 (vs. plain Variant C):
     - EARLY ERROR CAPTURE: `job._record_error(grpc_error)` captures the *GRPC error* (`Shutdown.unwrap` passes non-Shutdown errors through). **Both axes are now set: the result perform intended to deliver, and the error that blocked delivery.** `after_perform` hooks can read both.
-    - `handle_failure`: the job is still `ready?` (the manual complete never resolved), so `attempt_auto_fail` runs `job.fail!(grpc_error)`:
+    - C11: the job is still `ready?` (the manual complete never resolved), so `attempt_auto_fail` runs `job.fail!(grpc_error)`:
       - Inside `fail!`: `resolution.set_error(...)` is a silent no-op (set-once on the error axis).
       - GRPC CALL: `client.fail_job(key, "[Busybee::GRPC::Error] ...", retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`.
       - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields the job after the backoff. The engine never learns the result hash, so the completed work is retried wholesale (an idempotency point for perform authors); the worker-side Job carries both result and error. `resolved_at` stamps; STATUS CHANGE: → `:failed` (worker-side); `after_perform` fires at C15. An incident arises only once the retry budget exhausts.
@@ -710,11 +714,11 @@ Once a non-`StandardError` exits `Runner#execute_job`, it propagates past the ru
 ```
 -- instance.perform raises SyntaxError / LoadError / NoMemoryError / etc. --
 TIMESTAMP: perform_finished_at
--- around_perform middleware post-yield NOT run (build_propagating has no rescues) --
+-- around_perform middleware post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- error NOT captured to Job (perform_and_resolve's rescue StandardError, Shutdown does NOT match) --
 -- autofail NOT attempted (handle_perform_exception did not run) --
 HOOK: after_perform (contained behind the in-flight error; the ensure runs for a non-StandardError too; job is :ready with no error captured)
--- around_job_execution post-yield NOT run (build_safe's rescue is StandardError-only) --
+-- around_job_execution post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- fire alarm raised (exit immediately) --
 TIMESTAMP: executed_at
 -- on_job_executed NOT fired (the alarm is up) --
@@ -727,11 +731,11 @@ TIMESTAMP: executed_at
 
   - Continuing `timed_perform(instance)`:
     - TIMESTAMP: `perform_finished_at` (stamped in `timed_perform`'s ensure as perform exits, same as A8/B11/C8/D10; every variant stamps this).
-  - MIDDLEWARE: `around_perform` finish does NOT run. `Chain.build_propagating` (used for `:around_perform`) has no rescues at the middleware layer; non-`StandardError` propagates through the chain and after-yield code is skipped.
-  - The error reaches `perform_and_resolve`'s `rescue StandardError, Shutdown` and **does NOT match**. EARLY ERROR CAPTURE does not run; `handle_failure` does not run; `attempt_auto_fail` does not run; the `Shutdown.triggered_by?` check at C14 is unreachable. The Job's error axis stays unset; the result axis stays unset (perform raised before `job._record_result` ran).
+  - MIDDLEWARE: `around_perform` finish does NOT run. A non-`StandardError` propagates through `Chain.build_propagating` (used for `:around_perform`) and after-yield code is skipped; a middleware that rescues it still sees it leave its link (C8), and one raising over it has its own error logged.
+  - The error reaches `perform_and_resolve`'s `rescue StandardError, Shutdown` and **does NOT match**. EARLY ERROR CAPTURE does not run; `attempt_auto_fail` does not run; the `Shutdown.triggered_by?` check at C14 is unreachable. The Job's error axis stays unset; the result axis stays unset (perform raised before `job._record_result` ran).
   - `run_perform_envelope`'s ensure block:
     - HOOK: `after_perform` **fires**. A Ruby `ensure` runs for a non-`StandardError` too, and `perform_started_at` is set. The Job it receives is `:ready` with neither axis set, since the capture at C10 was never reached. It runs contained behind the in-flight error (`fire_after_perform` with `unwinding:` set): an error or `Shutdown` it raises is logged, and the poison pill carries on, never turned into an ordinary reported failure.
-  - MIDDLEWARE: `around_job_execution` finish (safe) does NOT run. `Chain.build_safe`'s `rescue StandardError` does NOT match; non-`StandardError` propagates through.
+  - MIDDLEWARE: `around_job_execution` finish (safe) does NOT run. `Chain.build_safe`'s `rescue StandardError` does NOT match; non-`StandardError` propagates through. A middleware that rescues it still sees it leave its link once it returns, as a `Shutdown` from below does, and whatever one raises over it, a `Shutdown` included, is logged.
   - `execute_job`'s ensure block (always runs):
     - The in-flight error pulls the fire alarm, so it is raised here, the first runner code it passes.
     - TIMESTAMP: `executed_at`.
@@ -746,8 +750,8 @@ TIMESTAMP: executed_at
 The three origin sites converge on H1's "reaches `perform_and_resolve`'s `rescue StandardError, Shutdown` and does NOT match"; from there, **the trace continues as H1**. The pre-rescue prefix differs per site:
 
   - From `before_perform` (flag set in Common 6): `Hooks.run(:before_perform, ..., safe: false)`'s `rescue StandardError` does NOT match; non-`StandardError` propagates straight out. The around chain never starts; `perform_started_at` and `perform_finished_at` are NOT stamped.
-  - From `around_perform` pre-yield (flag set in Common 6): `Chain.build_propagating` has no rescues at the middleware layer, so a non-`StandardError` propagates straight out. The around chain's core block was never entered, so the core ensure (which re-sets the flag) does NOT fire. `perform_started_at` and `perform_finished_at` are NOT stamped.
-  - From `around_perform` post-yield (flag re-set by the core ensure): `perform_finished_at` IS stamped (perform completed before the offending hook). The result axis may carry whatever `perform` returned: `job._record_result` ran in the core block before the ensure unwound into the offending middleware.
+  - From `around_perform` pre-yield (flag set in Common 6): `Chain.build_propagating` lets a hook's own error through as raised when nothing came up from below, so a non-`StandardError` propagates straight out. The around chain's core block was never entered, so the core ensure (which re-sets the flag) does NOT fire. `perform_started_at` and `perform_finished_at` are NOT stamped.
+  - From `around_perform` post-yield (flag re-set by the core ensure): `perform_finished_at` IS stamped. After a good `perform`, the result axis may carry whatever `perform` returned: `job._record_result` ran in the core block before the ensure unwound into the offending middleware. Raised over perform's error, it unwinds as itself through every outer link (C8), and `run_around_perform` first records perform's error on the job (C9), so `after_perform` sees it there.
 
 Identical site list and rationale as E2; the divergence is at the catch sites further down: the shared policy re-raises Shutdown at safe layers (Category E), while non-`StandardError` bypasses them implicitly.
 

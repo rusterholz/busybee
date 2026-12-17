@@ -279,6 +279,189 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
     end
   end
 
+  describe "a Shutdown from below, rescued in observing middleware" do
+    def swallow_in_around_job_execution(rescued = Exception)
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue rescued
+        nil
+      end
+    end
+
+    it "still stops the worker when perform raised it, after failing the job, and outer middleware sees it" do
+      seen = []
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        seen << e.class
+        raise
+      end
+      swallow_in_around_job_execution
+      outcome = run_jobs(worker_class { raise Busybee::Worker::Shutdown, "replica lag" })
+
+      expect([outcome[:reason], outcome[:statuses], outcome[:performs], seen]).
+        to eq([:unhealthy, %i[failed ready ready], 1, [Busybee::Worker::Shutdown]])
+    end
+
+    it "still stops the worker on a shutdown_on match, rescued as the Shutdown it arrives as" do
+      swallow_in_around_job_execution(Busybee::Worker::Shutdown)
+      outcome = run_jobs(worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" })
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+    end
+
+    it "still stops the worker on a stop around_perform raised over perform's error" do
+      Busybee.around_perform do |_job, perform|
+        perform.call
+      rescue RuntimeError
+        raise Busybee::Worker::Shutdown, "breaker open"
+      end
+      swallow_in_around_job_execution
+      outcome = run_jobs(worker_class { raise "perform broke" })
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+    end
+
+    it "still stops the worker on a stop an inner around_call escalated, rescued by an outer one" do
+      outcome = with_gem_shutdown_on(IOError) do
+        Busybee.around_call(rpc: :publish_message) do |_call, continue|
+          continue.call
+        rescue Exception # rubocop:disable Lint/RescueException
+          nil
+        end
+        Busybee.around_call(rpc: :publish_message) { raise IOError, "db gone" }
+        run_jobs(publishing_worker)
+      end
+
+      expect([outcome[:reason], outcome[:performs]]).to eq([:unhealthy, 1])
+    end
+
+    it "logs an error of its own raised over the Shutdown, which still stops the worker" do
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue Busybee::Worker::Shutdown
+        raise ArgumentError, "reporter down"
+      end
+      outcome = nil
+      lines = capture_busybee_log { outcome = run_jobs(worker_class { raise Busybee::Worker::Shutdown, "replica lag" }) }
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+      expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(ArgumentError: reporter down\)\z/)
+    end
+
+    context "when a hook raises a stop of its own over it" do
+      # Registered first, so outermost: the messages of the stops that reach it.
+      def stops_seen_outside
+        seen = []
+        Busybee.around_job_execution do |_job, perform|
+          perform.call
+        rescue Busybee::Worker::Shutdown => e
+          seen << e.message
+          raise
+        end
+        seen
+      end
+
+      def raise_over_shutdown(&raising)
+        Busybee.around_job_execution do |_job, perform|
+          perform.call
+        rescue Busybee::Worker::Shutdown
+          raising.call
+        end
+      end
+
+      it "logs a Shutdown of its own, and the one from below stops the worker" do
+        seen = stops_seen_outside
+        raise_over_shutdown { raise Busybee::Worker::Shutdown, "breaker open" }
+        outcome = nil
+        lines = capture_busybee_log do
+          outcome = run_jobs(worker_class { raise Busybee::Worker::Shutdown, "replica lag" }, count: 1)
+        end
+
+        expect([outcome[:reason], seen]).to match([:unhealthy, [start_with("replica lag")]])
+        expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/breaker open/)
+      end
+
+      it "logs an error of its own the worker shuts down on, and the one from below stops the worker" do
+        seen = stops_seen_outside
+        raise_over_shutdown { raise IOError, "db gone" }
+        outcome = nil
+        lines = capture_busybee_log do
+          klass = worker_class(shutdown_on: [IOError]) { raise Busybee::Worker::Shutdown, "replica lag" }
+          outcome = run_jobs(klass, count: 1)
+        end
+
+        expect([outcome[:reason], seen]).to match([:unhealthy, [start_with("replica lag")]])
+        expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(IOError: db gone\)\z/)
+      end
+    end
+  end
+
+  describe "a fire alarm from below, rescued in observing middleware" do
+    def rescuing_everything(type, **filters)
+      Busybee.public_send(type, **filters) do |_carrier, continuation|
+        continuation.call
+      rescue Exception # rubocop:disable Lint/RescueException
+        nil
+      end
+    end
+
+    # Two jobs through one worker, rescuing what ends the run.
+    def run_until_alarm(klass, client: build_test_client)
+      worker = start_test_worker(klass, client: client)
+      jobs = Array.new(2) { |i| build_test_job(type: "hook_errors", client: client, key: 100 + i) }
+      error = nil
+      begin
+        worker.activate(jobs)
+      rescue NotImplementedError => e
+        error = e
+      end
+      [error&.message, worker.stop_reason, jobs.map(&:status), Busybee::Runner.exit_immediately_reason]
+    end
+
+    it "unwinds as itself when perform raised it, ending the run" do
+      rescuing_everything(:around_job_execution)
+
+      expect(run_until_alarm(worker_class { raise NotImplementedError, "out of luck" })).
+        to eq(["out of luck", :crash, %i[ready ready], :crash])
+    end
+
+    it "unwinds as itself when an inner around_call raised it, with the call never sent" do
+      rescuing_everything(:around_call, rpc: :complete_job)
+      Busybee.around_call(rpc: :complete_job) { raise NotImplementedError, "out of luck" }
+      client = build_test_client
+
+      expect(run_until_alarm(worker_class, client: client)).to eq(["out of luck", :crash, %i[ready ready], :crash])
+      expect(client.received(:complete_job)).to be_empty
+    end
+
+    it "logs a Shutdown a hook raises over it, and still unwinds as itself" do
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue NotImplementedError
+        raise Busybee::Worker::Shutdown, "breaker open"
+      end
+      outcome = nil
+      lines = capture_busybee_log do
+        outcome = run_until_alarm(worker_class { raise NotImplementedError, "out of luck" })
+      end
+
+      expect(outcome).to eq(["out of luck", :crash, %i[ready ready], :crash])
+      expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/breaker open/)
+    end
+
+    it "is what leaves when a hook raises it over a Shutdown from below" do
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue Busybee::Worker::Shutdown
+        raise NotImplementedError, "out of luck"
+      end
+
+      expect(run_until_alarm(worker_class { raise Busybee::Worker::Shutdown, "replica lag" }).first(2)).
+        to eq(["out of luck", :crash])
+    end
+  end
+
   describe "a Shutdown from before_perform" do
     it "fails the job at hand, spending a retry, and hands the rest back" do
       Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag" }

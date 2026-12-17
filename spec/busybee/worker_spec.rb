@@ -218,6 +218,20 @@ RSpec.describe Busybee::Worker do
         )
       end
 
+      it "auto-fails with the error perform's own fail! recorded, when that call raised" do
+        attempts = 0
+        flaky = build_test_client.on(:fail_job) { raise GRPC::Unavailable, "connection lost" if (attempts += 1) == 1 }
+        job = build_test_job(client: flaky)
+        worker = stub_const("FlakyFailWorker", Class.new(described_class) do
+          define_method(:perform) { fail!(ArgumentError.new("card declined")) }
+        end)
+
+        capture_busybee_log { worker.perform_job(job) }
+
+        expect(flaky.received(:fail_job).map(&:errorMessage)).to eq(["[ArgumentError] card declined"] * 2)
+        expect([job.status, job.error.message]).to eq([:failed, "card declined"])
+      end
+
       it "swallows perform errors after auto-fail (runner continues)" do
         worker = stub_const("SwallowWorker", Class.new(described_class) do
           define_method(:perform) { raise "transient" }
@@ -1834,7 +1848,7 @@ RSpec.describe Busybee::Worker do
       end
     end
 
-    describe "handle_failure logging" do
+    describe "logging an error on a settled job" do
       it "logs a warning when perform raises after manual completion" do
         worker = stub_const("CompleteAndRaiseWorker", Class.new(Busybee::Worker) do
           strict_outputs false

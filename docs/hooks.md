@@ -25,6 +25,7 @@ You register hooks once at boot, typically in the same `Busybee.configure` block
   - [Two Lifecycles, One Naming Rule](#two-lifecycles-one-naming-rule)
   - [Wrapping perform: Middleware](#wrapping-perform-middleware)
   - [Short-Circuiting a Job](#short-circuiting-a-job)
+  - [Resolving After perform Raises](#resolving-after-perform-raises)
   - [Gates Before, Middleware Around](#gates-before-middleware-around)
   - [Watching the System Lifecycle](#watching-the-system-lifecycle)
   - [Reading the Job](#reading-the-job)
@@ -330,7 +331,7 @@ config.after_perform do |job|
 end
 ```
 
-Errors from `after_perform` propagate, like the rest of the perform family: if the job is still unresolved, yours is the error the job is failed with; if it already settled, the error is logged against the job rather than re-resolving it. When the worker is already stopping on a `Shutdown` or an error that ends the process, raised before `after_perform` by `perform`, `before_perform`, `around_perform` or automatic completion, yours is logged instead, and the job goes as that stop sends it.
+Errors from `after_perform` propagate, like the rest of the perform family: if the job is still unresolved, yours is the error the job is failed with; if it already settled, the error is logged against the job rather than re-resolving it, and kept as `job.error` unless the job already carries one, so an auto-completed job reaches `on_job_executed` as `:complete` with your error. When the worker is already stopping on a `Shutdown` or an error that ends the process, raised before `after_perform` by `perform`, `before_perform`, `around_perform` or automatic completion, yours is logged instead, and the job goes as that stop sends it.
 
 ### Wrapping perform: Middleware
 
@@ -368,7 +369,12 @@ Rules of the middleware road:
   - **Once `perform` has raised**, in either kind of worker, `perform.call` in `around_job_execution` returns nil, unless the error stops the worker, which `perform.call` raises instead: a `Busybee::Worker::Shutdown`, the form a `shutdown_on` match arrives in here, or any other error that isn't a `StandardError`.
 - **A hook can resolve the job**, and that's how you [short-circuit](#short-circuiting-a-job) one. `complete!`, `fail!`, and `throw_bpmn_error!` are legal from any job hook.
 - **Adjusting the job short of resolving it is also yours.** `update_timeout` and `update_retries` are legal from every hook, so middleware that knows the work ahead is slow can buy it more time before yielding.
-- **`around_job_execution` is observing.** Errors it raises are logged and swallowed. `around_perform` is the propagating one: errors it raises fail the job (see [When Hooks Raise](#when-hooks-raise)).
+- **`around_job_execution` is observing.** Errors it raises are logged and swallowed. What `perform.call` raises, a `Shutdown` or an error that isn't a `StandardError`, leaves your middleware even if you rescue it, so the worker still stops. `around_perform` is the propagating one: errors it raises fail the job (see [When Hooks Raise](#when-hooks-raise)).
+- **Rescuing doesn't heal.** What `perform.call` raises, in every hook of the chain, is what `perform` raised, unless an error that ends the process is unwinding instead. Rescuing it doesn't stop it: when your middleware returns, it leaves the chain anyway, outer middleware sees it, and the job fails with it. Raising an error of your own over it doesn't replace it either. Yours is logged and `perform`'s goes on, except in two cases:
+  - **Your error stops the worker:** a `Busybee::Worker::Shutdown`, or an error your worker lists in `shutdown_on`. busybee holds the stop until the chain exits, so middleware outside yours still sees `perform`'s error and the job fails with it, then the worker stops.
+  - **Your error ends the process:** anything that is neither a `StandardError` nor a `Shutdown`. It unwinds as itself.
+
+  To give the job a different outcome, resolve it before you return (see [Resolving After perform Raises](#resolving-after-perform-raises)).
 - **Retry through the engine, not in middleware.** Rescuing an error from `perform.call` and calling it again gets you the same error back, and the job fails with it. The engine already retries a failed job while it has retries left, after the job's [backoff](workers.md#fail_job_backoff); set the retry count in your process model (see [Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
 
 ### Short-Circuiting a Job
@@ -398,6 +404,22 @@ Two things to know before you reach for this:
 **Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
 
 **After `perform` has returned a Hash, that Hash wins**, in a worker that auto-completes (the default). There, a `complete!` from post-yield `around_perform` transmits the Hash `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went. And if what `perform` returned breaks the worker's [output contract](workers.md#strict-output-validation) (a required output missing, or an undeclared one present), `perform.call` raises, as an error from `perform` itself would: the code after it doesn't run, a transaction around it rolls back, and the job fails. In a `complete_job_on_success false` worker none of this applies: `perform`'s return isn't the job's result, so any `complete!` sends, and is checked on, the variables you pass it.
+
+### Resolving After perform Raises
+
+Middleware that rescues `perform`'s error can still decide what the engine hears, by resolving the job before it returns. The most useful form throws a BPMN error, so a Ruby exception becomes a boundary event your process model handles:
+
+```ruby
+config.around_perform(job_type: "lookup_customer") do |job, perform|
+  perform.call
+rescue Crm::NotFound => e
+  job.throw_bpmn_error!("CUSTOMER_NOT_FOUND", e.message)
+end
+```
+
+The engine gets the BPMN error, and the job carries it: `job.status` is `:error`, `job.error_code` is `"CUSTOMER_NOT_FOUND"`. `perform`'s error still leaves the chain, as [it always does](#wrapping-perform-middleware), but busybee doesn't fail a job that is already settled. It logs the error at `info` (`Ignoring error from lookup_customer job #<key>, already error`) and still checks it against `shutdown_on`, so an error that should stop the worker stops it. Given a code, as here, rather than the exception, `throw_bpmn_error!` leaves `job.error` nil, so `after_perform` and `on_job_executed` read the code and message, and `perform`'s error is in that `info` line.
+
+`complete!` settles the job the same way, for when the engine should see success while your app records a failure. `rescue Crm::NotFound; job.complete!(found: false)` completes the job, and both `job.result` (`{"found" => false}`) and `job.error` (the `Crm::NotFound`) are on the job for `after_perform` and `on_job_executed`. Letting the job fail and handling the incident in your process model is usually the clearer choice.
 
 ### Gates Before, Middleware Around
 
@@ -727,17 +749,17 @@ What happens when a hook itself raises an error depends on the hook's character:
 
 | Hooks | An error raised in the hook… |
 |-------|------------------------------|
-| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check), except from `after_perform` while the worker is already stopping on what was raised before it, by `perform`, the other two or automatic completion: then it's logged |
+| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check). On a job already settled, by automatic completion say, it's logged instead, and kept as `job.error` if the job carries none, with the job left as it is. Two exceptions: from `around_perform` over an error `perform` raised, it doesn't replace that one ([Rescuing doesn't heal](#wrapping-perform-middleware)); from `after_perform` while the worker is already stopping on what was raised before it, by `perform`, the other two or automatic completion, it's logged |
 | `before_call` | **propagates**: the client call never happens; the caller sees the error |
 | `on_job_*`, `around_job_execution`, `on_worker_*`, `around_call`, `after_call` | is **logged and swallowed**: one misbehaving observer can't break job processing, other hooks, or shutdown |
 
 Every swallowed error is logged with its class, message, and origin, so a broken hook is visible without being fatal.
 
-The swallow covers `StandardError`, which is every error you would normally raise or rescue. It does not cover the rest of Ruby's exception hierarchy: a `NoMemoryError` or a `SystemStackError` from an observation hook propagates like any other. From `on_job_not_executed` and the three moments of a worker's shutdown, an error other than a `StandardError` or a `Shutdown` first tells every worker in the process to exit immediately, then crashes the process (below).
+The swallow covers `StandardError`, which is every error you would normally raise or rescue. It does not cover the rest of Ruby's exception hierarchy: a `NoMemoryError` or a `SystemStackError` from an observation hook propagates like any other, and one that reaches `around_job_execution` or `around_call` middleware from `perform.call` or `continue.call` leaves it even if the middleware rescues it, and whatever the middleware raises over it is logged. From `on_job_not_executed` and the three moments of a worker's shutdown, an error other than a `StandardError` or a `Shutdown` first tells every worker in the process to exit immediately, then crashes the process (below).
 
 Two exceptions to the swallowing:
 
-- **In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. An ordinary `rescue` in your code, around a client call say, doesn't stop it, and a worker already shutting down finishes the stop it was making instead (below). Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
+- **In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. An ordinary `rescue` in your code, around a client call say, doesn't stop it, and neither does `around_job_execution` or `around_call` middleware that rescues it from `perform.call` or `continue.call`: it leaves the hook anyway. A `Shutdown` or an ordinary error that middleware raises over it is logged, and the first goes on; an error of yours that ends the process unwinds as itself. A worker already shutting down finishes the stop it was making instead (below). Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
 
   ```ruby
   config.on_job_activated do |job|
@@ -885,7 +907,7 @@ end
 - The carrier is a `Busybee::Job`, `Busybee::Worker::Status` or `Busybee::Client::Call`, whichever the moment's hooks receive; `build_test_job`, `build_test_worker_status` and `build_test_call` build each. For worker moments you can also pass a test worker from `start_test_worker`, which stands in for its current status. A carrier of the wrong kind raises `ArgumentError`.
 - For an `around_*` moment, the block is what your hook wraps: `fire_busybee_hooks(:around_perform, job) { expect(Order.connection.transaction_open?).to be(true) }`.
 - Pass `build_test_job` the worker it serves (`worker_class:`): the job takes that worker's type unless you pass `type:`, and a `fail!` from your hook sends that worker's DSL [`fail_job_backoff`](workers.md#fail_job_backoff); without it, or where the class sets none, `Busybee.default_fail_job_backoff`. Values from your YAML config don't apply. The worker also decides what `perform.call` returns around a `complete_job_on_success false` worker; a job of no known worker fires as one that auto-completes.
-- An error your hook raises propagates to the example.
+- An error your hook raises propagates to the example, from every moment, the observing ones included. So does an error from your block, a `Shutdown` or one that ends the process included, even past a hook that rescues it.
 - At `before_perform`, a hook that resolves the job skips the ones registered after it, as in a worker. A job you build already resolved fires every one.
 - It fires only the moment you name, and only your hooks for it. `without_busybee_hooks` still applies; if it has silenced the moment entirely, `fire_busybee_hooks` raises rather than quietly running nothing.
 - In a Rails app, a job or worker moment fires inside your app's executor, as it does in a worker ([Each Job in Its Own Unit of Work](workers.md#each-job-in-its-own-unit-of-work)), so your hook sees fresh `Current` attributes, not ones your example set before the call. Call moments get no unit of work of their own, as in a worker.
