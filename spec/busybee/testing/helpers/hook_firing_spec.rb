@@ -100,6 +100,18 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
 
         expect(seen).to eq(%i[enter exit])
       end
+
+      it "raises the block's error past an around_perform that rescues it, as production does" do
+        Busybee.around_perform do |_job, perform|
+          perform.call
+        rescue ArgumentError
+          seen << :rescued
+        end
+
+        expect { fire_busybee_hooks(:around_perform, build_test_job(type: "fired")) { raise ArgumentError, "boom" } }.
+          to raise_error(ArgumentError, "boom")
+        expect(seen).to eq(%i[enter rescued])
+      end
     end
 
     %i[around_perform around_job_execution].each do |type|
