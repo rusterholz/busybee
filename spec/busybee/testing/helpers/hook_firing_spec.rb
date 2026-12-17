@@ -80,25 +80,22 @@ RSpec.describe Busybee::Testing::Helpers::HookFiring do
       expect { fire_busybee_hooks(:on_job_executed, failed_job) }.to raise_error(ArgumentError, "hook bug")
     end
 
-    describe "an observing chain, built as a worker builds it" do
-      it "logs an error an around_job_execution hook raises, rather than raising it" do
+    describe "an observing chain" do
+      it "raises what an around_job_execution hook raises, rather than logging it" do
         Busybee.around_job_execution do |_job, perform|
           perform.call
           raise ArgumentError, "hook bug"
         end
-        lines = capture_busybee_log { fire_busybee_hooks(:around_job_execution, build_test_job(type: "fired")) }
 
-        expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(ArgumentError: hook bug\)\z/)
+        expect { fire_busybee_hooks(:around_job_execution, build_test_job(type: "fired")) }.
+          to raise_error(ArgumentError, "hook bug")
       end
 
-      it "logs an error an around_call hook raises, and still continues" do
+      it "raises what an around_call hook raises, rather than logging it" do
         call = build_test_call(:complete_job, attempted: false)
         Busybee.around_call { |_call, _continue| raise ArgumentError, "hook bug" }
-        continued = false
-        lines = capture_busybee_log { fire_busybee_hooks(:around_call, call) { continued = true } }
 
-        expect(continued).to be(true)
-        expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(ArgumentError: hook bug\)\z/)
+        expect { fire_busybee_hooks(:around_call, call) }.to raise_error(ArgumentError, "hook bug")
       end
 
       it "raises a Shutdown from the block past an around_job_execution that rescues it" do

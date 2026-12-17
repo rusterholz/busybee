@@ -23,13 +23,10 @@ module Busybee
         CARRIERS = { job: Busybee::Job, worker: Busybee::Worker::Status, call: Busybee::Client::Call }.freeze
         PERFORM_TYPES = %i[before_perform around_perform after_perform].freeze
         AROUND_TYPES = %i[around_perform around_job_execution around_call].freeze
-        OBSERVING_CHAINS = %i[around_job_execution around_call].freeze # built safe, as the runner and client build them
         BOUNDARY_SOURCES = { job: "job.busybee", worker: "worker.busybee" }.freeze
 
-        # Errors a hook raises propagate, except from an observing chain, which
-        # runs as a worker runs it: its hooks' errors logged, a Shutdown from below
-        # raised. Respects without_busybee_hooks, but raises rather than run
-        # nothing when it has suppressed the whole moment.
+        # Errors a hook raises propagate. Respects without_busybee_hooks, but raises
+        # rather than run nothing when it has suppressed the whole moment.
         #
         # @param type [Symbol] the hook moment, e.g. :after_perform
         # @param carrier [Busybee::Job, Busybee::Worker::Status, Busybee::Client::Call,
@@ -44,9 +41,7 @@ module Busybee
           HookFiring.refuse_silenced!(type)
           HookFiring.within_app_boundary(type, target) do
             if AROUND_TYPES.include?(type)
-              Hooks.run_chain(type, target, safe: OBSERVING_CHAINS.include?(type)) do
-                HookFiring.continue(target, continuation)
-              end
+              Hooks.run_chain(type, target) { HookFiring.continue(target, continuation) }
             else
               Hooks.run(type, target)
             end
