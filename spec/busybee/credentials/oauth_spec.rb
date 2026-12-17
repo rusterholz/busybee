@@ -145,6 +145,7 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       expect(subject.send(:token_updater, nil)).to eq({ authorization: "Bearer ten-minute-token" })
     end
 
+    # Near-tautological: pins the write count, not an outcome. If it goes red, consider removing it over repairing it.
     it "caches a first token by its expires_in, in one write where the fetch can set the expiry (7.1 on)" do
       stub_request(:post, token_url).
         to_return(status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }))
@@ -154,6 +155,7 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
       expect(writes).to eq(at_least?("7.1") ? [300 - 30] : [3000 - 30, 300 - 30])
     end
 
+    # Near-tautological: pins the write count, not an outcome. If it goes red, consider removing it over repairing it.
     it "caches a refreshed token in one write when the cache already holds its expiry" do
       stub_request(:post, token_url).
         to_return(status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }))
