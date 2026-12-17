@@ -279,6 +279,77 @@ RSpec.describe "an error raised by a hook" do # rubocop:disable RSpec/DescribeCl
     end
   end
 
+  describe "a Shutdown from below, rescued in observing middleware" do
+    def swallow_in_around_job_execution(rescued = Exception)
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue rescued
+        nil
+      end
+    end
+
+    it "still stops the worker when perform raised it, after failing the job, and outer middleware sees it" do
+      seen = []
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        seen << e.class
+        raise
+      end
+      swallow_in_around_job_execution
+      outcome = run_jobs(worker_class { raise Busybee::Worker::Shutdown, "replica lag" })
+
+      expect([outcome[:reason], outcome[:statuses], outcome[:performs], seen]).
+        to eq([:unhealthy, %i[failed ready ready], 1, [Busybee::Worker::Shutdown]])
+    end
+
+    it "still stops the worker on a shutdown_on match, rescued as the Shutdown it arrives as" do
+      swallow_in_around_job_execution(Busybee::Worker::Shutdown)
+      outcome = run_jobs(worker_class(shutdown_on: [IOError]) { raise IOError, "db gone" })
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+    end
+
+    it "still stops the worker on a stop around_perform raised over perform's error" do
+      Busybee.around_perform do |_job, perform|
+        perform.call
+      rescue RuntimeError
+        raise Busybee::Worker::Shutdown, "breaker open"
+      end
+      swallow_in_around_job_execution
+      outcome = run_jobs(worker_class { raise "perform broke" })
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+    end
+
+    it "still stops the worker on a stop an inner around_call escalated, rescued by an outer one" do
+      outcome = with_gem_shutdown_on(IOError) do
+        Busybee.around_call(rpc: :publish_message) do |_call, continue|
+          continue.call
+        rescue Exception # rubocop:disable Lint/RescueException
+          nil
+        end
+        Busybee.around_call(rpc: :publish_message) { raise IOError, "db gone" }
+        run_jobs(publishing_worker)
+      end
+
+      expect([outcome[:reason], outcome[:performs]]).to eq([:unhealthy, 1])
+    end
+
+    it "logs an error of its own raised over the Shutdown, which still stops the worker" do
+      Busybee.around_job_execution do |_job, perform|
+        perform.call
+      rescue Busybee::Worker::Shutdown
+        raise ArgumentError, "reporter down"
+      end
+      outcome = nil
+      lines = capture_busybee_log { outcome = run_jobs(worker_class { raise Busybee::Worker::Shutdown, "replica lag" }) }
+
+      expect([outcome[:reason], outcome[:statuses]]).to eq([:unhealthy, %i[failed ready ready]])
+      expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/\(ArgumentError: reporter down\)\z/)
+    end
+  end
+
   describe "a Shutdown from before_perform" do
     it "fails the job at hand, spending a retry, and hands the rest back" do
       Busybee.before_perform { raise Busybee::Worker::Shutdown, "replica lag" }

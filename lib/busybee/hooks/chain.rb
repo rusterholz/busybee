@@ -110,7 +110,8 @@ module Busybee
 
         # Observing links: a hook raising or not yielding must not stop the hooks
         # below it or the core. A link classifies only its own error; one passing
-        # through on the way up belongs to whoever raised it.
+        # through on the way up belongs to whoever raised it. A stop from below
+        # leaves every link, swallowed or raised over.
         def build_safe(hooks, target, core)
           hooks.reverse.inject(classifying(core, target)) do |next_link, hook|
             safe_link(next_link, hook, target)
@@ -122,17 +123,23 @@ module Busybee
           lambda do
             descent = Descent.new(false)
             continuation = continuation(next_link, hook, target, descent)
-            begin
-              Metering.as_user_code { hook[:callback].call(target, continuation) }
-              force_continuation(hook, continuation, target) unless descent.called
-            rescue StandardError => e
-              raise if e.equal?(descent.error) # identity, not class: a hook's own error after a good descent is its own
+            call_safe(hook, target, continuation, descent)
+            raise descent.error if descent.error.is_a?(Busybee::Worker::Shutdown) # swallowed, it still leaves
 
-              Hooks.classify_hook_error(target, safe: true)
-            end
             continuation.call unless descent.called # a swallowed pre-yield error must not cancel downstream
             descent.value
           end
+        end
+
+        # An observing link's hook call: its own error is classified, and an
+        # error from below passes.
+        def call_safe(hook, target, continuation, descent)
+          Metering.as_user_code { hook[:callback].call(target, continuation) }
+          force_continuation(hook, continuation, target) unless descent.called
+        rescue StandardError => e
+          raise if e.equal?(descent.error) # identity, not class: a hook's own error after a good descent is its own
+
+          Hooks.classify_hook_error(target, safe: true)
         end
 
         # The hook's perform/continue: descends once; a repeat re-delivers the
