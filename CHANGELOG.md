@@ -71,7 +71,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **A Warning When a Duration Looks Like a Units Slip** – A setting such as `default_message_ttl = 30` logs a warning suggesting `30000` or `30.seconds` (in YAML, `30000`), and still applies your value
 
-- **A Failed Job Comes Back for Its Remaining Retries** – When `perform` raises, or a worker or hook calls `fail!` without `retries:`, busybee sends one fewer retry than the job has, so the job is tried again until its BPMN `retries` run out instead of raising an incident on the first failure; pass `retries:` to set the count yourself. `Client#fail_job` without `retries:` still sends 0
+- **A Failed Job Comes Back for Its Remaining Retries** – When `perform` raises, or a worker or hook calls `fail!` without `retries:`, busybee sends one fewer retry than the job has, down to 0, so the job is tried again until its BPMN `retries` run out instead of raising an incident on the first failure; pass `retries:` to set the count yourself. `Client#fail_job` without `retries:` still sends 0
 
 - **A Warning When a Job Starts Past Its Lease** – A worker logs `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` for a job that waited longer than its `job_timeout`, behind its polled batch or in the buffer, so a worker falling behind its jobs shows in your logs; the job still runs
 
