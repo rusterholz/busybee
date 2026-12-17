@@ -176,6 +176,23 @@ RSpec.describe "the around_perform chain, seen from where it is entered" do # ru
         expect(fail_messages.size).to eq(1)
       end
 
+      it "names perform's error, not the stop, when it resolved the job first" do
+        error_class = not_found
+        Busybee.around_perform do |j, perform|
+          begin
+            perform.call
+          rescue error_class
+            j.complete!(found: false)
+          end
+          raise shutdown
+        end
+        lines = capture_busybee_log { expect(run_raising(Busybee::Worker::Shutdown)).to be(shutdown) }
+
+        expect(lines.grep(/Ignoring error from/)).to contain_exactly(
+          /\AINFO \[busybee\] Ignoring error from lookup_customer job #\d+, already complete, at .+ \(CustomerNotFound: no customer 42\)\z/ # rubocop:disable Layout/LineLength
+        )
+      end
+
       it "logs an error from after_perform rather than letting it replace the stop" do
         trip_breaker(shutdown)
         Busybee.after_perform { raise "after boom" }
