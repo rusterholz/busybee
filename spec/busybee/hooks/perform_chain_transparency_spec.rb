@@ -94,6 +94,17 @@ RSpec.describe "the around_perform chain, seen from where it is entered" do # ru
       expect(job.status).to eq(:complete)
     end
 
+    it "names perform's error on its line when it fails the job with one of its own" do
+      declined = stub_const("LookupDeclined", Class.new(StandardError))
+      swallow { |j, _e| j.fail!(declined.new("lookup declined")) }
+      lines = capture_busybee_log { run_job }
+
+      expect(fail_messages).to contain_exactly(/LookupDeclined/)
+      expect(lines.grep(/Ignoring error from/)).to contain_exactly(
+        /\AINFO \[busybee\] Ignoring error from lookup_customer job #\d+, already failed, at .+ \(CustomerNotFound: no customer 42\)\z/ # rubocop:disable Layout/LineLength
+      )
+    end
+
     it "throws the middleware's BPMN error, keeping its code on the job" do
       swallow { |j, e| j.throw_bpmn_error!("CUSTOMER_NOT_FOUND", e.message) }
       run_job
@@ -188,7 +199,31 @@ RSpec.describe "the around_perform chain, seen from where it is entered" do # ru
     end
   end
 
-  describe "a middleware rescuing Exception around a perform that raises Shutdown" do
+  describe "a middleware that resolves the job after a good perform, then raises" do
+    let(:worker) do
+      stub_const("FoundCustomerWorker", Class.new(Busybee::Worker) do
+        job_type "found_customer"
+        output :found
+        define_method(:perform) { { found: true } }
+      end)
+    end
+
+    it "warns of its own error, ignored on the settled job" do
+      Busybee.around_perform do |j, perform|
+        perform.call
+        j.complete!(found: true)
+        raise ArgumentError, "audit trail full"
+      end
+      lines = capture_busybee_log { run_job }
+
+      expect(job.status).to eq(:complete)
+      expect(lines.grep(/Ignoring error from/)).to contain_exactly(
+        /\AWARN \[busybee\] Ignoring error from found_customer job #\d+, already complete, at .+ \(ArgumentError: audit trail full\)\z/ # rubocop:disable Layout/LineLength
+      )
+    end
+  end
+
+  describe "a middleware around a perform that raises Shutdown" do
     let(:worker) do
       stub_const("StoppingWorker", Class.new(Busybee::Worker) do
         job_type "stopping"
@@ -196,7 +231,20 @@ RSpec.describe "the around_perform chain, seen from where it is entered" do # ru
       end)
     end
 
-    it "can't swallow the stop" do
+    it "logs a Shutdown of its own raised over perform's, which is the one that stops the worker" do
+      observe_from_outside
+      Busybee.around_perform do |_job, perform|
+        perform.call
+      rescue Busybee::Worker::Shutdown
+        raise Busybee::Worker::Shutdown, "breaker open"
+      end
+      lines = capture_busybee_log { expect(run_raising(Busybee::Worker::Shutdown).message).to start_with("replica lag") }
+
+      expect(seen.map(&:message)).to contain_exactly(start_with("replica lag"))
+      expect(lines.grep(/Ignoring error raised by a hook/)).to contain_exactly(/breaker open/)
+    end
+
+    it "can't swallow the stop with a rescue of Exception" do
       observe_from_outside
       Busybee.around_perform do |_job, perform|
         perform.call

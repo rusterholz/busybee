@@ -104,14 +104,16 @@ module Busybee
         job.timestamps.stamp!(:execution_started_at)
         instance = new(job)
         job.set_context(worker: instance)
+        perform_error = nil
         begin
-          result = run_hooked_perform(instance)
+          result = run_hooked_perform(instance) { |e| perform_error = e }
         rescue StandardError, Shutdown => e
           error = e
         end
         if error # the job's own error first: perform's, behind a hook's stop
-          return handle_perform_exception(job, error, outcome: job.error || Shutdown.unwrap(error),
-                                                      settled_by_middleware: settled_after_perform?(job))
+          ignored = Shutdown.unwrap(perform_error || error)
+          level = perform_error && settled_after_perform?(job) ? :info : :warn
+          return handle_perform_exception(job, error, outcome: job.error || ignored, ignored: ignored, level: level)
         end
 
         complete_automatically(job, result, configuration) # its failure never fails the job
@@ -140,9 +142,10 @@ module Busybee
       # fails with) is recorded first, so after_perform sees it on the job even
       # when autofail never runs because the job had already resolved (fail!'s
       # own capture otherwise no-ops); the exception itself is what escalates.
-      def handle_perform_exception(job, exception, outcome: Shutdown.unwrap(exception), settled_by_middleware: false)
+      # On a settled job, the ignored error is logged at the given level.
+      def handle_perform_exception(job, exception, outcome: Shutdown.unwrap(exception), ignored: outcome, level: :warn)
         job._record_error(outcome)
-        handle_failure(job, outcome, settled_by_middleware: settled_by_middleware)
+        job.ready? ? attempt_auto_fail(job, outcome) : log_post_resolution_error(job, ignored, level: level)
         escalate_unhealthy(exception)
       end
 
@@ -151,12 +154,13 @@ module Busybee
       # so a hook that resolves it stops everything after it; the system
       # lifecycle hooks observe a job that never got this far.
       #
+      # @yieldparam error [Exception] perform's own error, as the around_perform core raised it
       # @return [Object] perform_job's value: the job's result as it stood before
       #   auto-complete, or, with auto-complete off, what around_perform's perform.call returned
-      def run_hooked_perform(instance)
+      def run_hooked_perform(instance, &)
         job = instance.job
         validate_inputs!(instance, configuration) if job.ready?
-        hooks_skipped, core_value = run_perform_hooks(instance)
+        hooks_skipped, core_value = run_perform_hooks(instance, &)
         log_short_circuit(job, hooks_skipped: hooks_skipped)
         configuration.complete_job_on_success ? job.result : core_value # read before auto-complete records its vars
       end
@@ -167,23 +171,24 @@ module Busybee
       # @return [Array(Boolean, Object)] whether a matching before_perform or
       #   around_perform hook stood down because the job was resolved before it,
       #   and the core's value (perform.call's), else the job's result
-      def run_perform_hooks(instance)
+      def run_perform_hooks(instance, &)
         job = instance.job
         skipped = job.ready? ? Hooks.run(:before_perform, job).positive? : Hooks.would_fire?(:before_perform, job)
         return [skipped || Hooks.would_fire?(:around_perform, job), job.result] unless job.ready?
 
-        [false, run_around_perform(instance)]
+        [false, run_around_perform(instance, &)]
       end
 
       # The around_perform chain, returning its core's value (run_chain returns
-      # nil). Its core's error stays the job's outcome when a hook's stop or fire
-      # alarm leaves the chain instead, so it goes on the job first.
+      # nil) and yielding its core's error. That error stays the job's outcome
+      # when a hook's stop or fire alarm leaves the chain instead, so it goes
+      # on the job first.
       def run_around_perform(instance)
         core_value = core_error = nil
         Hooks.run_chain(:around_perform, instance.job) do
           core_value = record_perform(instance)
         rescue Exception => e # rubocop:disable Lint/RescueException
-          core_error = e
+          yield(core_error = e)
           raise
         end
         core_value
@@ -259,15 +264,9 @@ module Busybee
         raise Shutdown.new(worker_class: self), cause: error if Shutdown.triggered_by?(error, self)
       end
 
-      def handle_failure(job, error, settled_by_middleware: false)
-        return attempt_auto_fail(job, error) if job.ready?
-
-        log_post_resolution_error(job, error, level: settled_by_middleware ? :info : :warn)
-      end
-
       # The line for an error arriving on a job already settled: info when
-      # middleware rescued perform's error and settled the job itself, the
-      # supported pattern; warn otherwise.
+      # middleware rescued perform's own error and settled the job itself, the
+      # supported pattern; warn otherwise, as for a hook's own error.
       def log_post_resolution_error(job, error, level:)
         suffix = error.backtrace&.first&.then { |location| ", at #{location}" }
         Logging.public_send(level, "Ignoring error from #{job.type} job ##{job.key}, already #{job.status}#{suffix}",

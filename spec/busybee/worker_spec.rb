@@ -1740,7 +1740,7 @@ RSpec.describe Busybee::Worker do
       end
     end
 
-    describe "handle_failure logging" do
+    describe "logging an error on a settled job" do
       it "logs a warning when perform raises after manual completion" do
         worker = stub_const("CompleteAndRaiseWorker", Class.new(Busybee::Worker) do
           strict_outputs false
