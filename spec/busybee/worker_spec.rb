@@ -281,6 +281,15 @@ RSpec.describe Busybee::Worker do
         end
       end
 
+      it "says another activation resolved a job it answers FAILED_PRECONDITION for, in any mode" do
+        %i[polling streaming].each do |mode|
+          expect(warning_for(performing_worker, rpc: :complete_job, status: GRPC::FailedPrecondition, mode: mode)).
+            to start_with("WARN [busybee] Failed to complete test job #7, which another activation already resolved (")
+          expect(warning_for(raising_worker, rpc: :fail_job, status: GRPC::FailedPrecondition, mode: mode)).
+            to start_with("WARN [busybee] Failed to fail test job #7, which another activation already resolved (")
+        end
+      end
+
       # hooks.md's after_perform backstop, after a failed auto-complete: two lines that agree.
       it "logs one coherent pair when the after_perform backstop then fails the job" do
         Busybee.after_perform { |job| job.fail!(job.error || "worker never resolved this job") if job.ready? }
