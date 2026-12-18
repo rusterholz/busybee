@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_support/gem_version"
+require "active_support/notifications"
 require "active_support/testing/time_helpers"
 require "json"
 require "tempfile"
@@ -73,8 +75,18 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
   end
 
   describe "token refresh behavior" do
-    # Another thread's refresh, landing between the first fetch and its return.
-    def refresh_concurrently_after_first_fetch
+    def at_least?(version) = ActiveSupport.gem_version >= Gem::Version.new(version)
+
+    # The expires_in of each cache write of the token, made during the block.
+    def token_writes(&)
+      writes = []
+      record = ->(*, payload) { writes << payload[:expires_in] if payload[:key] == subject.send(:cache_key) }
+      ActiveSupport::Notifications.subscribed(record, "cache_write.active_support", &)
+      writes
+    end
+
+    # Another thread's refresh, landing between the next fetch and its return.
+    def refresh_concurrently_after_next_fetch
       cache = subject.send(:token_cache)
       interleaved = false
       allow(cache).to receive(:fetch).and_wrap_original do |original, *args, **kwargs, &block|
@@ -111,12 +123,46 @@ RSpec.describe Busybee::Credentials::OAuth do # rubocop:disable RSpec/SpecFilePa
         to_return({ status: 200, body: JSON.generate({ access_token: "sixty-second-token", expires_in: 60 }) },
                   { status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }) },
                   { status: 200, body: JSON.generate({ access_token: "next-token", expires_in: 300 }) })
-      refresh_concurrently_after_first_fetch
+      refresh_concurrently_after_next_fetch
 
       subject.send(:token_updater, nil)
       travel 45
 
       expect(subject.send(:token_updater, nil)).not_to eq({ authorization: "Bearer sixty-second-token" })
+    end
+
+    it "never re-caches a token it read from the cache, whatever a concurrent refresh learned" do
+      stub_request(:post, token_url).
+        to_return({ status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }) },
+                  { status: 200, body: JSON.generate({ access_token: "ten-minute-token", expires_in: 600 }) })
+      subject.send(:token_updater, nil)
+      travel 250
+      refresh_concurrently_after_next_fetch
+
+      subject.send(:token_updater, nil)
+      travel 100
+
+      expect(subject.send(:token_updater, nil)).to eq({ authorization: "Bearer ten-minute-token" })
+    end
+
+    # Near-tautological: pins the write count, not an outcome. If it goes red, consider removing it over repairing it.
+    it "caches a first token by its expires_in, in one write where the fetch can set the expiry (7.1 on)" do
+      stub_request(:post, token_url).
+        to_return(status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }))
+
+      writes = token_writes { subject.send(:token_updater, nil) }
+
+      expect(writes).to eq(at_least?("7.1") ? [300 - 30] : [3000 - 30, 300 - 30])
+    end
+
+    # Near-tautological: pins the write count, not an outcome. If it goes red, consider removing it over repairing it.
+    it "caches a refreshed token in one write when the cache already holds its expiry" do
+      stub_request(:post, token_url).
+        to_return(status: 200, body: JSON.generate({ access_token: "five-minute-token", expires_in: 300 }))
+      subject.send(:token_updater, nil)
+      travel 300 - 30
+
+      expect(token_writes { subject.send(:token_updater, nil) }).to eq([300 - 30])
     end
 
     it "refreshes token when expired" do
