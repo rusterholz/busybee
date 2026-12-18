@@ -6,8 +6,8 @@ module Sim
   # These workers settle asynchronously. busybee hands back unworked jobs when a
   # worker stops, but counts a job executed once perform dispatches it to the
   # worker's own future, so it returns none of these: a stop leaves them locked
-  # until their deadline unless the worker does (docs/internal.md, Asynchronous
-  # Settlement). Dispatched jobs sit in a per-class registry; whichever of settling
+  # until their deadline unless the worker does (spec/demo/docs/internal.md,
+  # Asynchronous Settlement). Dispatched jobs sit in a per-class registry; whichever of settling
   # and the on_worker_stopping handback claims an entry first owns the job, and a
   # future that gets its semaphore after the handback stops without a call.
   module AsyncSettlement
