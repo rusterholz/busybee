@@ -20,7 +20,7 @@ The log lines on this page come from real runs, with only file paths and host na
 - [When a Worker Goes Quiet](#when-a-worker-goes-quiet)
 - [One Worker Down, Whole Container Down](#one-worker-down-whole-container-down)
 - [Retries, Incidents and Poison Pills](#retries-incidents-and-poison-pills)
-- [Tagging Requests for Correlation](#tagging-requests-for-correlation)
+- [Correlating Instances With Your Records](#correlating-instances-with-your-records)
 
 ## What Busybee Logs
 
@@ -39,10 +39,23 @@ I, [2026-10-22T09:16:20.747721 #21385]  INFO -- : [busybee] Stopped SlowOrderWor
 
 Each job's activation is logged too, at `debug`. The per-job lines share `info` with each worker's `Started`, `Stopping` and `Stopped` lines, so setting your logger's level to `warn` quiets both. To keep the worker lines and drop the per-job ones, log JSON and filter out `info` and `debug` lines carrying a `job_key`, which only lines about a job have.
 
-With `--log-format json`, each line is one JSON object carrying the fields of the job or worker it concerns, so you can filter on `job_key`, `job_type` or `worker_class` instead of parsing messages:
+With `--log-format json`, busybee renders each line as one JSON object carrying the fields of the job or worker it concerns, so you can filter on `job_key`, `job_type` or `worker_class` instead of parsing messages:
 
 ```json
 {"retries":2,"deadline":"2026-10-22T15:16:55.450Z","job_type":"job-type-a","bpmn_process_id":"multi-job-process","element_id":"ServiceTask_A","job_key":2251799813685331,"process_instance_key":2251799813685321,"source":"poll","worker_class":"BoomWorker","buffered":false,"status":"failed","error_class":"ArgumentError","error_message":"bad order payload","activated_at":"2026-10-22T15:15:55.466Z","execution_started_at":"2026-10-22T15:15:55.466Z","perform_started_at":"2026-10-22T15:15:55.466Z","perform_finished_at":"2026-10-22T15:15:55.466Z","resolved_at":"2026-10-22T15:15:55.476Z","error_location":"/app/app/workers/boom_worker.rb:12:in `perform'","message":"[busybee] Failed job-type-a job #2251799813685331, 2 retries left (ArgumentError: bad order payload)","level":"info","time":"2026-10-22T15:15:55.477Z"}
+```
+
+Busybee hands that object to your logger as the message, so whether the line arrives as bare JSON depends on your logger's formatter. The `busybee` command's own stdout logger writes it bare, and so does an `ActiveSupport::Logger` left with its default formatter. A `::Logger::Formatter`, which Ruby's `Logger` uses by default and Rails 7's production template configures, puts its timestamp and severity in front:
+
+```
+I, [2026-12-18T15:10:11.268199 #56503]  INFO -- : {"message":"[busybee] Started ExampleWorker","level":"info","time":"2026-12-18T22:10:11.268Z"}
+```
+
+For bare lines in a Rails app whose logger formats this way, give busybee a logger of its own:
+
+```ruby
+# config/environments/production.rb
+config.x.busybee.logger = ActiveSupport::Logger.new($stdout)
 ```
 
 **When the process exits on an error, the error goes to stderr.** The log lines name the stop's reason, and Ruby prints the error with its backtrace on stderr. Collect both streams:
@@ -75,7 +88,7 @@ In a bundle that includes Rails, the command loads your app from `./config/envir
 
   Once Rails has set up your app's logger, this line goes there instead of stdout. The stderr report arrives either way.
 
-The flags `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in a YAML config, count only where your app sets nothing. A value your app configures for the same setting wins, and Busybee logs when that happens:
+The flags `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in a YAML config, count only where your app sets nothing. A value your app configures for the same setting wins. Busybee logs when a flag gives way to a value set before the command ran, or to `config.x.busybee`; a `Busybee.configure` in an initializer replaces the flag without a line:
 
 ```
 I, [2026-10-24T11:09:47.096669 #85255]  INFO -- : [busybee] Overriding --worker-name "staging-worker" with config.x.busybee.worker_name "orders-worker"
@@ -93,6 +106,7 @@ A worker that can't reach the gateway when it starts stops with reason `gateway_
 | `0` | A graceful stop on `INT`, `TERM` or `QUIT`, or a worker whose job stream the engine closed cleanly (reason `gateway_closed`) |
 | `1` | A worker stopped on an error: the gateway failed (`gateway_error`), the worker declared itself unhealthy (`unhealthy`), or anything else (`crash`). The error and its backtrace are on stderr |
 | `1` | A graceful stop was under way when `perform` raised an error other than a `StandardError` or a `Shutdown`, such as a `NotImplementedError`. The reason stays the signal's, and the error and its backtrace are on stderr |
+| The status `perform` gave `exit` | `perform` called `exit` (`exit` alone gives `0`). The reason is `crash`, nothing goes to stderr, and the job comes back once its `job_timeout` lapses |
 | `1` | A second termination signal forced the exit (see [A Forced Stop](#a-forced-stop)) |
 | `0` or `1` | A stop outlived [`shutdown_wait_timeout`](#what-a-stop-waits-for) and busybee ended it: the status its reason gives in the rows above, after an `Abandoning` line |
 | `1` | A line beginning `Exiting process immediately` was logged: an error the process can't recover from, such as `NoMemoryError`, struck a thread that couldn't raise it |
@@ -140,13 +154,13 @@ A stop that busybee ends this way may skip the rest of your teardown hooks and i
 
 ### Sizing the Grace Period
 
-Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
+Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks, more with a deep buffer. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
 
 Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and while busybee's own work handing it back doesn't count toward `shutdown_wait_timeout`, your hooks' time there does.
 
 A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator's SIGKILL.
 
-If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and another worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
+If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and a polling or hybrid worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
 
 A polling worker at the default `request_timeout` can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
 
@@ -206,11 +220,11 @@ A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling or hyb
 |--------------|---------------|
 | `Started`, then nothing, on a streaming worker | A job stream delivers only new jobs: never those already waiting when it opened, nor, on Camunda 8.8.15 and later, those whose `job_timeout` lapsed. Use hybrid mode, the default, which also polls for them. See [Workers: Streaming](workers.md#streaming) |
 | `Started`, then nothing, on any worker | The `Started` line names the job type the worker asks for: compare it with the task type in your BPMN |
-| A worker using a gateway address, worker name or log format other than its flags gave | Your app's configuration wins over the flags. Look for an `Overriding` line as the process boots (see [Booting](#booting)) |
+| A worker using a gateway address, worker name or log format other than its flags gave | Your app's configuration wins over the flags. Look for an `Overriding` line as the process boots, or, since an initializer's `Busybee.configure` replaces a flag without one, for that setting in your initializers (see [Booting](#booting)) |
 | Nothing for about a minute after a crash or a forced stop | The jobs the old process held are still locked to it. They come back once their `job_timeout` lapses |
 | Jobs whose last line is their `Activated` line | The oldest of them is the one whose `perform` hasn't returned. On a streaming or hybrid worker, the rest may be waiting in the buffer behind it. `Activated` lines are logged at `debug`, so lower your [logger's](configuration.md#logger) level to see them |
 | `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` | The job waited longer than its `job_timeout` before it started, behind the rest of its polled batch or in a streaming or hybrid worker's buffer, so the engine may already have handed it to another worker as well. It still runs. The worker is falling behind its jobs: add replicas, lower `max_jobs`, or make `perform` faster or `job_timeout` longer (see [Workers: `job_timeout`](workers.md#job_timeout)) |
-| Jobs piling up in the engine while a streaming worker with `buffer: false` or a `buffer_throttle` idles | A stream too slow to accept jobs misses new ones. See [Workers: Buffer Throttle](workers.md#buffer-throttle) |
+| Jobs piling up in the engine while a streaming worker idles | A stream that can't take jobs as fast as they arrive misses new ones: a streaming worker's with `buffer: false` or a `buffer_throttle`, or any job stream at the onset of a burst. The engine keeps those jobs for a worker that polls, which a hybrid worker's checks do and a streaming worker never does. See [Workers: Buffer Throttle](workers.md#buffer-throttle) |
 | `Found <n> <type> jobs over <k> polls with none from <Worker>'s job stream` | A hybrid worker's polls keep finding jobs its stream didn't bring. Its stream may be disconnected, or jobs are timing out or being yielded under load. In a fleet, the engine hands each new job to one worker's stream, so siblings taking every new job can look the same. The line repeats as the count doubles (2, 4, 8 polls); a job arriving on the stream starts the count over |
 | Jobs waiting in the engine, and a polling or hybrid worker logging nothing | It may be backing off from `RESOURCE_EXHAUSTED`, which isn't logged. `backpressure_count`, on the worker status your [hooks](hooks.md#reading-workerstatus) receive, counts each backoff |
 
@@ -269,6 +283,16 @@ end
 I, [2026-10-23T09:16:11.559061 #93441]  INFO -- : [busybee] Failed job-type-a job #2251799813685355, 2 retries left (NotImplementedError: invoices for this region)
 ```
 
-## Tagging Requests for Correlation
+Only a `rescue` in `perform` itself contains such an error. An `around_perform` middleware that rescues it and calls `fail!` does report the failure, but the error keeps propagating, and the process still exits.
 
-When a support ticket names an order and you need the process instance that handled it, it helps if the instance carries an id you already know. A call hook can add your own correlation id to every process instance your app starts, without touching any call site: see [Hooks: Changing the Request Before It's Sent](hooks.md#changing-the-request-before-its-sent).
+## Correlating Instances With Your Records
+
+When a support ticket names an order and you need the process instance that handled it, it helps if the instance carries an id you already know. Give it a [business ID](client.md#business-ids), such as the order number, as you start it (Camunda 8.9+):
+
+```ruby
+client.start_instance("order-fulfillment", vars: { order_id: order.id }, business_id: order.number)
+```
+
+[Business IDs](client.md#business-ids) covers the other ways to assign one, on Camunda 8.10 and later, and what older gateways do with them.
+
+On an older cluster, or to stamp an id of your own on every instance your app starts without touching any call site, a call hook can add it to each start request as a variable: see [Hooks: Changing the Request Before It's Sent](hooks.md#changing-the-request-before-its-sent).
