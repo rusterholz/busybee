@@ -144,9 +144,10 @@ Busybee.configure do |config|
     ApplicationRecord.transaction { perform.call }
   end
 
-  # Report failed jobs with full structured context
-  config.after_perform(status: :failed) do |job|
-    Sentry.capture_exception(job.error, extra: job.logging_context)
+  # Report every failed job with full structured context
+  # (a fail!("card declined") carries a message but no exception)
+  config.on_job_executed(status: :failed) do |job|
+    Sentry.capture_exception(job.error || RuntimeError.new(job.error_message), extra: job.logging_context)
   end
 
   # Time every gRPC call, tagged for your metrics backend

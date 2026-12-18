@@ -1973,6 +1973,21 @@ RSpec.describe Busybee::Worker do
         expect(client).to have_received(:fail_job).with(123456, /UndeclaredOutput.*:extra/, retries: 2, backoff: nil)
       end
 
+      it "fails the job when a post-yield complete! passes variables that break the contract" do
+        good = worker_returning({ notification_id: "n-1" }) { output :notification_id, required: true }
+        Busybee.around_perform do |j, perform|
+          perform.call
+          j.complete!(other: 1)
+        end
+        good.perform_job(job)
+
+        expect(job).to be_failed
+        expect(job.error).to be_a(Busybee::MissingOutput)
+        expect(client).not_to have_received(:complete_job)
+        expect(client).to have_received(:fail_job).
+          with(123456, /MissingOutput.*:notification_id/, retries: 2, backoff: nil)
+      end
+
       it "fails the job when a middleware rescues the violation and completes it with valid variables" do
         Busybee.around_perform do |j, perform|
           perform.call

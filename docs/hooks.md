@@ -58,9 +58,10 @@ Busybee.configure do |config|
     ApplicationRecord.transaction { perform.call }
   end
 
-  # Observation: report failed jobs, with full structured context
-  config.after_perform(status: :failed) do |job|
-    Sentry.capture_exception(job.error, extra: job.logging_context)
+  # Observation: report every failed job, with full structured context
+  # (a fail!("card declined") carries a message but no exception)
+  config.on_job_executed(status: :failed) do |job|
+    Sentry.capture_exception(job.error || RuntimeError.new(job.error_message), extra: job.logging_context)
   end
 
   # Observation: time every gRPC call to the workflow engine
@@ -94,7 +95,7 @@ Job hooks get the **live Job** because they are a control seam where middleware 
 All three carriers expose the same pair of projections, so one observation pattern works everywhere:
 
 - **`context_tags`**: a low-cardinality Hash, safe to use as **metric labels**: names (job type, BPMN process and element ids, worker class and mode, RPC), how a job arrived (source, buffered) and outcomes (status, stop reason, gRPC status, error class name). High-cardinality values such as keys, counts, timestamps, the hostname and messages are in its sibling, `logging_context`. A key with no value is left out.
-- **`logging_context`**: a high-cardinality superset of `context_tags`, meant for **structured log fields**: keys, timestamps, durations, counters, and an error as `error_class` and `error_message`. A job's `logging_context` never carries its `result`, which holds workflow-instance data; log what you need from it deliberately. It is also what busybee's own JSON log lines carry for the job, worker or call they concern.
+- **`logging_context`**: a high-cardinality superset of `context_tags`, meant for **structured log fields**: keys, timestamps, counters, durations (on the worker and call carriers; a job's are [readers](#reading-the-job)), and an error as `error_class` and `error_message`. A job's `logging_context` never carries its `result`, which holds workflow-instance data; log what you need from it deliberately. It is also what busybee's own JSON log lines carry for the job, worker or call they concern.
 
 Each carrier's `context_tags` keys:
 
@@ -145,7 +146,7 @@ config.after_perform(job_type: "charge_card", status: :failed) { |job| ... }
 # Any signal-driven worker stop
 config.on_worker_shutdown(reason: /\Asig/) { |worker| ... }
 
-# Backpressure responses from the engine
+# Backpressure the engine answers a call with (a fetch's isn't seen here: see Fetching Is Observed at Dispatch)
 config.after_call(grpc_status: :resource_exhausted) { |call| ... }
 ```
 
@@ -185,6 +186,8 @@ config.on_job_executed(worker_class: BillingWorker) { |job| ... }
 # Regexp against class names: every worker in one namespace
 config.on_job_executed(worker_class: /\ALogistics::/) { |job| ... }
 ```
+
+**In a Rails initializer, name your app's classes as Strings or Regexps.** They can't be autoloaded while initializers run, so `worker_class: BillingWorker` there raises `NameError` as the app boots. To keep the Class form, which also matches subclasses, register the hook in a `Rails.application.config.after_initialize` block.
 
 **A namespace is not a superclass.** `worker_class: Logistics`, where `Logistics` is the module your workers are defined inside, matches none of them: `Logistics::ShipWorker` lives in that module but doesn't include it. Match a namespace by name, with `/\ALogistics::/`.
 
@@ -335,7 +338,7 @@ Errors from `after_perform` propagate, like the rest of the perform family: if t
 
 ### Wrapping perform: Middleware
 
-`around_perform` and `around_job_execution` receive `(job, perform)`; calling `perform.call` runs the rest of the chain. Call it exactly once, and always call it. **The chain always descends:** if your middleware returns without calling `perform.call`, busybee logs a warning and runs the rest of the chain anyway. Skipping the yield is not how you cancel a job; [resolving it](#short-circuiting-a-job) is. **And it descends only once:** a second `perform.call` logs a warning and hands back what the first one returned, or raises again what the first one raised, without running anything below your hook a second time.
+`around_perform` and `around_job_execution` receive `(job, perform)`; calling `perform.call` runs the rest of the chain. Call it exactly once, and always call it. **The chain always descends:** if your middleware returns without calling `perform.call`, busybee logs a warning and runs the rest of the chain anyway. Skipping the yield is not how you cancel a job; [resolving it](#short-circuiting-a-job) is. Watch for wrappers that yield only sometimes, such as a lock helper given a timeout (the with_advisory_lock gem's, given `timeout_seconds:`, skips its block when the lock is taken): the job runs anyway, without the lock. Resolve the job yourself when the wrapper doesn't yield. **And it descends only once:** a second `perform.call` logs a warning and hands back what the first one returned, or raises again what the first one raised, without running anything below your hook a second time.
 
 ```ruby
 # A transaction around the business logic only
@@ -403,7 +406,7 @@ Two things to know before you reach for this:
 
 **Scope your hook carefully.** A registration with no filters applies to every worker in the process, so a short-circuit meant for one job type will quietly skip all of them. Use the [filters](#filtering) (`job_type:`, `worker_class:`) and prefer the narrowest one that expresses the intent.
 
-**After `perform` has returned a Hash, that Hash wins**, in a worker that auto-completes (the default). There, a `complete!` from post-yield `around_perform` transmits the Hash `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went. And if what `perform` returned breaks the worker's [output contract](workers.md#strict-output-validation) (a required output missing, or an undeclared one present), `perform.call` raises, as an error from `perform` itself would: the code after it doesn't run, a transaction around it rolls back, and the job fails. In a `complete_job_on_success false` worker none of this applies: `perform`'s return isn't the job's result, so any `complete!` sends, and is checked on, the variables you pass it.
+**After `perform` has returned a Hash, that Hash wins**, in a worker that auto-completes (the default). There, a `complete!` from post-yield `around_perform` transmits the Hash `perform` returned, not the variables you pass, because the job's result is captured once and the work's own answer takes precedence. busybee warns when this discards variables you supplied, so you'll see it rather than wonder where they went. The variables you pass are still checked against the worker's output contract: if they break it, `complete!` raises and the job fails. And if what `perform` returned breaks the worker's [output contract](workers.md#strict-output-validation) (a required output missing, or an undeclared one present), `perform.call` raises, as an error from `perform` itself would: the code after it doesn't run, a transaction around it rolls back, and the job fails. Rescuing that error and calling `complete!` doesn't get the job through either: `complete!` checks the Hash `perform` returned as well as the variables you pass, raises, and the Hash is never sent. In a `complete_job_on_success false` worker none of this applies: `perform`'s return isn't the job's result, so any `complete!` sends, and is checked on, the variables you pass it.
 
 ### Resolving After perform Raises
 
@@ -458,7 +461,7 @@ config.on_job_not_executed { Gauge.decrement(:in_flight) }
 
 On a streaming or hybrid worker, a job from the stream runs its `on_job_activated` on the thread reading the stream, so a stop can reach the job before that hook returns. When a stopping worker's [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) runs out with a job still there, the worker hands it back itself and fires its `on_job_not_executed` on its own thread, which can overlap the `on_job_activated` still running. Each fires once. The order holds too, `on_job_activated` starting first, unless the stream reader spent the whole timeout in busybee's own brief work between receiving the job and starting that hook, which only something like a log write that hangs could cause; then `on_job_not_executed` can start first.
 
-A handed-back job is **not** a failed one. Nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`; the engine simply gets the job back with its retry count untouched and hands it to whoever picks it up next. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
+A handed-back job is **not** a failed one. Nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`; the engine simply gets the job back with its retry count untouched and hands it to whoever picks it up next. It gets it back as a failure, though: busybee returns the job with a `fail_job` call carrying the message `Worker shutting down`, so the engine records a failed job, and your call hooks see `rpc: :fail_job` like any other failure report. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
 
 **Two shutdowns skip the handback, and may skip hooks.** In both, jobs that were activated but not yet started return to the engine only when their activation times out, and busybee may skip hooks of any kind, closing hooks included, rather than run more code in that state. Don't count on a particular hook firing then:
 
@@ -483,9 +486,9 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 | `job.buffered?` | whether it waited in a runner buffer |
 | `job.worker_class` | the worker class handling it |
 | `job.worker` | the worker *instance* (available once perform setup begins) |
-| `job.worker_status` | a fresh [`Worker::Status`](#reading-workerstatus) snapshot of the worker processing it |
+| `job.worker_status` | a [`Worker::Status`](#reading-workerstatus) snapshot of the worker processing it |
 
-`job.worker_status` is how job hooks see worker-level gauges (buffer depth, job counters) continuously, rather than only at the four worker-lifecycle moments.
+`job.worker_status` is how job hooks see worker-level gauges (buffer depth, job counters) as each job passes through, rather than only at the four worker-lifecycle moments. It is taken when the job is activated, when it starts executing and when it's done, and doesn't change during `perform`: its `reason` stays `nil` there even after the worker's stop has begun. To notice a stop from inside a long `perform`, have an `on_worker_stop_requested` hook set a flag your `perform` reads.
 
 **Outcome:** `job.status`, `job.result`, `job.error`, `job.error_class`, `job.error_message`, `job.error_code`, and the predicates (`ready?`, `complete?`, `failed?`, `error?`, `resolved?`).
 
@@ -493,7 +496,7 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 
 | Timestamp | Stamped when |
 |-----------|--------------|
-| `activated_at` | the runner received the job |
+| `activated_at` | the runner took the job in: off the stream, or, for a polled job, as its turn in the batch came |
 | `execution_started_at` | the execution envelope opened |
 | `perform_started_at` | `perform` began |
 | `perform_finished_at` | `perform` returned or raised |
@@ -504,7 +507,7 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 
 | Reader | Measures |
 |--------|----------|
-| `buffer_latency_ms` | activation → execution start (buffer/queue wait) |
+| `buffer_latency_ms` | activation → execution start (the wait in a streaming or hybrid worker's buffer; a polled job's wait behind its batch comes before activation, so it isn't counted) |
 | `setup_duration_ms` | execution start → perform start (validation, before-hooks) |
 | `perform_duration_ms` | your `perform` method |
 | `resolution_duration_ms` | execution start → resolved |
@@ -512,14 +515,25 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 | `execution_duration_ms` | execution start → runner finished |
 | `total_duration_ms` | activation → resolved |
 
-**Cross-hook scratch:** `job.context` is a key/value bag for your hooks' own state, ideal for carrying something from a `before` to an `after`:
+**Cross-hook scratch:** `job.context` is a key/value bag for your hooks' own state, for carrying something from one hook to a later one:
 
 ```ruby
-config.before_perform { |job| job.context[:span] = Tracer.start_span(job.job_type) }
-config.after_perform  { |job| job.context[:span].finish }
+config.on_job_activated { |job| job.context[:region] = job.headers["region"] }
+config.on_job_executed  { |job| StatsD.increment("jobs.executed", tags: ["region:#{job.context[:region]}"]) }
 ```
 
 Primitive values you put in `job.context` also show up in `job.logging_context`; complex objects stay out of the logs.
+
+Something you open and must close, such as a tracing span, belongs in one `around_perform` with an `ensure`, not in a `before_perform` and `after_perform` pair: a job a later `before_perform` resolves, or one whose `before_perform` raises, never reaches `after_perform`.
+
+```ruby
+config.around_perform do |job, perform|
+  span = Tracer.start_span(job.job_type)
+  perform.call
+ensure
+  span&.finish
+end
+```
 
 ## Worker Hooks
 
@@ -618,6 +632,8 @@ config.on_worker_shutdown(reason: %i[unhealthy gateway_error crash]) do |worker|
 end
 ```
 
+That pages once for every worker that stops this way: a gateway restart, which stops every worker in the fleet with `:gateway_error`, pages once per worker, and a crash-looping process pages again on each restart. Send it through an alerting tool that groups related alerts, or count the stops in a metric and alert on the rate.
+
 ## Call Hooks
 
 The client's gRPC operations (fetching jobs, completing them, publishing messages, deploying processes) run through the call seam:
@@ -680,6 +696,8 @@ Busybee.configure do |config|
 end
 ```
 
+That cleans what the engine stores. busybee's own `Failed` log line is written from the error itself, so scrub your logs separately if they need it.
+
 Every field the message type carries is writable, under the engine's own names; the [gateway protocol](https://docs.camunda.io/docs/apis-tools/zeebe-api/grpc/) is the reference for what each request holds:
 
 ```ruby
@@ -722,7 +740,7 @@ What `before_call` wrote carries across, because the copy is taken from the requ
 
 ### A Call Hook Can't Make a Call
 
-Call hooks observe the client; they can't use it. A client call made from `before_call`, `around_call` or `after_call` raises `Busybee::ReentrantCall`:
+Call hooks observe the client; they can't use it. A client call made from `before_call`, `around_call` or `after_call`, on the same thread and fiber as the hook, raises `Busybee::ReentrantCall`:
 
 ```ruby
 # Doesn't work
@@ -802,7 +820,7 @@ Read the outcome off the carrier instead:
 ```ruby
 Busybee.on_job_executed do |job|
   Metrics.increment("job.finished", tags: ["outcome:#{job.status}"])
-  ErrorReporter.notify(job.error) if job.failed?
+  ErrorReporter.notify(job.error || RuntimeError.new(job.error_message)) if job.failed?
 end
 ```
 
