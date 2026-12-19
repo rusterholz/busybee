@@ -217,7 +217,7 @@ Each step activates the job waiting at a task, checks what the process handed it
 - `expect_variables` / `expect_headers`, then `and_complete` / `and_fail` / `and_throw_error_event` - Check and resolve an activated job, in one chain
 - `publish_message(name, correlation_key:, vars:)` - Trigger message catch events
 - `set_variables(scope_key, variables)` - Update process variables
-- `assert_process_completed!` - Verify workflow reached an end event
+- `assert_process_completed!` - Verify the process instance has ended (it checks by canceling)
 - `have_received_variables`, `have_received_headers`, `have_available_jobs` - RSpec matchers
 
 **For more info, see our [full testing documentation here](docs/testing.md).** For unit testing workers, see [Workers: Testing Workers](docs/workers.md#testing-workers).
