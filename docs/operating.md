@@ -20,7 +20,7 @@ The log lines on this page come from real runs, with only file paths and host na
 - [When a Worker Goes Quiet](#when-a-worker-goes-quiet)
 - [One Worker Down, Whole Container Down](#one-worker-down-whole-container-down)
 - [Retries, Incidents and Poison Pills](#retries-incidents-and-poison-pills)
-- [Correlating Instances With Your Records](#correlating-instances-with-your-records)
+- [Correlating Instances with Your Records](#correlating-instances-with-your-records)
 
 ## What Busybee Logs
 
@@ -88,7 +88,7 @@ In a bundle that includes Rails, the command loads your app from `./config/envir
 
   Once Rails has set up your app's logger, this line goes there instead of stdout. The stderr report arrives either way.
 
-The flags `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in a YAML config, count only where your app sets nothing. A value your app configures for the same setting wins. Busybee logs when a flag gives way to a value set before the command ran, or to `config.x.busybee`; a `Busybee.configure` in an initializer replaces the flag without a line:
+The flags `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in a YAML config, count only where your app sets nothing. A value your app configures for the same setting wins. Busybee logs when a flag gives way to a value set before the command ran, to `config.x.busybee`, or to the address of a `Busybee.credentials` object your app assigns. Any other setting an initializer's `Busybee.configure` makes replaces the flag without a line:
 
 ```
 I, [2026-10-24T11:09:47.096669 #85255]  INFO -- : [busybee] Overriding --worker-name "staging-worker" with config.x.busybee.worker_name "orders-worker"
@@ -220,7 +220,7 @@ A gateway under load answers with `RESOURCE_EXHAUSTED` instead. A polling or hyb
 |--------------|---------------|
 | `Started`, then nothing, on a streaming worker | A job stream delivers only new jobs: never those already waiting when it opened, nor, on Camunda 8.8.15 and later, those whose `job_timeout` lapsed. Use hybrid mode, the default, which also polls for them. See [Workers: Streaming](workers.md#streaming) |
 | `Started`, then nothing, on any worker | The `Started` line names the job type the worker asks for: compare it with the task type in your BPMN |
-| A worker using a gateway address, worker name or log format other than its flags gave | Your app's configuration wins over the flags. Look for an `Overriding` line as the process boots, or, since an initializer's `Busybee.configure` replaces a flag without one, for that setting in your initializers (see [Booting](#booting)) |
+| A worker using a gateway address, worker name or log format other than its flags gave | Your app's configuration wins over the flags. Look for an `Overriding` line as the process boots, or, since an initializer's `Busybee.configure` replaces a flag without one unless it assigns `Busybee.credentials`, for that setting in your initializers (see [Booting](#booting)) |
 | Nothing for about a minute after a crash or a forced stop | The jobs the old process held are still locked to it. They come back once their `job_timeout` lapses |
 | Jobs whose last line is their `Activated` line | The oldest of them is the one whose `perform` hasn't returned. On a streaming or hybrid worker, the rest may be waiting in the buffer behind it. `Activated` lines are logged at `debug`, so lower your [logger's](configuration.md#logger) level to see them |
 | `Starting <type> job #<key> <N> ms past its <M> ms job_timeout` | The job waited longer than its `job_timeout` before it started, behind the rest of its polled batch or in a streaming or hybrid worker's buffer, so the engine may already have handed it to another worker as well. It still runs. The worker is falling behind its jobs: add replicas, lower `max_jobs`, or make `perform` faster or `job_timeout` longer (see [Workers: `job_timeout`](workers.md#job_timeout)) |
@@ -285,7 +285,7 @@ I, [2026-10-23T09:16:11.559061 #93441]  INFO -- : [busybee] Failed job-type-a jo
 
 Only a `rescue` in `perform` itself contains such an error. An `around_perform` middleware that rescues it and calls `fail!` does report the failure, but the error keeps propagating, and the process still exits.
 
-## Correlating Instances With Your Records
+## Correlating Instances with Your Records
 
 When a support ticket names an order and you need the process instance that handled it, it helps if the instance carries an id you already know. Give it a [business ID](client.md#business-ids), such as the order number, as you start it (Camunda 8.9+):
 
