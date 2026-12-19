@@ -561,7 +561,7 @@ bundle exec ruby -e 'puts Gem::Specification.load("busybee.gemspec").files.selec
 
 ## Releasing a New Version
 
-Releases are published via GitHub Actions with manual trigger (`workflow_dispatch`).
+Releases are built and pushed by hand, from a maintainer's machine.
 
 > **IMPORTANT:** Release tags must ALWAYS be created on `main`, never on feature branches. Complete all work, merge to `main`, then checkout `main` before tagging.
 
@@ -571,7 +571,7 @@ Releases are published via GitHub Actions with manual trigger (`workflow_dispatc
 4. Run full test suite: `RUN_INTEGRATION_TESTS=1 bundle exec rspec`
 5. Run demo app smoke test: `spec/demo/bin/demo test`
 6. Commit, PR, and merge to `main`
-7. From clean `main`: trigger the release workflow, or manually:
+7. From clean `main`:
    - `bundle exec rake build` (outputs to `pkg/`, which is gitignored; do not use raw `gem build`)
    - Verify contents: `gem unpack pkg/busybee-X.Y.Z.gem` and inspect
    - Push to RubyGems: `gem push pkg/busybee-X.Y.Z.gem`
