@@ -31,7 +31,7 @@ Busybee provides everything you need to work with Camunda Platform or self-hoste
 Add busybee to your Gemfile:
 
 ```ruby
-gem "busybee"
+gem "busybee", "~> 0.4.0"
 ```
 
 Then run:
@@ -45,6 +45,8 @@ Or install directly:
 ```bash
 gem install busybee
 ```
+
+Upgrading from v0.3? See **[Upgrading Busybee &rarr;](docs/upgrading.md)**.
 
 ## Usage
 
