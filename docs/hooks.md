@@ -685,9 +685,9 @@ Correlation is automatic: a call made during `perform` (including automatic comp
 
 ### Changing the Request Before It's Sent
 
-`call.request` is the actual protobuf message on its way to the engine, and `before_call` may write to it. That makes this seam the one place to apply a rule to *every* call of a kind: stated once, applied everywhere, impossible to forget at a new call site.
+`call.request` is the actual protobuf message on its way to the engine, and `before_call` may write to it. Most of what a request carries already has a busybee option: a business ID on `start_instance`, `retries:` and `backoff:` on `fail!`, a BPMN error thrown from middleware. Rewrite the request only when none of them covers what you need.
 
-The clearest case is keeping something out of the broker in the first place. Exception messages are the usual culprit: they carry whatever the failure happened to be holding, and a failed job's message is stored against the process instance, where anyone with Operate access can read it.
+Keeping something out of the broker is one such case. Exception messages are the usual culprit: they carry whatever the failure happened to be holding, and a failed job's message is stored against the process instance, where anyone with Operate access can read it.
 
 ```ruby
 Busybee.configure do |config|
@@ -700,16 +700,20 @@ end
 
 That cleans what the engine stores. busybee's own `Failed` log line is written from the error itself, so scrub your logs separately if they need it.
 
-Every field the message type carries is writable, under the engine's own names; the [gateway protocol](https://docs.camunda.io/docs/apis-tools/zeebe-api/grpc/) is the reference for what each request holds:
+Every field the message type carries is writable, under the engine's own names, including the ones busybee never sets; the [gateway protocol](https://docs.camunda.io/docs/apis-tools/zeebe-api/grpc/) is the reference for what each request holds. On Camunda 8.8 and later, a new instance can carry tags, which Operate filters by:
 
 ```ruby
-# Don't spend a BPMN retry on infrastructure that failed us rather than the job.
-# job.retries is the budget before this failure; assigning it back declines the decrement.
-config.before_call(rpc: :fail_job) do |call|
-  call.request.retries = call.job.retries if call.job&.error.is_a?(Errno::ECONNREFUSED)
+# Tag every instance this app starts, so Operate can filter by the app that started it.
+config.before_call(rpc: :create_process_instance) do |call|
+  call.request.tags << "app:storefront"
 end
+```
 
-# Send your own correlation id along, so what the engine records points back at the request that started it.
+Zeebe rejects a tag outside its format and count limits with `grpc_status` `:invalid_argument`, so a bad tag here fails every start.
+
+To tie an instance to one of your records, give it a [business ID](client.md#business-ids) (Camunda 8.9+). For an id a business ID doesn't cover, such as one on an older cluster or a request id kept alongside it, add it to every start as a variable:
+
+```ruby
 # A call hook sees the Current of whatever made the call: a request's, or a job's, which starts empty.
 config.before_call(rpc: :create_process_instance) do |call|
   next unless Current.request_id
@@ -718,6 +722,8 @@ config.before_call(rpc: :create_process_instance) do |call|
   call.request.variables = variables.merge("correlationId" => Current.request_id).to_json
 end
 ```
+
+**Set a failure's `retries` and `backoff` through `fail!`'s keywords, not here** (see [Reporting Failures Your Own Way](workers.md#reporting-failures-your-own-way)): busybee's log line and `job.retries` take the retry count from `fail!`, not from the request.
 
 **Put the rule in `before_call` unless you specifically want per-attempt behavior.** It runs once per logical call, and it is the only call hook that **propagates**: if your redaction raises, the call is abandoned rather than sending the unredacted request.
 
