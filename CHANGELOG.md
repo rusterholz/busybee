@@ -24,7 +24,7 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 - **A Failed Job Comes Back for Its Remaining Retries** – A job that fails is tried again until its BPMN `retries` run out, instead of raising an incident on the first failure (see Breaking Changes)
 
-- **Durations, Written However Reads Best** – Every duration takes milliseconds, an `ActiveSupport::Duration` (`30.seconds`) or a numeric String from `ENV`, and a value that looks like a units slip (`default_message_ttl = 30`) logs a warning
+- **Durations, Written However Reads Best** – Every duration in configuration, client calls and the worker DSL takes milliseconds, an `ActiveSupport::Duration` (`30.seconds`) or a numeric String from `ENV`, and a value that looks like a units slip (`default_message_ttl = 30`) logs a warning
 
 - **Worker YAML That Reads Your Environment** – `config/busybee.yml` runs through ERB first, so one file serves every deployment
 
@@ -46,14 +46,14 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 
 ### Bug Fixes:
 
-- **Hybrid Workers Pick Up Jobs That Come Back** – On recent Camunda patches (8.8.15 and later, every 8.9 and 8.10), a job whose lease lapsed or that a busy stream couldn't take goes only to a worker that polls, so hybrid workers now poll for their whole run, backing off to one request a minute when idle
+- **Hybrid Workers Pick Up Jobs That Come Back** – On recent Camunda patches (8.8.15 and later, every 8.9 and 8.10), a job whose lease lapsed or that a busy stream couldn't take goes only to a worker that polls, so hybrid workers now poll for their whole run, backing off up to `max_poll_backoff` (one request a minute by default) when idle
 - **Workers Ride Out Gateway Backpressure** – `RESOURCE_EXHAUSTED` makes a polling or hybrid worker back off and retry instead of crashing it and its siblings
 - **Every Delay and Batch Matches What You Configured** – `backpressure_delay` waits milliseconds, not seconds; failures send the worker's `fail_job_backoff`; a `Duration` keeps its length, sub-second ones included; `with_each_job` fetches `Busybee.default_max_jobs`
 - **A Deploy's Shutdown Stays Graceful** – A gateway error or unhealthy declaration during a stop is logged instead of raised as a crash; a backoff, or a stream still connecting, ends as the stop arrives; a job that lands as the stop begins is handed back, not left for its `job_timeout`
 - **A Worker That Can't Go On Takes Its Process Down** – In a multi-worker process, a worker whose stream ends, whose gateway is unreachable, or that dies of an error outside `StandardError` stops its siblings, so your orchestrator replaces the process
 - **`shutdown_on` Catches the Errors ActiveRecord Wraps** – An error matches through its `cause` chain, so `shutdown_on PG::ConnectionBad` stops the worker whichever ActiveRecord error wraps it
 - **Rails and Environment Settings Apply as Written** – The Railtie loads whichever of busybee and Rails is required first and leaves settings it doesn't mention alone; `"false"` turns a toggle off, an empty environment variable counts as unset, and a configured cluster address wins over `CLUSTER_ADDRESS`
-- **A Bad Setting Stops `busybee` at Start, Saying Why** – A bad or unreadable YAML value, a refused `--log-format` or `--worker-mode`, or a Rails app that fails to boot is logged and exits with status 1, instead of leaving a worker that polls for nothing
+- **A Bad Setting Stops `busybee` at Start, Saying Why** – A bad YAML value, a config file that's missing or doesn't parse, a refused `--log-format` or `--worker-mode`, or a Rails app that fails to boot is logged and exits with status 1, instead of leaving a worker that polls for nothing
 - **Workflow Specs Check What You Meant** – Job matchers accept a Regexp or any matcher; nested `with_process_instance` blocks each clean up their own instance; `not_to have_available_jobs` raises any error but `NoJobsAvailable`; `update_timeout(5.minutes)` asks for five minutes
 - **Credentials and Tokens Work as Documented** – `Credentials::TLS.new(...)` and its siblings work after `require "busybee"`, and on ActiveSupport 7.0 an OAuth token refreshes by its `expires_in` instead of being kept for 50 minutes
 - **Processes Named in Any Language Deploy** – BPMN with umlauts, accents or Modeler's typographic quotes deploys from the client and the testing module
@@ -64,8 +64,8 @@ Instrumentation hooks for every job, worker and gRPC call, with testing helpers 
 Each has its own entry, with what to do, in [Upgrading from v0.3 to v0.4](docs/upgrading.md#upgrading-from-v03-to-v04).
 
 - **Failed Jobs Retry Before an Incident** – `fail!` without `retries:`, an error from `perform` and the testing helper `and_fail` send one fewer retry than the job has, so make `perform` safe to run again, or pass `retries: 0`
-- **Strict Output Validation Is On by Default** – An undeclared output raises `Busybee::UndeclaredOutput`, and a `complete!` from inside a worker missing a required output raises `Busybee::MissingOutput`
-- **Worker Classes Refuse Ambiguous Declarations at Load** – `required:` takes only `true` or `false`; `shutdown_on` takes only `StandardError` subclasses other than `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`; `client`, `worker_name` and `update_priority` need `accessor_name:`
+- **Strict Output Validation Is On by Default** – An undeclared output raises `Busybee::UndeclaredOutput`, and a `complete!` from inside a worker missing a required output raises `Busybee::MissingOutput`; opt out with `strict_outputs false` or `Busybee.default_strict_outputs = false`
+- **Worker Classes Refuse Ambiguous Declarations at Load** – `required:` takes only `true` or `false`; `shutdown_on` and `Busybee.shutdown_on_errors` take only `StandardError` subclasses other than `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`; `client`, `worker_name` and `update_priority` need `accessor_name:`
 - **`fail_job_on_error` Is Gone: Every Failure Is Reported** – Rescue inside `perform` to resolve a failure your way
 - **An Ordinary `rescue` Can't Swallow a Shutdown** – `Busybee::Worker::Shutdown` is no longer a `StandardError` or a `Busybee::Error`
 - **Duration Settings Renamed So Each One Names What It Sets** – `grpc_retry_delay`, `default_job_timeout`, `default_polling_request_timeout` and `fail_job_backoff`

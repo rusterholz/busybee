@@ -18,7 +18,7 @@ Pin the new version in your Gemfile:
 gem "busybee", "~> 0.4.0"
 ```
 
-Most of the changes below are loud: the worker class, the configuration or the Rails boot raises, naming what to fix. A few change behavior without raising, so read them even if nothing fails: [failed jobs retrying](#failed-jobs-retry-before-an-incident), [reworded log lines](#existing-lines-were-reworded), and in specs, [`execute_worker`](#execute_worker-returns-a-failed-job-instead-of-raising), [`and_fail`](#and_fail-spends-one-retry) and [`set_variables`](#set_variables-sets-variables-the-way-busybeeclient-does).
+Most of the changes below are loud: the worker class, the configuration or the Rails boot raises, naming what to fix. A few change behavior without raising, so read them even if nothing fails: [failed jobs retrying](#failed-jobs-retry-before-an-incident), [retired Rails keys](#duration-settings-renamed) (they warn, and the default applies), [flags giving way to your app's configuration](#busybee-flags-give-way-to-your-apps-configuration), [reworded log lines](#existing-lines-were-reworded), and in specs, [`execute_worker`](#execute_worker-returns-a-failed-job-instead-of-raising), [`and_fail`](#and_fail-spends-one-retry) and [`set_variables`](#set_variables-sets-variables-the-way-busybeeclient-does).
 
 ### Workers
 
@@ -80,7 +80,7 @@ In Rails, the old `config.x.busybee` keys log a warning naming the new key, and 
 
 #### Durations Refuse a Negative, and Some Refuse Zero
 
-A negative duration raises `ArgumentError` wherever you set it, except Zeebe's own `request_timeout`. `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings; turn keepalive off with `false`. In specs that skipped the backpressure wait with `0`, use `1`. `job.update_timeout` and `Client#update_job_timeout` check their timeout the same way: `nil`, `0`, a negative or a non-numeric String raises instead of ending the job's lock at once.
+A negative duration raises `ArgumentError` wherever you set it, except Zeebe's own `request_timeout`; in a worker class it raises `Busybee::InvalidWorkerDefinition` instead, and in YAML it stops `busybee` at start. `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings; turn keepalive off with `false`. In specs that skipped the backpressure wait with `0`, use `1`. `job.update_timeout` and `Client#update_job_timeout` check their timeout the same way: `nil`, `0`, a negative or a non-numeric String raises instead of ending the job's lock at once.
 
 #### A Misspelled `credential_type` or `log_format` Raises
 
@@ -96,7 +96,7 @@ A `config.x.busybee` key busybee doesn't read, a typo say, raises `ArgumentError
 
 #### `config.x.busybee` Belongs in `config/application.rb` or an Environment File
 
-The Railtie reads `config.x.busybee` while Rails boots, before your app's initializers run, so settings made there in an initializer don't apply. Move them to `config/application.rb` or `config/environments/*.rb`, or call `Busybee.configure` in the initializer instead (see [Configuration: Separate Initializer](configuration.md#separate-initializer)).
+The Railtie reads `config.x.busybee` while Rails boots, before your app's initializers run. Set it in `config/application.rb` or `config/environments/*.rb`; in an initializer, call `Busybee.configure` (see [Configuration: Separate Initializer](configuration.md#separate-initializer)).
 
 #### Accepted Values Moved to `Busybee::Configure`
 
@@ -120,7 +120,7 @@ Tag your workflow and worker specs `:busybee`, or include `Busybee::Testing::Hel
 
 #### Workflow Tests Work Only Their Own Instance's Jobs
 
-`activate_job` and `activate_jobs` hand back jobs of process instances the example didn't start, such as a call activity's child. To work them, tag the group or example `busybee_foreign_jobs: :accept`, or wrap the code in `Busybee::Testing.accepting_foreign_jobs { ... }` (see [Testing: Jobs From Other Process Instances](testing.md#jobs-from-other-process-instances)).
+Inside `with_process_instance`, `activate_job` and `activate_jobs` hand jobs of process instances the example didn't start, such as a call activity's child, back to the engine unworked and keep waiting. To work them, tag the group or example `busybee_foreign_jobs: :accept`, or wrap the code in `Busybee::Testing.accepting_foreign_jobs { ... }` (see [Testing: Jobs From Other Process Instances](testing.md#jobs-from-other-process-instances)).
 
 #### `and_fail` Spends One Retry
 
@@ -128,7 +128,7 @@ Tag your workflow and worker specs `:busybee`, or include `Busybee::Testing::Hel
 
 #### `execute_worker` Returns a Failed Job Instead of Raising
 
-In v0.3, `execute_worker` re-raised a failure into your example. Now it returns the job: a failure's error is on `job.error`, and `perform`'s return value on `job.result` (for a `complete_job_on_success false` worker, what `complete!` sent). A spec that asserts only a side effect, or `not_to raise_error`, now passes over a failed job, so assert the outcome:
+In v0.3, `execute_worker` re-raised a failure into your example. Now it returns the job: a failure's error is on `job.error`, and what your worker completed the job with on `job.result` (for a `complete_job_on_success false` worker, what `complete!` sent). A spec that asserts only a side effect, or `not_to raise_error`, now passes over a failed job, so assert the outcome:
 
 ```ruby
 job = execute_worker(ProcessOrderWorker, variables: { order_id: order.id })
