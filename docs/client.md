@@ -7,6 +7,7 @@ If you haven't used Zeebe or Busybee before, check out the [quick start guide](c
 | Section | Description |
 |---------|-------------|
 | [Providing Credentials](#providing-credentials) | How to connect and authenticate to a Zeebe cluster |
+| [Sharing a Client](#sharing-a-client) | Where to build clients, across threads and forks |
 | [Error Handling](#error-handling) | Exception hierarchy and retry configuration |
 | [Working with Jobs](#working-with-jobs) | Conceptual guide to job processing (polling vs streaming) |
 | [API Reference](#api-reference) | Complete method documentation |
@@ -119,6 +120,28 @@ For convenience, many of the credential parameters may be read implicitly from t
 | `CAMUNDA_CLUSTER_REGION` | Cluster region (e.g., "bru-2") | Camunda Cloud |
 
 An empty variable counts as unset.
+
+## Sharing a Client
+
+With `Busybee.credentials` set, build a client wherever you need one: it costs no more than reusing one. A client's connection to the gateway, and under OAuth its access token, belong to its credentials, and the connection opens on the client's first call. Every client built from the same credentials object shares that one connection and token, and a client is safe to share across threads as well.
+
+`Busybee::Client.new` with no arguments uses `Busybee.credentials` when it holds a credentials object: once you assign one in `Busybee.configure`, or once Rails boots with a credential key set in `config.x.busybee`.
+
+```ruby
+Busybee.configure do |config|
+  config.credentials = Busybee::Credentials::Insecure.new(cluster_address: "zeebe:26500")
+end
+
+Busybee::Client.new # every client built this way shares one connection
+```
+
+Without `Busybee.credentials`, as when you configure only `cluster_address` and `credential_type`, or rely on environment variables alone, each `Client.new` builds credentials of its own: it opens its own connection on its first call and, under OAuth, fetches its own access token.
+
+A `busybee` worker process uses one client for all of its workers.
+
+### Forking
+
+gRPC can't be used on both sides of a `fork`. Once a process has called the gateway, no process forked from it can: the child's first call raises `RuntimeError` ("grpc cannot be used before and after forking..."), even from a client built after the fork. Building a client before forking is fine, because it doesn't connect until its first call. So in a server that loads your app and then forks (Puma with `preload_app!`, Unicorn), make no gateway calls while the app boots: deploy your processes from a deploy step rather than an initializer, for example.
 
 ## Error Handling
 
