@@ -287,7 +287,7 @@ sequenceDiagram
     alt a stop reached the job first
         rect rgba(230, 120, 30, 0.12)
             Note over E,P: Handed Back: nothing runs
-            B->>E: hand the job back, retries untouched
+            B->>E: hand the job back, retries kept
             B->>H: on_job_not_executed
         end
     else the job runs

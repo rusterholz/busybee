@@ -47,7 +47,7 @@ RSpec.describe "Handing jobs back during a stop", :integration do
     instance_keys = Array.new(2) { client.start_instance("no-retries-process", vars: { jobType: job_type }) }
     sleep 0.5 # both jobs created, so one poll takes the pair
     runner_ref.set(runner)
-    Thread.new { runner.run! }.join(10)
+    expect(Thread.new { runner.run! }.join(10)).to be_truthy
 
     back = Busybee::Testing::Helpers.activate_jobs_raw(job_type, max_jobs: 2)
     expect([performed_keys.length, back.map(&:retries)]).to eq([1, [1]])

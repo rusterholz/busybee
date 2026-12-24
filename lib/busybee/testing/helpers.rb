@@ -40,7 +40,7 @@ module Busybee
       # By default, deploys the BPMN file as-is using its original process ID.
       # Optionally, you can uniquify the process ID for test isolation.
       #
-      # @param path [String] path to BPMN file, named .bpmn or .xml (else ArgumentError)
+      # @param path [String] path to BPMN file, named .bpmn or .xml
       # @param uniquify [nil, true, String] uniquification behavior:
       #   - nil (default): deploy as-is with original process ID
       #   - true: auto-generate unique process ID like "test-process-abc123"
@@ -48,6 +48,7 @@ module Busybee
       # @return [Hash] deployment info with keys:
       #   - :process [ProcessMetadata] - GRPC process metadata object
       #   - :process_id [String] - the BPMN process ID (uniquified or original)
+      # @raise [ArgumentError] if path isn't named .bpmn or .xml; nothing is deployed
       #
       # @example Deploy as-is (most common)
       #   result = deploy_process("path/to/process.bpmn")

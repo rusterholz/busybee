@@ -139,7 +139,7 @@ class ProcessPaymentWorker < Busybee::Worker
 end
 ```
 
-**A task's `retries` counts attempts.** Each failure spends one, so `retries: 3` gives a job three attempts before it goes to an incident, and a job handed back unworked keeps its count. This is how clients across the BPMN ecosystem behave, Camunda's Java and Node clients included. So `retries: 0` has no meaning of its own: busybee treats it as `retries: 1`, one attempt.
+**A task's `retries` counts attempts.** Each failure spends one, so `retries: 3` gives a job three attempts before it goes to an incident, which is how clients across the BPMN ecosystem count, Camunda's Java and Node clients included. A job handed back unworked keeps its count. So `retries: 0` has no meaning of its own: busybee treats it as `retries: 1`, one attempt, and hands such a job back with one.
 
 **Important:** Because failed jobs are retried by default, you should try to make your `perform` method [idempotent](https://en.wikipedia.org/wiki/Idempotence) whenever possible. If a particular worker cannot safely be retried, set retries to `1` in the BPMN definition. Even then, **Zeebe does not guarantee exactly-once execution.** If you need that guarantee, your worker must implement it.
 

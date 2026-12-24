@@ -15,6 +15,7 @@ module Busybee
       # Both deploy_process methods call this before sending anything, since their
       # results describe processes only.
       #
+      # @api private
       # @raise [ArgumentError] unless path's name ends in one of BPMN_SUFFIXES
       def self.require_bpmn_path!(path)
         return if path.to_s.end_with?(*BPMN_SUFFIXES)
