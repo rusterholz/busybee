@@ -60,6 +60,8 @@ Lifecycle hooks for jobs, workers and gRPC calls, with testing helpers to match,
 - **Credentials and Tokens Work as Documented** – `Credentials::TLS` and its siblings load with `require "busybee"`, and OAuth tokens refresh on time under ActiveSupport 7.0
 - **Processes Named in Any Language Deploy** – Umlauts, accents and Modeler's typographic quotes included
 - **JSON Logs Work on json 3 Without Rails** – On ActiveSupport 8.0 or older
+- **Handed-Back Jobs Never Raise an Incident** – A job handed back unworked keeps at least one retry
+- **`deploy_process` Refuses What It Can't Deploy** – Anything not named `.bpmn` or `.xml` raises `ArgumentError` before it's sent
 
 ### Breaking Changes:
 
