@@ -29,8 +29,8 @@ RSpec.describe "activate_jobs", :gateway do # rubocop:disable RSpec/DescribeClas
     end
   end
 
-  def job(key, instance = 1001)
-    FaultInjectionGateway.activated_job(key: key, type: "t", retries: 3, process_instance_key: instance)
+  def job(key, instance = 1001, retries: 3)
+    FaultInjectionGateway.activated_job(key: key, type: "t", retries: retries, process_instance_key: instance)
   end
 
   def serve(*jobs) = batches << jobs
@@ -208,6 +208,14 @@ RSpec.describe "activate_jobs", :gateway do # rubocop:disable RSpec/DescribeClas
 
         expect(polls.map(&:maxJobsToActivate)).to eq([2, 1, 1])
         expect(handed_back.map { |r| [r.jobKey, r.retries, r.retryBackOff] }).to eq([[901, 3, 250], [902, 3, 500]])
+      end
+
+      it "hands one back with no retries left with one, which the engine needs to offer it again" do
+        serve(job(901, 777, retries: 0), job(1))
+
+        with_process_instance("p") { activate_jobs("t", expected: 1) }
+
+        expect(handed_back.map { |r| [r.jobKey, r.retries] }).to eq([[901, 1]])
       end
 
       it "takes them under busybee_foreign_jobs: :accept", busybee_foreign_jobs: :accept do

@@ -75,6 +75,23 @@ RSpec.describe "Workflow test isolation", :integration do
     end
   end
 
+  context "with a leftover instance's job that has no retries left" do
+    let(:process_id) do
+      deploy_fixture("job_process.bpmn", %(type="process-order" retries="3") => %(type="#{job_type}" retries="0"),
+                                         "job-process" => "isolation-#{suffix}")
+    end
+    let!(:leftover) { start_instance(process_id) }
+
+    after { running?(leftover) }
+
+    it "hands it back with one retry, so it comes back instead of raising an incident" do
+      with_process_instance(process_id) { activate_job(job_type) }
+
+      back = Busybee::Testing::Helpers.activate_jobs_raw(job_type, max_jobs: 1).first
+      expect([back&.processInstanceKey, back&.retries]).to eq([leftover, 1])
+    end
+  end
+
   context "with many leftover instances' jobs waiting" do
     let!(:leftovers) { Array.new(80) { start_instance(process_id) } }
 

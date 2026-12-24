@@ -953,6 +953,13 @@ RSpec.describe Busybee::Runner do
       expect(client).to have_received(:fail_job).with(4242, "Worker shutting down", retries: 2, backoff: anything)
     end
 
+    # The engine raises an incident for a handback carrying no retries.
+    it "gives a job with no retries left one, so the engine offers it again" do
+      runner.send(:handle_shutdown_job, build_test_job(type: worker_class.job_type, key: 4243, retries: 0))
+
+      expect(client).to have_received(:fail_job).with(4243, "Worker shutting down", retries: 1, backoff: anything)
+    end
+
     it "fires even when the handback call itself fails" do
       allow(Busybee).to receive(:logger).and_return(nil)
       allow(client).to receive(:fail_job).and_raise(Busybee::GRPC::Error.new("broker gone"))

@@ -150,12 +150,13 @@ module Busybee
           [Busybee::Testing::FOREIGN_JOB_BACKOFF_MS * refused_so_far, Busybee::Testing::FOREIGN_JOB_MAX_BACKOFF_MS].min
         end
 
-        # Back to the engine unworked: retries untouched, and out of reach for
-        # the backoff so the next activation can find another job.
+        # Back to the engine unworked: retries untouched, though at least one so
+        # the engine offers it again, and out of reach for the backoff so the
+        # next activation can find another job.
         def hand_back(job, foreign, backoff:)
           grpc_client.fail_job(
             Busybee::GRPC::FailJobRequest.new(
-              jobKey: job.key, retries: job.retries, errorMessage: foreign.hand_back_message(job),
+              jobKey: job.key, retries: [job.retries, 1].max, errorMessage: foreign.hand_back_message(job),
               retryBackOff: backoff
             )
           )
