@@ -10,7 +10,7 @@ Add busybee to your `Gemfile` test group:
 
 ```ruby
 group :test do
-  gem "busybee"
+  gem "busybee", "~> 0.4.0"
 end
 ```
 
