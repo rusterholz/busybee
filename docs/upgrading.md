@@ -5,6 +5,7 @@ Each section below covers one version hop: what changed in a way your code, conf
 ## Table of Contents
 
 - [Upgrading from v0.3 to v0.4](#upgrading-from-v03-to-v04)
+  - [Stricter Checks on What You Pass In](#stricter-checks-on-what-you-pass-in)
   - [Workers](#workers)
   - [Configuration](#configuration)
   - [Logs](#logs)
@@ -18,18 +19,17 @@ Pin the new version in your Gemfile:
 gem "busybee", "~> 0.4.0"
 ```
 
-Most of the changes below are loud: the worker class, the configuration or the Rails boot raises, naming what to fix. A few change behavior without raising, so read them even if nothing fails: [failed jobs retrying](#failed-jobs-retry-before-an-incident), [retired Rails keys](#duration-settings-renamed) (they warn, and the default applies), [flags giving way to your app's configuration](#busybee-flags-give-way-to-your-apps-configuration), [reworded log lines](#existing-lines-were-reworded), and in specs, [`execute_worker`](#execute_worker-returns-a-failed-job-instead-of-raising), [`and_fail`](#and_fail-spends-one-retry) and [`set_variables`](#set_variables-sets-variables-the-way-busybeeclient-does).
+Most of the changes below are loud: the worker class, the configuration or the Rails boot raises, naming what to fix. A few change behavior without raising, so read them even if nothing fails: [failed jobs honoring their retries](#failed-jobs-honor-their-bpmn-retries), [retired Rails keys](#duration-settings-renamed) (they warn, and the default applies), [flags giving way to your app's configuration](#busybee-flags-give-way-to-your-apps-configuration), [reworded log lines](#existing-lines-were-reworded), and in specs, [`execute_worker`](#execute_worker-returns-a-failed-job-instead-of-raising), [`and_fail`](#and_fail-honors-the-jobs-retries) and [`set_variables`](#set_variables-sets-variables-the-way-busybeeclient-does).
+
+### Stricter Checks on What You Pass In
+
+Busybee now refuses some values it used to let pass, such as a negative duration, a misspelled `log_format`, an unknown `config.x.busybee` key or `shutdown_on Exception`. Each raises as soon as busybee reads it, naming the value. If you hit one, check what you meant it to do; if you still think it should work that way, [open an issue](https://github.com/rusterholz/busybee/issues).
 
 ### Workers
 
-#### Failed Jobs Retry Before an Incident
+#### Failed Jobs Honor Their BPMN Retries
 
-In v0.3, a job that failed, because `perform` raised or because your code called `fail!` without `retries:`, went to an incident at once. In v0.4 busybee sends one fewer retry than the job has, so the engine offers the job again until the BPMN task's `retries` run out, and whatever `perform` did before it failed runs again on each attempt.
-
-- Make `perform` safe to run more than once (see [Workers: Retries and Duplicates](workers.md#retries-and-duplicates)).
-- Where a job must not run twice, set the task's retries to `0` in the BPMN model, or pass `retries: 0` to `fail!`.
-- `Client#fail_job` without `retries:` still sends 0.
-- In workflow specs, `and_fail` changed the same way: see [`and_fail` spends one retry](#and_fail-spends-one-retry).
+A failed job now honors the BPMN task's `retries`: when `perform` raises, or your code calls `fail!` without `retries:`, the engine offers the job again until they run out, so `perform` runs again on each attempt. Where a job must not run twice, set the task's retries to `0` in the BPMN model, or pass `retries: 0` to `fail!` (see [Workers: Automatic Failure](workers.md#automatic-failure-error-handling)).
 
 #### Strict Output Validation Is On by Default
 
@@ -39,10 +39,6 @@ A worker's result may carry only the keys it declares with `output`; any other r
 
 `complete!` from inside a worker now checks the worker's `output` declarations, as automatic completion always has: a missing required output raises `Busybee::MissingOutput`. Pass every required output to `complete!`, or declare the output `required: false`.
 
-#### `required:` Takes Only `true` or `false`
-
-On `input`, `variable`, `header` and `output`, any other value (`"false"`, `nil`, `1`) raises `Busybee::InvalidWorkerDefinition` when the worker class loads. Replace it with a boolean.
-
 #### Three More Names Are Taken by the Worker
 
 Workers gained `client`, `worker_name` and `update_priority`, so an input with one of those names raises `Busybee::InvalidWorkerDefinition` when the class loads, as any name already taken by a method does. Give its accessor another name:
@@ -51,17 +47,9 @@ Workers gained `client`, `worker_name` and `update_priority`, so an input with o
 variable :client, accessor_name: :client_name
 ```
 
-#### `fail_job_on_error` Is Gone
+#### Every Error From `perform` Fails the Job
 
-Every failure escaping `perform` is now reported to the engine, and the declaration raises `NoMethodError` when the class loads. To resolve a failure your own way, rescue it inside `perform` (see [Workers: Reporting Failures Your Own Way](workers.md#reporting-failures-your-own-way)).
-
-#### `Busybee::Worker::Shutdown` Is No Longer a `StandardError`
-
-It is no longer a `Busybee::Error` either, so a `rescue => e` in `perform` no longer catches it and keeps an unhealthy worker running. If you rescued it on purpose, name it: `rescue Busybee::Worker::Shutdown`.
-
-#### `shutdown_on` Takes Only `StandardError` Subclasses
-
-`shutdown_on` raises `Busybee::InvalidWorkerDefinition` when the class loads, and `Busybee.shutdown_on_errors=` raises `ArgumentError`, for anything that isn't a `StandardError` subclass, such as `shutdown_on Exception`. Both also refuse `Busybee::Worker::Shutdown` and `Busybee::GRPC::Error`, which already stop the worker. Remove those entries and list the specific errors you mean, such as `PG::ConnectionBad`.
+Every error escaping `perform` is reported to the engine, with no opt-out: `fail_job_on_error` is gone, and declaring it raises `NoMethodError` when the class loads. To resolve a failure your own way, rescue it inside `perform` (see [Workers: Reporting Failures Your Own Way](workers.md#reporting-failures-your-own-way)).
 
 ### Configuration
 
@@ -78,21 +66,9 @@ The first three are module settings: `Busybee.configure`, direct assignment on `
 
 In Rails, the old `config.x.busybee` keys log a warning naming the new key, and the default applies until you rename them. Elsewhere the old names raise `NoMethodError`, and a YAML `backoff` stops `busybee` at start, listing the keys it accepts.
 
-#### Durations Refuse a Negative, and Some Refuse Zero
+#### A Zero `backpressure_delay` Raises
 
-A negative duration raises `ArgumentError` wherever you set it, except Zeebe's own `request_timeout`; in a worker class it raises `Busybee::InvalidWorkerDefinition` instead, and in YAML it stops `busybee` at start. `0` raises too for `job_timeout`, `backpressure_delay`, `shutdown_wait_timeout` and both keepalive settings; turn keepalive off with `false`. In specs that skipped the backpressure wait with `0`, use `1`. `job.update_timeout` and `Client#update_job_timeout` check their timeout the same way: `nil`, `0`, a negative or a non-numeric String raises instead of ending the job's lock at once.
-
-#### A Misspelled `credential_type` or `log_format` Raises
-
-A value outside the valid set raises `ArgumentError` naming the valid values, where v0.3 warned and kept the previous value. Fix the spelling where it's set:
-
-- `Busybee.credential_type=` or `log_format=` raises where you assign it.
-- `config.x.busybee.credential_type` or `log_format` stops the Rails boot, naming the key.
-- `BUSYBEE_CREDENTIAL_TYPE` raises when busybee builds its first `Busybee::Client`.
-
-#### Unknown Rails Settings Stop the Boot
-
-A `config.x.busybee` key busybee doesn't read, a typo say, raises `ArgumentError` naming it. Fix or remove the key; see [Configuration: Available Railtie Settings](configuration.md#available-railtie-settings).
+`backpressure_delay` now takes only a positive duration. In specs that skipped the backpressure wait with `0`, use `1`.
 
 #### `config.x.busybee` Belongs in `config/application.rb` or an Environment File
 
@@ -122,9 +98,9 @@ Tag your workflow and worker specs `:busybee`, or include `Busybee::Testing::Hel
 
 Inside `with_process_instance`, `activate_job` and `activate_jobs` hand jobs of process instances the example didn't start, such as a call activity's child, back to the engine unworked and keep waiting. To work them, tag the group or example `busybee_foreign_jobs: :accept`, or wrap the code in `Busybee::Testing.accepting_foreign_jobs { ... }` (see [Testing: Jobs From Other Process Instances](testing.md#jobs-from-other-process-instances)).
 
-#### `and_fail` Spends One Retry
+#### `and_fail` Honors the Job's Retries
 
-`and_fail` without `retries:` sends one fewer retry than the job has, so the job comes back instead of raising an incident, as a worker's `fail!` does. Pass `retries: 0` where your spec expects the incident.
+`and_fail` without `retries:` now leaves the job its remaining retries, as a worker's `fail!` does, so the job comes back instead of raising an incident. Pass `retries: 0` where your spec expects the incident.
 
 #### `execute_worker` Returns a Failed Job Instead of Raising
 
@@ -143,7 +119,7 @@ It returns a real `Busybee::Job` over a genuine `Busybee::GRPC::ActivatedJob`, s
 
 #### `activate_jobs` Returns an Array
 
-It activates once, when you call it, rather than returning an Enumerator, and `max_jobs:` takes only a positive Integer.
+It activates once, when you call it, rather than returning an Enumerator.
 
 #### `assert_process_completed!` Raises `ProcessStillRunning`
 
