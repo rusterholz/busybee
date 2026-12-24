@@ -463,7 +463,7 @@ config.on_job_not_executed { Gauge.decrement(:in_flight) }
 
 On a streaming or hybrid worker, a job from the stream runs its `on_job_activated` on the thread reading the stream, so a stop can reach the job before that hook returns. When a stopping worker's [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) runs out with a job still there, the worker hands it back itself and fires its `on_job_not_executed` on its own thread, which can overlap the `on_job_activated` still running. Each fires once. The order holds too, `on_job_activated` starting first, unless the stream reader spent the whole timeout in busybee's own brief work between receiving the job and starting that hook, which only something like a log write that hangs could cause; then `on_job_not_executed` can start first.
 
-**The engine sees a handback as a failure report.** busybee returns the job with a `fail_job` call carrying the message `Worker shutting down`, its retry count untouched, and the worker's [`fail_job_backoff`](workers.md#fail_job_backoff) (5 seconds by default), so the engine records a failed job and offers it again once that backoff has passed. Your call hooks see `rpc: :fail_job` like any other failure report. On busybee's side nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
+**The engine sees a handback as a failure report.** busybee returns the job with a `fail_job` call carrying the message `Worker shutting down`, its retry count untouched, and the worker's [`fail_job_backoff`](workers.md#fail_job_backoff) (5 seconds by default), so the engine records a failed job and offers it again once that backoff has passed. A job activated with no retries left goes to an incident instead, with the message `Worker shutting down`. Your call hooks see `rpc: :fail_job` like any other failure report. On busybee's side nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
 
 **Two shutdowns skip the handback, and may skip hooks.** In both, jobs that were activated but not yet started return to the engine only when their activation times out, and busybee may skip hooks of any kind, closing hooks included, rather than run more code in that state. Don't count on a particular hook firing then:
 
@@ -517,12 +517,17 @@ The carrier is the same `Busybee::Job` your worker sees: everything in [Direct J
 | `execution_duration_ms` | execution start → runner finished |
 | `total_duration_ms` | activation → resolved |
 
-**Cross-hook scratch:** `job.context` is a key/value bag for your hooks' own state, for carrying something from one hook to a later one:
+**Cross-hook scratch:** `job.context` is a key/value bag for your hooks' own state, for carrying something from one hook to a later one. Here a feature flag is read once, as the job starts, so `perform` and every hook after it see the same answer even if the flag flips mid-job:
 
 ```ruby
-config.on_job_activated { |job| job.context[:region] = job.headers["region"] }
-config.on_job_executed  { |job| StatsD.increment("jobs.executed", tags: ["region:#{job.context[:region]}"]) }
+config.around_job_execution do |job, perform|
+  job.context[:pricing] = Flipper.enabled?(:new_pricing) ? "new" : "old"
+  perform.call
+end
+config.on_job_executed { |job| StatsD.increment("jobs.executed", tags: ["pricing:#{job.context[:pricing]}"]) }
 ```
+
+`around_job_execution` opens for every job that reaches `on_job_executed`, including one a hook short-circuits or one that fails input validation; a `before_perform` hook would miss those.
 
 Primitive values you put in `job.context` also show up in `job.logging_context`; complex objects stay out of the logs.
 
