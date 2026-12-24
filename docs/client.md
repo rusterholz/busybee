@@ -216,7 +216,7 @@ When you receive jobs through `with_each_job` or `open_job_stream`, each job is 
 | `process_instance_key` | `Integer` | The process instance this job belongs to |
 | `bpmn_process_id` | `String` | The BPMN process ID |
 | `retries` | `Integer` | Remaining retry attempts |
-| `priority` | `Integer` | Job priority, highest activated first (Camunda 8.10+; `0` on older gateways, which don't send it) |
+| `priority` | `Integer` | Job priority, highest polled first (Camunda 8.10+; `0` on older gateways, which don't send it) |
 | `process_instance_business_id` | `String`, `nil` | The process instance's [business ID](#business-ids), or one [staged](#completing-with-a-business-id) for the completion (Camunda 8.10+; `nil` when there's none or the gateway doesn't send it) |
 | `deadline` | `Time` | When the job lock expires (frozen Time object) |
 | `variables` | `Hash` | Job input variables (with indifferent access) |
@@ -444,6 +444,8 @@ deploy_process(*paths, tenant_id: nil) → Hash{String => Integer}
 **Returns:** A hash mapping each BPMN process ID to its process definition key.
 
 **Raises:** `Errno::ENOENT` if a file doesn't exist; `Busybee::GRPC::Error` if deployment fails (e.g., invalid BPMN syntax).
+
+**BPMN files only.** A DMN decision or a form among the paths is deployed, and then `deploy_process` raises `NoMethodError` building its result, so the call looks failed though the engine has every resource. Deploy decisions and forms with another tool, such as Camunda Modeler.
 
 ```ruby
 # Deploy a single workflow
@@ -782,7 +784,7 @@ client.update_job_timeout(job_key, 30.seconds)
 
 #### update_job_priority
 
-Change a job's priority. Zeebe activates higher-priority jobs of a type first, and an updated job keeps its new priority when it's failed and activated again, ahead of any peers with a lower one. A job's starting priority comes from its BPMN task (`<zeebe:jobPriorityDefinition priority="=expression"/>`) and is `0` without one. Any integer is accepted, negative ones included.
+Change a job's priority. Priority orders what a poll fetches: an activation request gets a type's higher-priority jobs first, and an updated job keeps its new priority when it's failed and polled again, ahead of any peers with a lower one. A job stream delivers each job as it's created, whatever its priority. A job's starting priority comes from its BPMN task (`<zeebe:jobPriorityDefinition priority="=expression"/>`) and is `0` without one. Any integer is accepted, negative ones included.
 
 **Requires Camunda 8.10 or later.** An older gateway answers with `UNIMPLEMENTED`.
 

@@ -6,8 +6,8 @@ require "busybee/credentials"
 
 module Busybee
   class Credentials
-    # TLS credentials with server certificate verification.
-    # No client authentication (mTLS not supported in v0.2).
+    # TLS credentials with server certificate verification, against the system's
+    # roots or a given CA file. No client certificate (no mTLS).
     #
     # @example With system default certificates
     #   credentials = Busybee::Credentials::TLS.new(cluster_address: "zeebe.example.com:443")

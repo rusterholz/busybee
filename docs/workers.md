@@ -80,7 +80,7 @@ A few things are happening here:
 While a Worker object knows how to perform units of work, a Job object represents one individual unit of that work to be performed. When a running [process instance](https://docs.camunda.io/docs/components/concepts/processes/#process-instance-creation) (a single execution of a workflow) arrives at the point where work needs to be done (a "[service task](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/)" in BPMN terms), a job is created in the workflow engine with all of the context needed to perform that work. The job is called "created" or "available" when the workflow engine prepares it, and called "activated" or "ready" when it has been picked up by a running worker. At that point, the workflow engine waits for the worker to call back and report one of three possible outcomes:
 - **Completed** - This is the happy path. If the work was performed successfully, the job is marked complete and optional additional data variables are sent back to the process instance, which continues to the next step in the workflow.
 - **Failed** - If the work could not be performed (if a ruby exception was raised), the job is marked as failed, and after a short backoff delay it will be retried (made available again for another worker to pick it up).
-  - The maximum number of retries is set by the [process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (the BPMN document that describes the workflow); if it is exceeded, the entire running process instance is paused and an ["Incident"](https://docs.camunda.io/docs/components/concepts/incidents/) is raised in the workflow engine for an operator to review. The remaining number of retries on the current job can be read and updated as desired.
+  - The maximum number of retries is set by the [process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (the BPMN document that describes the workflow); if it is exceeded, the process instance stops at that task and an ["Incident"](https://docs.camunda.io/docs/components/concepts/incidents/) is raised in the workflow engine for an operator to review, while any parallel branches of the instance carry on. The remaining number of retries on the current job can be read and updated as desired.
 - **Errored** - If the work encountered an abnormal **business** condition (for example, insufficient funds) the job may do what is called _throwing a BPMN error._ This is different than a _Ruby error,_ which causes job failure and retry; BPMN errors should be used for flow control, when there's an anticipated business outcome that the workflow needs to handle by taking a different branch.
 
 If none of those three things happen within a configurable window of time (the job timeout), the workflow engine assumes that the worker process must have crashed, and it will make the job available again for other workers to pick up. The deadline for the current job can also be read and updated as desired.
@@ -170,7 +170,7 @@ end
 
 Anything your rescue doesn't catch is still reported for you.
 
-Three neighboring tools for the cases a rescue in `perform` doesn't cover. To take the whole worker process down on a class of errors rather than failing job after job, use [`shutdown_on`](#shutdown-handling). To adjust what reaches the engine across *every* worker (redacting sensitive text out of error messages, say), reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker. To resolve a class of errors the same way across workers, `around_perform` middleware can rescue them and resolve the job itself ([Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
+Three neighboring tools for the cases a rescue in `perform` doesn't cover. To take the whole worker process down on a class of errors rather than failing job after job, use [`shutdown_on`](#shutdown-handling). To adjust what reaches the engine across *every* worker (redacting sensitive text out of error messages, say), reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker. To resolve a class of errors the same way across workers, `around_perform` middleware can rescue them and resolve the job itself ([Resolving After perform Raises](hooks.md#resolving-after-perform-raises)). That holds for a `StandardError`. An error outside that hierarchy, such as a `NotImplementedError`, keeps propagating after middleware fails the job, and the process still exits: only a `rescue` in `perform` itself contains one ([Operating Busybee: Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
 
 #### Manual Lifecycle Control
 
@@ -179,6 +179,10 @@ For cases where automatic handling isn't sufficient, you can control the job lif
 ```ruby
 class ProcessOrderWorker < Busybee::Worker
   complete_job_on_success false  # we'll handle completion ourselves
+
+  variable :order_id
+
+  output :confirmation
 
   def perform
     order = Order.find(order_id)
@@ -213,7 +217,7 @@ def perform
 end
 ```
 
-**`update_priority(priority)`** changes the job's priority (Camunda 8.10+), and `job.priority` reads it back. Zeebe activates higher-priority jobs first, so a job that's failed and retried after an update competes with its new priority. On a gateway older than 8.10 it raises `Busybee::GRPC::Error`, and `job.priority` reads `0`.
+**`update_priority(priority)`** changes the job's priority (Camunda 8.10+), and `job.priority` reads it back. Priority orders what a poll fetches, highest first, in polling and hybrid workers alike, so a job that's failed and is polled again after an update competes with its new priority. A job stream delivers each job as it's created, whatever its priority. On a gateway older than 8.10 it raises `Busybee::GRPC::Error`, and `job.priority` reads `0`.
 
 **`job.process_instance_business_id`** reads the process instance's [business ID](client.md#business-ids), and assigning to it stages one that rides along with the job's completion, manual or automatic (Camunda 8.10+). Stage it as `job.process_instance_business_id ||= …`: the `||=` stages only on a job that arrived without one. **Before you do, make sure you understand [the rules and the cases Camunda rejects](client.md#completing-with-a-business-id).** A completion Camunda rejects for its business ID leaves the job open, and it comes back to be rejected again:
 
@@ -229,6 +233,10 @@ Note that you can safely mix-and-match manual and automatic control, because bot
 
 ```ruby
 class ProcessOrderWorker < Busybee::Worker
+  variable :order_id
+
+  output :confirmation
+
   def perform
     order = Order.find(order_id)
 
@@ -285,7 +293,7 @@ def perform
   job.process_instance_key    # workflow instance this job belongs to (Integer)
   job.bpmn_process_id         # BPMN process ID (String)
   job.retries                 # remaining retry attempts (Integer)
-  job.priority                # job priority, highest activated first (Integer; Camunda 8.10+)
+  job.priority                # job priority, highest polled first (Integer; Camunda 8.10+)
   job.deadline                # lock expiration time (frozen Time, UTC)
 
   # Business ID (job-only; Camunda 8.10+)
@@ -339,6 +347,8 @@ Inputs come from two sources: **variables** and **headers**. [Variables](https:/
 class ShipOrderWorker < Busybee::Worker
   variable :order_id, type: :uuid, description: "Order to ship"
   variable :shipping_method, default: "standard"
+
+  output :tracking_number, type: :string
 
   def perform
     order = Order.find(order_id)
@@ -403,6 +413,8 @@ input :template, source: [:variable, :header]  # check variable first, then head
 When an input is `required: true` (the default) and the value is missing from the job, Busybee raises `Busybee::MissingInput` before your `perform` method runs. This can alert you to a workflow which is trying to use this worker in an invalid or incorrect way before that might cause harder-to-catch bugs further downstream.
 
 > \* The default value of `required` can be switched for your entire app if desired, allowing you to disable the raise-on-missing behavior. See the [configuration](./configuration.md) document.
+
+An input reads the variable or header with exactly its name: `variable :order_id` doesn't find an `orderId` variable, and raises `MissingInput` on a job that carries only that, though method-style `variables.order_id` tries both spellings. For a camelCase variable, declare it under its own name and pick the accessor: `variable :orderId, accessor_name: :order_id`.
 
 ### Declaring Outputs
 
@@ -795,7 +807,7 @@ Hybrid mode works in three phases:
 
 The checks are how a hybrid worker gets jobs whose `job_timeout` lapsed, or that the engine couldn't deliver to a busy stream: on Camunda 8.8.15 and later (also 8.7.24 and 8.6.37 onward, and every release of 8.9 and 8.10) those go only to a worker that polls. Each check is one request the gateway answers at once, so an idle worker makes about one a minute at the default `max_poll_backoff`, and your [call hooks](hooks.md#call-hooks) see each as an `ActivateJobs` call. A worker kept busy by its stream checks only when its buffer empties. When checks keep finding jobs its stream didn't bring, it logs a warning (see [Operating Busybee: When a Worker Goes Quiet](operating.md#when-a-worker-goes-quiet)).
 
-All calls to your `perform` method happen on the main thread, maintaining the same sequential guarantee as the other modes.
+All calls to your `perform` method happen on the worker's own thread, maintaining the same sequential guarantee as the other modes.
 
 **Options:**
 
@@ -810,7 +822,7 @@ A hybrid worker's polls always ask the gateway to answer at once, so it doesn't 
 
 #### Buffer Throttle
 
-When using hybrid mode, or streaming mode with the default `buffer: true`, jobs are consumed from the gRPC stream as soon as they are available, and are buffered in memory while they wait for your worker to process them. This design avoids applying any [backpressure](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure) to the gRPC gateway, so that the stream does not get marked as `not-ready` and end up missing future jobs (see that link for details).
+When using hybrid mode, or streaming mode with the default `buffer: true`, jobs are consumed from the gRPC stream as soon as they are available, and are buffered in memory while they wait for your worker to process them. This keeps a slow `perform` from applying [backpressure](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure) to the gRPC gateway, which would mark the stream `not-ready` so that it misses future jobs (see that link for details). Even so, a stream can miss jobs: at the onset of a burst the engine can still yield some new jobs instead of pushing them, and those reach only a worker that polls, as a hybrid worker's [checks](#hybrid) do.
 
 For most workloads, this arrangement should work smoothly. But if your worker processes jobs slowly while the workflow engine is pushing lots of jobs fast, then the buffer (and ruby heap size) can start to grow without bound.
 
@@ -830,9 +842,9 @@ streaming buffer: true, buffer_throttle: 5.0  # 5ms delay between accepting each
 | `0` | Minimal possible throttling (see Sleep Granularity, below) | ~200k - ~1M jobs/sec |
 | `0.1` - `10` (ms) | Practical range for stable throttling | Up to 10,000 jobs/sec |
 
-Note that `buffer_throttle` is not a panacea. If your system is generating jobs at a faster rate than your worker can process them, enabling throttling **alone** will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for). The _true_ solution to the problem of having too many jobs is to add additional capacity by scaling your worker either horizontally (adding more replicas) or vertically (adding more CPU or memory). In such a situation, using `buffer_throttle` lets you ensure that any one replica never gets overloaded and runs out of memory.
+Note that `buffer_throttle` is not a panacea. If your system is generating jobs at a faster rate than your worker can process them, enabling throttling **alone** will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for). The _true_ solution to the problem of having too many jobs is to add additional capacity by scaling your worker horizontally, adding more replicas. Scaling vertically adds less: more memory gives the buffer room to grow but works no job sooner, and a faster CPU speeds up only a CPU-bound `perform`, not one that waits on I/O. In such a situation, using `buffer_throttle` lets you ensure that any one replica never gets overloaded and runs out of memory.
 
-> Worker-lifecycle hooks (`on_worker_*`) surface live buffer depth for exactly this: each receives a `Busybee::Worker::Status` carrying `current_buffer_size` and `peak_buffer_size`, so you can monitor buffer growth and detect when a worker needs additional capacity. The same `Worker::Status` is also stamped onto each job (`job.worker_status`) at activation and execution, so job hooks can sample buffer depth *continuously* as work flows, rather than only at the four worker-lifecycle moments. See [Hooks](hooks.md#worker-hooks).
+> Worker-lifecycle hooks (`on_worker_*`) surface live buffer depth for exactly this: each receives a `Busybee::Worker::Status` carrying `current_buffer_size` and `peak_buffer_size`, so you can monitor buffer growth and detect when a worker needs additional capacity. The same `Worker::Status` is also stamped onto each job (`job.worker_status`) when it's activated, when it starts executing and when it's done (or when it's handed back), so job hooks can sample buffer depth as each job passes through, rather than only at the four worker-lifecycle moments. It doesn't change during `perform`. See [Hooks](hooks.md#worker-hooks).
 
 **Sleep Granularity:** Ruby's `Kernel#sleep` delegates to `nanosleep(2)` on POSIX systems. Values down to 0.1ms (100 microseconds) work reliably on modern Linux and macOS. Below that, OS scheduler and GVL overhead dominate, so sub-0.1ms values are unlikely to behave meaningfully. Therefore, the maximum *stable and reliable* rate cap you can get is close to 10k jobs/sec, which you get from `buffer_throttle: 0.1`.
 
@@ -840,7 +852,7 @@ However, there is an option that gives you a rate cap higher than this value wit
 
 #### Backpressure
 
-When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A hybrid worker keeps working jobs from its stream while it waits, since the engine still takes their completions. A worker told to stop stops waiting at once.
+When the Zeebe cluster is under heavy load, it may respond to requests with a `ResourceExhausted` GRPC error. Both the polling and hybrid modes handle this automatically by waiting `backpressure_delay` milliseconds (default: 2,000) before retrying. A hybrid worker keeps working jobs from its stream while it waits, since the engine still takes their completions. A worker told to stop doesn't wait out the delay: it stops once its `on_worker_stop_requested` hooks have returned.
 
 ```ruby
 backpressure_delay 10_000  # wait 10 seconds on backpressure
@@ -1042,13 +1054,14 @@ def publish_driver_available!(request, driver)
 end
 ```
 
-The full signature is `publish_message(name, correlation_key:, vars: {}, ttl: nil, tenant_id: nil)`:
+The full signature is `publish_message(name, correlation_key:, vars: {}, ttl: nil, tenant_id: nil, business_id: nil)`:
 
 - `name` matches the message's `name` in the BPMN, not its `id`.
 - `correlation_key:` is the value the waiting instance's expression produced. Busybee sends it as a String, so `request.id` works whatever its type.
 - `vars:` is a Hash of variables delivered with the message.
 - `ttl:` is how long the engine holds the message for a subscription that hasn't opened yet (below). Like every duration in busybee it takes milliseconds or an `ActiveSupport::Duration`; `30.seconds` needs `require "active_support/core_ext/numeric/time"` outside Rails (see [How Busybee Reads Durations](configuration.md#how-busybee-reads-durations)).
 - `tenant_id:` names the tenant on a multi-tenant cluster.
+- `business_id:` delivers the message only to an instance with that [business ID](client.md#business-ids), on top of the correlation key. That takes Camunda 8.10+: 8.8 and 8.9 drop it silently, so the message correlates by its key alone.
 
 It returns the message's key, an Integer. A message that matches no subscription isn't an error: the engine accepts it and returns a key all the same. If the publish itself fails, it raises `Busybee::GRPC::Error`, which fails the job like any other error escaping `perform`, so the job comes back for a retry (see [Retries and Duplicates](#retries-and-duplicates)). Because it's a client call, your [call hooks](hooks.md) see it too, as `rpc: :publish_message`. The complete reference is in [Client: publish_message](client.md#publish_message).
 
@@ -1193,7 +1206,9 @@ RSpec.describe ProcessOrderWorker, :busybee do
   end
 
   it "marks the order as processed" do
-    execute_worker(described_class, variables: { order_id: order.id })
+    job = execute_worker(described_class, variables: { order_id: order.id })
+
+    expect(job).to be_complete
     expect(order.reload).to be_processed
   end
 
@@ -1206,7 +1221,7 @@ RSpec.describe ProcessOrderWorker, :busybee do
 end
 ```
 
-Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`; nothing is re-raised into your example.
+Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`, and the error isn't re-raised into your example, so assert `be_complete` or `be_failed` alongside any side effect you check. An error that stops the worker still raises: a `Busybee::Worker::Shutdown`, a `shutdown_on` match, or one outside `StandardError`, such as a `NotImplementedError`. A `shutdown_on` match raises as a `Busybee::Worker::Shutdown` whose `cause` is your error, so expect the `Shutdown` and check its `cause`: an expectation that `PG::ConnectionBad` is raised won't match.
 
 In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 
@@ -1339,6 +1354,8 @@ Every call busybee makes, except opening a job stream, succeeds until you progra
 
 For more expressive assertions, Busybee provides three RSpec matchers that combine execution and verification in a single expectation.
 
+Each expectation in the examples below is an alternative to the others. A matcher runs the worker on the job you pass, and a job resolves only once, so a second expectation on the same job raises `ArgumentError` (`job … already resolved`): build a fresh job for each, as [Testing Best Practices](#testing-best-practices) does with `let`.
+
 #### `complete_job`
 
 Asserts that a worker completes the job successfully:
@@ -1412,7 +1429,7 @@ expect(ProcessOrderWorker).to throw_bpmn_error_on(job)
 One recommended pattern is to compose `build_test_job` using RSpec's `let` blocks, then reuse the job in different contexts while adjusting / overriding the individual parameters. Provided that the `let` blocks themselves do not become unwieldy, this can be a powerful and elegant pattern:
 
 ```ruby
-describe ProcessOrderWorker do
+RSpec.describe ProcessOrderWorker, :busybee do
   # There could potentially be many more variables, and/or some headers, but we show just one for clarity:
   let(:job) { build_test_job(variables: variables) }
   let(:variables) { { order_id: order_id } }

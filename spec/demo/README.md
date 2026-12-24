@@ -21,6 +21,7 @@ bin/demo stop       # Stop containers; the next start resumes in-flight work
 bin/demo clean      # Stop and destroy everything
 bin/demo test       # Smoke test: clean, start, run 25 orders, tear down
 bin/demo status     # Show containers + order status counts
+bin/demo db         # Start the monitoring database alone, for the spec suite
 ```
 
 `bin/stop`, `bin/clean`, and `bin/status` are shortcuts for the corresponding `bin/demo` subcommands.
@@ -29,6 +30,18 @@ bin/demo status     # Show containers + order status counts
 
 - **The driver fleet is sized once**, from `--speed`, when the data is first created. Starting again at another speed keeps the old fleet; run `bin/demo clean` first to resize it.
 - **There is one demo state per machine.** The volumes are shared by every checkout of busybee, so `bin/demo clean` and `bin/demo test` destroy it wherever you run them.
+
+## Running the Specs
+
+The demo's spec suite needs the monitoring database and, for its BPMN specs, a Zeebe on `localhost:26500` with none of the demo's workers running:
+
+```bash
+bin/demo stop                                  # the demo's workers would take the specs' jobs
+docker compose up -d --wait postgres zeebe     # the database, and the demo's Zeebe with its Elasticsearch
+ZEEBE_REQUIRED=1 bundle exec rspec
+```
+
+Without a Zeebe, the BPMN specs (tagged `:zeebe`) skip silently and the run still looks green; `ZEEBE_REQUIRED=1` makes it stop with an error instead. The gem's own development Zeebe (`rake zeebe:start` from the repository root) serves as well, with `bin/demo db` for the database; it and the demo's Zeebe can't run at once, since both take port 26500. [Development: The Demo App's Own Spec Suite](../../docs/development.md#the-demo-apps-own-spec-suite) has the details.
 
 ## Business Domains
 
@@ -117,7 +130,7 @@ One wrinkle the Monitoring view surfaces: the async Sim workers finish in a back
 
 Docker Compose runs the full stack: Zeebe (with Elasticsearch for storage), TimescaleDB for monitoring, a Rails web server, 4 worker processes (one per domain), and an optional clockwork process for auto-ordering.
 
-- **Databases**: One SQLite database per domain (`oms`, `logistics`, `delivery`), each its own file (WAL mode) in a Docker volume. Because SQLite serializes writes per file, separate databases let the domains write without contending, and more realistically model a distributed system. Each domain's models inherit a `connects_to` base class (e.g. `Oms::Record`); there are no cross-domain associations. `monitoring` is a TimescaleDB (Postgres) database in its own container, keeping six hours of history; `bin/demo db` starts it alone, which the demo's spec suite needs.
+- **Databases**: One SQLite database per domain (`oms`, `logistics`, `delivery`), each its own file (WAL mode) in a Docker volume. Because SQLite serializes writes per file, separate databases let the domains write without contending, and more realistically model a distributed system. Each domain's models inherit a `connects_to` base class (e.g. `Oms::Record`); there are no cross-domain associations. `monitoring` is a TimescaleDB (Postgres) database in its own container, keeping six hours of history; `bin/demo db` starts it alone, for the [spec suite](#running-the-specs).
 - **Workers**: Each domain runs as a separate `busybee` CLI process, configured via per-domain YAML files in `config/busybee/`. Workers are single-threaded (MRI), but the Sim workers use `Concurrent::Promises` for non-blocking delays.
 - **YAML configuration**: Worker containers use `busybee --config config/busybee/<domain>.yml` instead of listing class names on the command line. Each YAML file defines which workers run in that process, plus any process-wide overrides (e.g., the Sim workers' longer `job_timeout`). See `config/busybee/` for examples, and [Workers: YAML Configuration](../../docs/workers.md#yaml-configuration) for the full reference.
 - **Process chaining**: `prepare_order` → `ship_order` → `deliver_shipment` are chained via ActiveRecord `after_commit` callbacks, not BPMN call activities.

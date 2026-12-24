@@ -363,7 +363,9 @@ end
 
 #### `assert_process_completed!(wait: 0.25)`
 
-Asserts that the current process instance has completed. Useful for verifying end-to-end workflow execution.
+Asserts that the current process instance is no longer running. Useful for verifying end-to-end workflow execution.
+
+It checks by canceling: after `wait`, it asks the engine to cancel the instance, and passes when the engine has no running instance to cancel. So a check that fails has canceled the instance, and a second check on it passes. An instance that ended some other way, canceled by the code under test, say, passes as well.
 
 **Parameters:**
 - `wait` (Numeric) - Seconds to wait before checking (default: `0.25`). See [A note on units](#a-note-on-units)
@@ -377,7 +379,7 @@ with_process_instance("simple-workflow") do
   job = activate_job("single-task")
   job.mark_completed
 
-  assert_process_completed! # Verifies workflow reached end event
+  assert_process_completed! # passes once the instance has ended
 end
 ```
 
@@ -565,7 +567,7 @@ job.update_retries(5)
 Changes the job's priority without completing or failing it, and returns the job. `job.priority` reads the priority the job was activated with. Both need Camunda 8.10+; on an older gateway the update raises `GRPC::Unimplemented` and `priority` reads `0`.
 
 **Parameters:**
-- `priority` (Integer) - New priority; Zeebe activates higher-priority jobs first
+- `priority` (Integer) - New priority; a poll fetches higher-priority jobs first
 
 **Example:**
 
@@ -930,7 +932,7 @@ When `assert_process_completed!` fails:
 - Verify all jobs were activated and completed
 - Check for message intermediate catch events waiting for messages
 - Look for timer events that haven't fired
-- Use `last_process_instance_key` to find instance in Operate
+- Use `last_process_instance_key` to find instance in Operate, where it shows as canceled: the failed check canceled it
 
 ### Variables Not Available in Job
 

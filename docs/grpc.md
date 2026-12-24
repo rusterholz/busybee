@@ -40,7 +40,7 @@ response = stub.topology(request)
 response.brokers.each do |broker|
   puts "Broker: #{broker.host}:#{broker.port}"
   broker.partitions.each do |partition|
-    puts "  Partition #{partition.partition_id}: #{partition.role}"
+    puts "  Partition #{partition.partitionId}: #{partition.role}"
   end
 end
 ```
@@ -77,6 +77,8 @@ Busybee.credentials.grpc_stub
 
 > We recommend _against_ storing or memoizing the return value of `credentials.grpc_stub`. The Credentials instance already memoizes it internally, so that it may handle updating or replacing it if needed.
 
+The generated classes keep the Zeebe proto's own field names, which are camelCase: `bpmnProcessId:` and `partition.partitionId`, never `bpmn_process_id:`. A snake_case keyword raises `ArgumentError: Unknown field name`, and a snake_case reader `NoMethodError`.
+
 ## Reducing Verbosity
 
 If you're making many GRPC calls, you can include the GRPC module, and then use the request class names directly:
@@ -90,7 +92,8 @@ stub = Gateway::Stub.new("localhost:26500", :this_channel_is_insecure)
 topology_response = stub.topology(TopologyRequest.new)
 
 request = CreateProcessInstanceRequest.new(
-  bpmn_process_id: "order-fulfillment",
+  bpmnProcessId: "order-fulfillment",
+  version: -1, # the latest; left unset, it's 0, which matches no deployed version
   variables: { order_id: "123" }.to_json
 )
 response = stub.create_process_instance(request)
@@ -149,4 +152,6 @@ The full list, with every request and response field, is in the gateway's [proto
 
 `DeployProcess` is deprecated in favor of `DeployResource`, which `Client#deploy_process` uses.
 
-The calls the Client does wrap don't expose every request field either. Among those it never sets are job activation's `tenantFilter` and `withLease`, and process creation's `versionTag`.
+The calls the Client does wrap don't expose every request field either. Among those it never sets are job activation's `tenantFilter` and `withLease`, and process creation's `versionTag`, `tags` and `startInstructions`, so `start_instance` always starts an instance at its start event. To tag the instances your app starts, set `tags` in a [call hook](hooks.md#changing-the-request-before-its-sent).
+
+Because busybee never asks for a lease, it never sees a leased job. Once another worker, such as a Java client with leasing turned on, has [leased](https://docs.camunda.io/docs/components/concepts/job-workers/) a job, Zeebe serves it only to leasing workers, and busybee's polls and streams skip it without an error. Run either leasing or busybee workers for a job type, not both: a job leased while a mixed fleet runs stays out of busybee's reach.
