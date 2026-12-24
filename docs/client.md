@@ -135,13 +135,13 @@ end
 Busybee::Client.new # every client built this way shares one connection
 ```
 
-Without `Busybee.credentials`, as when you configure only `cluster_address` and `credential_type`, or rely on environment variables alone, each `Client.new` builds credentials of its own: it opens its own connection on its first call and, under OAuth, fetches its own access token.
+Without `Busybee.credentials`, as when you set only `cluster_address` and `credential_type` in `Busybee.configure`, or rely on environment variables alone, each `Client.new` builds credentials of its own: it opens its own connection on its first call and, under OAuth, fetches its own access token.
 
 A `busybee` worker process uses one client for all of its workers.
 
 ### Forking
 
-gRPC can't be used on both sides of a `fork`. Once a process has called the gateway, no process forked from it can: the child's first call raises `RuntimeError` ("grpc cannot be used before and after forking..."), even from a client built after the fork. Building a client before forking is fine, because it doesn't connect until its first call. So in a server that loads your app and then forks (Puma with `preload_app!`, Unicorn), make no gateway calls while the app boots: deploy your processes from a deploy step rather than an initializer, for example.
+By default, gRPC can't be used on both sides of a `fork`. Once a process has called the gateway, no process forked from it can: the child's first call raises `RuntimeError` ("grpc cannot be used before and after forking..."), even from a client built after the fork. Building a client before forking is fine, because it doesn't connect until its first call. So in a server that loads your app and then forks (Puma with `preload_app!`, Unicorn), make no gateway calls while the app boots: deploy your processes from a deploy step rather than an initializer, for example.
 
 ## Error Handling
 

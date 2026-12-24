@@ -8,7 +8,7 @@ If you've used Sidekiq (or similar frameworks) to build background jobs, this pa
 
 A few habits from writing Sidekiq jobs lead you astray here:
 - **Not yielding doesn't skip a job.** A busybee job belongs to a process instance that's waiting for it to resolve, so there's no doing nothing: an around-hook that returns without calling `perform.call` gets a warning, and the job runs anyway. To skip the work, resolve the job instead, with the outputs the worker requires: return early from `perform`, or `complete!` it from a `before_perform` hook ([Short-Circuiting a Job](hooks.md#short-circuiting-a-job)).
-- **Only a `StandardError` fails a job.** When `perform` raises any other error, such as a `NotImplementedError` or a `LoadError`, the worker process stops, and the job comes back once its `job_timeout` lapses, without spending a retry ([Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
+- **An error outside `StandardError` stops the worker.** When `perform` raises an error other than a `StandardError` or a `Busybee::Worker::Shutdown`, such as a `NotImplementedError` or a `LoadError`, the worker process stops, and the job comes back once its `job_timeout` lapses, without spending a retry ([Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
 - **Settings aren't inherited.** A worker subclass doesn't inherit its parent's DSL settings; share them through a module ([DSL Quick Reference](#dsl-quick-reference)).
 
 Busybee is built around a workflow engine named [Zeebe](https://docs.camunda.io/docs/components/zeebe/zeebe-overview/), which is available in either self-hosted form or as a hosted/SaaS product from [Camunda](https://camunda.com/). The workflow definition format used by Zeebe and Camunda, and therefore what Busybee supports, is called [BPMN](https://docs.camunda.io/docs/components/modeler/bpmn/bpmn-primer/).
@@ -185,8 +185,6 @@ For cases where automatic handling isn't sufficient, you can control the job lif
 
 ```ruby
 class ProcessOrderWorker < Busybee::Worker
-  complete_job_on_success false  # we'll handle completion ourselves
-
   variable :order_id
 
   output :confirmation
@@ -529,7 +527,7 @@ Note that this switches off automatic *completion* only. If `perform` raises, th
 
 A job you never resolve is not failed for you. When its lease expires the engine hands it out again, without spending a retry or raising an incident, so a job that is never resolved can loop unseen. Make sure every path through your code resolves it.
 
-A stop neither waits for nor hands back a job whose `perform` has returned, so a job still waiting on something else when its worker stops comes back after its `job_timeout`. Fuller support for resolving jobs outside `perform` comes in a later version.
+A stop neither waits for nor hands back a job whose `perform` has returned, so a job your worker's own process was still going to resolve, from another thread say, comes back after its `job_timeout` when that worker stops. Fuller support for resolving jobs outside `perform` comes in a later version.
 
 #### `description`
 
@@ -652,7 +650,7 @@ bundle exec busybee ProcessOrderWorker ShipOrderWorker NotifyCustomerWorker
 bundle exec busybee --config config/busybee.yml
 ```
 
-The CLI loads your Rails environment automatically (if present), instantiates the named worker classes, and starts processing jobs. It logs to stdout from its first line, until your Rails app's logger takes over (see [Configuration: `logger`](configuration.md#logger)). Press Ctrl-C for a graceful shutdown, or Ctrl-C again to force-quit.
+The CLI loads your Rails environment automatically (if present; see [Running Without Rails](#running-without-rails) otherwise), instantiates the named worker classes, and starts processing jobs. It logs to stdout from its first line, until your Rails app's logger takes over (see [Configuration: `logger`](configuration.md#logger)). Press Ctrl-C for a graceful shutdown, or Ctrl-C again to force-quit.
 
 If you've used [Racecar](https://github.com/zendesk/racecar) to run Kafka consumers, this pattern should be familiar: one executable, one or more handler classes, and a long-running process that connects to the messaging infrastructure and dispatches work.
 
@@ -731,7 +729,7 @@ bundle exec ruby -r ./workers.rb -S busybee ProcessOrderWorker ShipOrderWorker
 
 `-S busybee` runs the `busybee` command your bundle installed, so every flag in the [CLI Reference](#cli-reference) works as usual, `--config` included.
 
-If your bundle includes Rails, though this is not a Rails app, also set an env var to skip loading it:
+If your bundle includes Rails, the CLI loads it and then looks for `./config/environment.rb`, carrying on without Rails when there isn't one. To skip Rails altogether, as when the directory has a `config/environment.rb` that isn't a Rails app's, set an env var:
 
 ```bash
 BUSYBEE_SKIP_RAILS=1 bundle exec ruby -r ./workers.rb -S busybee ProcessOrderWorker ShipOrderWorker
