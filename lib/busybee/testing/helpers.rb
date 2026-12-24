@@ -2,6 +2,7 @@
 
 require "grpc"
 
+require "busybee/client/process_operations"
 require "busybee/durations"
 require "busybee/grpc"
 require "busybee/serialization"
@@ -39,7 +40,7 @@ module Busybee
       # By default, deploys the BPMN file as-is using its original process ID.
       # Optionally, you can uniquify the process ID for test isolation.
       #
-      # @param path [String] path to BPMN file
+      # @param path [String] path to BPMN file, named .bpmn or .xml (else ArgumentError)
       # @param uniquify [nil, true, String] uniquification behavior:
       #   - nil (default): deploy as-is with original process ID
       #   - true: auto-generate unique process ID like "test-process-abc123"
@@ -60,6 +61,7 @@ module Busybee
       #   result = deploy_process("path/to/process.bpmn", uniquify: "my-test-process")
       #   result[:process_id] #=> "my-test-process"
       def deploy_process(path, uniquify: nil)
+        Busybee::Client::ProcessOperations.require_bpmn_path!(path)
         if uniquify
           process_id = uniquify == true ? Busybee::Testing::Helpers.unique_process_id : uniquify
           bpmn_content = Busybee::Testing::Helpers.bpmn_with_unique_id(path, process_id)
