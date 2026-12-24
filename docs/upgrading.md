@@ -70,10 +70,6 @@ In Rails, the old `config.x.busybee` keys log a warning naming the new key, and 
 
 `backpressure_delay` now takes only a positive duration. In specs that skipped the backpressure wait with `0`, use `1`.
 
-#### `config.x.busybee` Belongs in `config/application.rb` or an Environment File
-
-The Railtie reads `config.x.busybee` while Rails boots, before your app's initializers run. Set it in `config/application.rb` or `config/environments/*.rb`; in an initializer, call `Busybee.configure` (see [Configuration: Separate Initializer](configuration.md#separate-initializer)).
-
 #### Accepted Values Moved to `Busybee::Configure`
 
 `Busybee::VALID_*`, `Busybee::RuntimeConfig::VALID_*` and `Busybee::Worker::Configuration::VALID_WORKER_MODES` are now `Busybee::Configure::VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS` and `VALID_WORKER_MODES`, and every value in them is a Symbol.

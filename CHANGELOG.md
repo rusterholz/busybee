@@ -47,19 +47,19 @@ Lifecycle hooks for jobs, workers and gRPC calls, with testing helpers to match,
 
 ### Bug Fixes:
 
-- **Failed Jobs Honor Their BPMN Retries** – A job failed from `perform`, by `fail!` or by the testing helper `and_fail` comes back until its BPMN `retries` run out, instead of raising an incident on the first failure
-- **Hybrid Workers Pick Up Jobs That Come Back** – Hybrid workers poll for their whole run, backing off up to `max_poll_backoff` when idle, so they still get a job whose lease lapsed, which Camunda 8.8.15 and later hand only to a poll
-- **Workers Ride Out Gateway Backpressure** – `RESOURCE_EXHAUSTED` makes a polling or hybrid worker back off and retry instead of crashing it and its siblings
-- **Every Delay and Batch Matches What You Configured** – `backpressure_delay` waits milliseconds, not seconds, and `fail_job_backoff`, a `Duration` of any length and `Busybee.default_max_jobs` take effect as set
-- **A Deploy's Shutdown Stays Graceful** – An error during a stop is logged instead of raised as a crash, and a job that lands as the stop begins is handed back instead of waiting out its `job_timeout`
-- **A Worker That Can't Go On Takes Its Process Down** – In a multi-worker process it stops its siblings too, so your orchestrator replaces the process
-- **`shutdown_on` Catches the Errors ActiveRecord Wraps** – An error matches through its `cause` chain, so `shutdown_on PG::ConnectionBad` stops the worker whichever ActiveRecord error wraps it
-- **Rails and Environment Settings Apply as Written** – `"false"` turns a toggle off, an empty environment variable counts as unset, and the Railtie works whichever of busybee and Rails is required first
-- **A Bad Setting Stops `busybee` at Start, Saying Why** – A bad config file, flag or YAML value, or a Rails app that fails to boot, is logged and exits with status 1, instead of leaving a worker that polls for nothing
-- **Workflow Specs Check What You Meant** – Job matchers accept a Regexp or any RSpec matcher, and nested `with_process_instance` blocks each clean up their own instance
-- **Credentials and Tokens Work as Documented** – `Credentials::TLS` and its siblings load with `require "busybee"`, and on ActiveSupport 7.0 an OAuth token refreshes by its `expires_in`
-- **Processes Named in Any Language Deploy** – BPMN with umlauts, accents or Modeler's typographic quotes deploys from the client and the testing module
-- **JSON Logs Work on json 3 Without Rails** – A service on ActiveSupport 8.0 or older with json 3 gets its JSON log lines
+- **Failed Jobs Honor Their BPMN Retries** – A failed job comes back until its `retries` run out, instead of going straight to an incident
+- **Hybrid Workers Pick Up Jobs That Come Back** – Hybrid workers keep polling, so they get the lapsed jobs Camunda 8.8.15 and later hand only to a poll
+- **Workers Ride Out Gateway Backpressure** – `RESOURCE_EXHAUSTED` makes a polling or hybrid worker back off and retry instead of crashing
+- **Every Delay and Batch Matches What You Configured** – Including `backpressure_delay`, which waited seconds where you set milliseconds
+- **A Deploy's Shutdown Stays Graceful** – An error during a stop is logged, not raised as a crash, and a job arriving mid-stop is handed back
+- **A Worker That Can't Go On Takes Its Process Down** – Its siblings stop too, so your orchestrator replaces the process
+- **`shutdown_on` Catches the Errors ActiveRecord Wraps** – `shutdown_on PG::ConnectionBad` matches through the error's `cause` chain
+- **Rails and Environment Settings Apply as Written** – `"false"` turns a toggle off, and an empty environment variable counts as unset
+- **A Bad Setting Stops `busybee` at Start, Saying Why** – Instead of leaving a worker that polls for nothing
+- **Workflow Specs Check What You Meant** – Job matchers accept a Regexp or any matcher, and nested `with_process_instance` blocks each clean up their own instance
+- **Credentials and Tokens Work as Documented** – `Credentials::TLS` and its siblings load with `require "busybee"`, and OAuth tokens refresh on time under ActiveSupport 7.0
+- **Processes Named in Any Language Deploy** – Umlauts, accents and Modeler's typographic quotes included
+- **JSON Logs Work on json 3 Without Rails** – On ActiveSupport 8.0 or older
 
 ### Breaking Changes:
 
