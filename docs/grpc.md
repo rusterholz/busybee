@@ -152,6 +152,6 @@ The full list, with every request and response field, is in the gateway's [proto
 
 `DeployProcess` is deprecated in favor of `DeployResource`, which `Client#deploy_process` uses.
 
-The calls the Client does wrap don't expose every request field either. Among those it never sets are job activation's `tenantFilter` and `withLease`, and process creation's `versionTag`, `tags` and `startInstructions`, so `start_instance` always starts an instance at its start event. To tag the instances your app starts, set `tags` in a [call hook](hooks.md#changing-the-request-before-its-sent).
+The calls the Client does wrap don't expose every request field either. Among those it never sets are job activation's `tenantFilter` ([Multi-Tenant Clusters](workers.md#multi-tenant-clusters)) and `withLease`, and process creation's `versionTag`, `tags` and `startInstructions`, so `start_instance` always starts an instance at its start event. To tag the instances your app starts, set `tags` in a [call hook](hooks.md#changing-the-request-before-its-sent).
 
 Because busybee never asks for a lease, it never sees a leased job. Once another worker, such as a Java client with leasing turned on, has [leased](https://docs.camunda.io/docs/components/concepts/job-workers/) a job, Zeebe serves it only to leasing workers, and busybee's polls and streams skip it without an error. Run either leasing or busybee workers for a job type, not both: a job leased while a mixed fleet runs stays out of busybee's reach.

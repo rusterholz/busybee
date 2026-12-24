@@ -913,7 +913,7 @@ end
 
 The demo app's recorder uses this exact fold to keep its per-job records accurate for asynchronously-resolved jobs. A first-class resolution hook is planned alongside broader async-worker support in a future version; until then, `after_call` on the three resolution RPCs is the reliable signal.
 
-**Nothing gets in your way here.** Your background thread can complete the job whenever it finishes, including while the runner is still working through `on_job_executed` for that same job, and it will land. One thing to know if you also register `after_perform`: it fires as soon as `perform` returns, while your hand-off is still in flight, so the job it hands you is still `:ready`. Don't resolve a job from `after_perform` for a job type you resolve asynchronously: the two are racing for the same job. `on_job_executed` fires as always, at the moment the runner lets go, which may be before your resolution lands.
+A resolution from another thread lands whenever it's made, even while the runner is still working through `on_job_executed` for that same job. If you also register `after_perform`, it fires as soon as `perform` returns, so the job it hands you may still be `:ready`. Don't resolve a job from `after_perform` for a job type you resolve later: the two are racing for the same job. `on_job_executed` fires as always, at the moment the runner lets go, which may be before your resolution lands.
 
 ## Testing Your Hooks
 

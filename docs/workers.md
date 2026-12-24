@@ -6,6 +6,11 @@ If you've used Sidekiq (or similar frameworks) to build background jobs, this pa
 - Background jobs in Sidekiq are always running in the same application that invokes them and defines them, while [Workers](https://docs.camunda.io/docs/components/concepts/job-workers/) in an orchestrated system are still running in the application that defines them, but they are always being invoked externally, by an instance of one of those business processes that is running in the central workflow engine.
 - Background jobs work by side effects only (that is, the return value of `perform` in a Sidekiq job does not matter), but in a Worker both side effects and return values matter. The return values become part of the context of the running business process instance. This allows other downstream workers to consume those values, and also allows the workflow to make flow control decisions based on them.
 
+A few habits from writing Sidekiq jobs lead you astray here:
+- **Not yielding doesn't skip a job.** A busybee job belongs to a process instance that's waiting for it to resolve, so there's no doing nothing: an around-hook that returns without calling `perform.call` gets a warning, and the job runs anyway. To skip the work, resolve the job instead, with the outputs the worker requires: return early from `perform`, or `complete!` it from a `before_perform` hook ([Short-Circuiting a Job](hooks.md#short-circuiting-a-job)).
+- **Only a `StandardError` fails a job.** When `perform` raises any other error, such as a `NotImplementedError` or a `LoadError`, the worker process stops, and the job comes back once its `job_timeout` lapses, without spending a retry ([Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
+- **Settings aren't inherited.** A worker subclass doesn't inherit its parent's DSL settings; share them through a module ([DSL Quick Reference](#dsl-quick-reference)).
+
 Busybee is built around a workflow engine named [Zeebe](https://docs.camunda.io/docs/components/zeebe/zeebe-overview/), which is available in either self-hosted form or as a hosted/SaaS product from [Camunda](https://camunda.com/). The workflow definition format used by Zeebe and Camunda, and therefore what Busybee supports, is called [BPMN](https://docs.camunda.io/docs/components/modeler/bpmn/bpmn-primer/).
 
 > For a working example of workers in a multi-domain system, see the [Dropship Co. demo app](../spec/demo/README.md), which uses busybee workers to orchestrate order fulfillment across isolated warehousing, logistics, and delivery domains.
@@ -23,9 +28,11 @@ Busybee is built around a workflow engine named [Zeebe](https://docs.camunda.io/
   - [CLI Quick Start](#cli-quick-start)
   - [CLI Reference](#cli-reference)
   - [Rails Integration](#rails-integration)
+  - [Running Without Rails](#running-without-rails)
   - [Signal Handling](#signal-handling)
   - [Worker Modes](#worker-modes)
   - [Multiple Workers in One Process](#multiple-workers-in-one-process)
+  - [Multi-Tenant Clusters](#multi-tenant-clusters)
   - [YAML Configuration](#yaml-configuration)
   - [Configuration Precedence](#configuration-precedence)
 - [Message Correlation](#message-correlation)
@@ -516,27 +523,13 @@ Note that, while JSON and FEEL support array and object types, this version of b
 
 Controls whether Busybee automatically completes the job when `perform` returns without raising. Default: `true`.
 
-Set to `false` when your worker needs to manage the job lifecycle manually (for example, when completion depends on a conditional branch, or when using async patterns):
-
-```ruby
-class PickAndPackWorker < Busybee::Worker
-  complete_job_on_success false
-
-  def perform
-    delay = calculate_delay
-
-    Concurrent::Promises.future { simulate_packing(job, delay) }
-      .then { complete! }
-      .rescue { |err| fail!(err) }
-  end
-end
-```
-
-> See the [Dropship Co. demo app's simulation workers](../spec/demo/app/workers/sim/) for a full example of this pattern.
+Set it to `false` for a job something else resolves: another process, say, or a webhook that later calls [`Client#complete_job`](client.md#complete_job) with the job's key.
 
 Note that this switches off automatic *completion* only. If `perform` raises, the job is still failed and reported. Whatever `perform` returns, a Hash included, isn't the job's result: `job.result` stays nil until your `complete!`, which sends its own variables.
 
 A job you never resolve is not failed for you. When its lease expires the engine hands it out again, without spending a retry or raising an incident, so a job that is never resolved can loop unseen. Make sure every path through your code resolves it.
+
+A stop neither waits for nor hands back a job whose `perform` has returned, so a job still waiting on something else when its worker stops comes back after its `job_timeout`. Fuller support for resolving jobs outside `perform` comes in a later version.
 
 #### `description`
 
@@ -702,13 +695,7 @@ If your app fails to boot, the CLI stops: it logs why (through your app's logger
 E, [2026-10-21T12:00:00.000000 #4242] ERROR -- : [busybee] Failed to load Rails environment in /srv/app; set BUSYBEE_SKIP_RAILS=1 if this is not a Rails app (KeyError: key not found: "DATABASE_URL")
 ```
 
-If this is not a Rails app, though your bundle includes Rails, set an env var to skip loading it:
-
-```bash
-BUSYBEE_SKIP_RAILS=1 bundle exec busybee MyWorker
-```
-
-(This one can't be set through Rails configuration, since the CLI decides whether to load Rails before that configuration exists.)
+If this is not a Rails app, though your bundle includes Rails, see [Running Without Rails](#running-without-rails).
 
 #### Each Job in Its Own Unit of Work
 
@@ -726,6 +713,33 @@ config.on_worker_shutdown(reason: :unhealthy) do |worker|
   Rails.error.report(worker.error, handled: true, context: worker.logging_context)
 end
 ```
+
+### Running Without Rails
+
+Outside Rails, the CLI finds your worker classes by name but doesn't load the files that define them. Load them with Ruby's `-r` flag, from a file that requires busybee and then your workers:
+
+```ruby
+# workers.rb
+require "busybee"
+require_relative "workers/process_order_worker"
+require_relative "workers/ship_order_worker"
+```
+
+```bash
+bundle exec ruby -r ./workers.rb -S busybee ProcessOrderWorker ShipOrderWorker
+```
+
+`-S busybee` runs the `busybee` command your bundle installed, so every flag in the [CLI Reference](#cli-reference) works as usual, `--config` included.
+
+If your bundle includes Rails, though this is not a Rails app, also set an env var to skip loading it:
+
+```bash
+BUSYBEE_SKIP_RAILS=1 bundle exec ruby -r ./workers.rb -S busybee ProcessOrderWorker ShipOrderWorker
+```
+
+(`BUSYBEE_SKIP_RAILS` can't be set through Rails configuration, since the CLI decides whether to load Rails before that configuration exists.)
+
+> A `--require` flag, for loading your workers file from the `busybee` command itself, is planned for a future version.
 
 ### Signal Handling
 
@@ -887,6 +901,12 @@ Worth knowing when planning capacity: with one poison worker class deployed acro
 #### Database Connections
 
 When running multiple workers, ensure your database connection pool is large enough to support one connection for each worker. Busybee logs an error at startup if the ActiveRecord pool size is smaller than the number of workers.
+
+### Multi-Tenant Clusters
+
+Workers fetch jobs without naming a tenant, which is what a cluster without multi-tenancy expects. On a cluster with multi-tenancy enabled, the gateway refuses those requests, and the worker stops at its first fetch with reason [`gateway_error`](hooks.md#stop-reasons). `Client#with_each_job` and `open_job_stream` fetch the same way. The `tenant_id:` that `deploy_process`, `start_instance`, `publish_message` and `broadcast_signal` accept doesn't change this.
+
+> Worker support for multi-tenant clusters is planned for a future version.
 
 ### YAML Configuration
 

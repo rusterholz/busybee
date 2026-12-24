@@ -52,7 +52,7 @@ Upgrading from v0.3? See **[Upgrading Busybee &rarr;](docs/upgrading.md)**.
 
 ### Worker Pattern Framework (available now!)
 
-Define job handlers as Ruby classes. Busybee manages the process lifecycle, the connection to Camunda Cloud, and requesting jobs from Zeebe. If you've used Sidekiq to build background jobs, this should feel very familiar.
+Define job handlers as Ruby classes. Busybee manages the process lifecycle, the connection to Camunda Cloud, and requesting jobs from Zeebe. If you've used Sidekiq to build background jobs, this should feel [very familiar](docs/workers.md).
 
 ```ruby
 class ProcessOrderWorker < Busybee::Worker
