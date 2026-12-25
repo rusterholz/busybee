@@ -255,7 +255,7 @@ I, [2026-10-23T09:11:18.445412 #92579]  INFO -- : [busybee] Stopped OkWorker bef
 
 **A failure the engine never hears about spends nothing.** When the report itself can't reach the engine, or the process dies mid-job, the job comes back once its `job_timeout` lapses, with its retries untouched. So a network outage across many jobs leaves their retries intact, while isolated hiccups spend them one at a time.
 
-**A job handed back during a graceful stop keeps its retries**: it was never attempted. The job whose error matched [`shutdown_on`](workers.md#shutdown-handling) is the exception: it is reported as failed first, and spends a retry.
+**A job handed back during a graceful stop keeps its retries**: it was never attempted. One with none left goes back with one, so a handback never results in an incident. The job whose error matched [`shutdown_on`](workers.md#shutdown-handling) is the exception: it is reported as failed first, and spends a retry.
 
 **A poison pill crash-loops without an incident.** An error other than a `StandardError` or a `Shutdown` raised by `perform`, such as a `NotImplementedError`, a `LoadError` or a `SystemStackError`, is never reported as the job's failure. The worker stops with reason `crash`, the process exits with status 1, and the job comes back once its `job_timeout` lapses, retries untouched:
 

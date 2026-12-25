@@ -287,7 +287,7 @@ sequenceDiagram
     alt a stop reached the job first
         rect rgba(230, 120, 30, 0.12)
             Note over E,P: Handed Back: nothing runs
-            B->>E: hand the job back, retries untouched
+            B->>E: hand the job back, retries kept
             B->>H: on_job_not_executed
         end
     else the job runs
@@ -463,7 +463,7 @@ config.on_job_not_executed { Gauge.decrement(:in_flight) }
 
 On a streaming or hybrid worker, a job from the stream runs its `on_job_activated` on the thread reading the stream, so a stop can reach the job before that hook returns. When a stopping worker's [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) runs out with a job still there, the worker hands it back itself and fires its `on_job_not_executed` on its own thread, which can overlap the `on_job_activated` still running. Each fires once. The order holds too, `on_job_activated` starting first, unless the stream reader spent the whole timeout in busybee's own brief work between receiving the job and starting that hook, which only something like a log write that hangs could cause; then `on_job_not_executed` can start first.
 
-**The engine sees a handback as a failure report.** busybee returns the job with a `fail_job` call carrying the message `Worker shutting down`, its retry count untouched, and the worker's [`fail_job_backoff`](workers.md#fail_job_backoff) (5 seconds by default), so the engine records a failed job and offers it again once that backoff has passed. A job activated with no retries left goes to an incident instead, with the message `Worker shutting down`. Your call hooks see `rpc: :fail_job` like any other failure report. On busybee's side nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
+**The engine sees a handback as a failure report.** busybee returns the job with a `fail_job` call carrying the message `Worker shutting down`, its retry count untouched, and the worker's [`fail_job_backoff`](workers.md#fail_job_backoff) (5 seconds by default), so the engine records a failed job and offers it again once that backoff has passed. A job activated with no retries left goes back with one, since a task's `retries` [counts attempts](workers.md#automatic-failure-error-handling). Your call hooks see `rpc: :fail_job` like any other failure report. On busybee's side nothing was attempted, so `job.status` is still `:ready` and `job.error` is `nil`. If the handback call itself couldn't reach the engine, the job goes back the slower way instead, when its activation times out; you can tell which happened by reading `job.worker_status.error`, because a failure there belongs to the shutting-down worker rather than to the job.
 
 **Two shutdowns skip the handback, and may skip hooks.** In both, jobs that were activated but not yet started return to the engine only when their activation times out, and busybee may skip hooks of any kind, closing hooks included, rather than run more code in that state. Don't count on a particular hook firing then:
 

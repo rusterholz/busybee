@@ -76,10 +76,11 @@ module Busybee
 
       # Calls Client#fail_job directly: a handback is not a failure, so nothing is
       # resolved and status stays :ready, never the :failed of a job that ran and lost.
+      # At least one retry, which the engine needs to offer the job again.
       def return_job_unworked(job)
         Client::Call.with_job(job) do
           @client.fail_job(job.key, "Worker shutting down",
-                           retries: job.retries, backoff: @runtime_config.fail_job_backoff)
+                           retries: [job.retries, 1].max, backoff: @runtime_config.fail_job_backoff)
         end
       end
     end

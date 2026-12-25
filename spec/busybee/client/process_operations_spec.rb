@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "fileutils"
+require "tmpdir"
+
 RSpec.describe Busybee::Client::ProcessOperations do
   let(:client) { Busybee::Client.new(insecure: true, cluster_address: "localhost:26500") }
   let(:stub) { instance_double(Busybee::GRPC::Gateway::Stub) }
@@ -67,6 +70,29 @@ RSpec.describe Busybee::Client::ProcessOperations do
 
       expect(stub).to have_received(:deploy_resource).
         with(having_attributes(resources: [having_attributes(content: File.binread(non_ascii_path))]))
+    end
+
+    it "refuses the whole call, sending nothing, when any path isn't named as BPMN" do
+      allow(stub).to receive(:deploy_resource)
+
+      %w[rules.dmn form.form order.BPMN order].each do |other|
+        expect { client.deploy_process(simple_process_path, other) }.
+          to raise_error(ArgumentError, "deploy_process deploys BPMN files only (.bpmn or .xml): #{other}")
+      end
+      expect(stub).not_to have_received(:deploy_resource)
+    end
+
+    it "deploys a BPMN file named .xml, as the engine accepts" do
+      allow(stub).to receive(:deploy_resource).and_return(double(deployments: []))
+
+      Dir.mktmpdir do |dir|
+        xml_path = File.join(dir, "simple_process.bpmn20.xml")
+        FileUtils.cp(simple_process_path, xml_path)
+        client.deploy_process(xml_path)
+      end
+
+      expect(stub).to have_received(:deploy_resource).
+        with(having_attributes(resources: [having_attributes(name: "simple_process.bpmn20.xml")]))
     end
 
     it "wraps GRPC errors in Busybee::GRPC::Error" do

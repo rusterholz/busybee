@@ -117,7 +117,7 @@ The defaults assume a job the engine produces in well under a second. Pass `time
 Deploys a BPMN file to Zeebe.
 
 **Parameters:**
-- `path` (String) - Path to BPMN file
+- `path` (String) - Path to BPMN file, named `.bpmn` or `.xml`; any other path raises `ArgumentError` before anything is deployed
 - `uniquify` (nil, true, String) - Uniquification strategy:
   - `nil` (default) - Deploy with original process ID from BPMN
   - `true` - Auto-generate unique process ID like `test-process-abc123`
@@ -798,7 +798,7 @@ A workflow test runs against a real engine, which every example shares and which
 
 ### Jobs From Other Process Instances
 
-Job types are shared by every instance of every process deployed to the engine, and the engine hands out the oldest job of a type first. So inside `with_process_instance`, `activate_job`, `activate_jobs` and `with_activated_job_instance` work only the jobs of the block's own instance. Any other job they're offered, such as one from an instance an interrupted run left behind, or from another test process on the same engine, is handed back to the engine unworked: its retries untouched, and out of reach for a while, so the engine offers the next job of the type. The first job an activation refuses sits out 250 ms (`FOREIGN_JOB_BACKOFF_MS`), the second 500 ms, and so on up to 2 s (`FOREIGN_JOB_MAX_BACKOFF_MS`), and the helper keeps waiting for its own. If none arrives, `NoJobsAvailable` says what was handed back:
+Job types are shared by every instance of every process deployed to the engine, and the engine hands out the oldest job of a type first. So inside `with_process_instance`, `activate_job`, `activate_jobs` and `with_activated_job_instance` work only the jobs of the block's own instance. Any other job they're offered, such as one from an instance an interrupted run left behind, or from another test process on the same engine, is handed back to the engine unworked: its retries untouched (one, if it had none left), and out of reach for a while, so the engine offers the next job of the type. The first job an activation refuses sits out 250 ms (`FOREIGN_JOB_BACKOFF_MS`), the second 500 ms, and so on up to 2 s (`FOREIGN_JOB_MAX_BACKOFF_MS`), and the helper keeps waiting for its own. If none arrives, `NoJobsAvailable` says what was handed back:
 
 ```
 No job of type 'charge-card' available for process instance 2251799813685300. Handed back unworked: 1 job of another process instance (2251799813685291). To accept jobs of instances the example didn't start itself, such as a call activity's, tag it busybee_foreign_jobs: :accept

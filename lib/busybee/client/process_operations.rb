@@ -8,11 +8,27 @@ module Busybee
   class Client
     # Process deployment, instance creation, and cancellation operations.
     module ProcessOperations
+      # The names the engine parses as BPMN; it parses .dmn and .form as their own
+      # kinds and drops any other name without a word.
+      BPMN_SUFFIXES = %w[.bpmn .xml].freeze
+
+      # Both deploy_process methods call this before sending anything, since their
+      # results describe processes only.
+      #
+      # @api private
+      # @raise [ArgumentError] unless path's name ends in one of BPMN_SUFFIXES
+      def self.require_bpmn_path!(path)
+        return if path.to_s.end_with?(*BPMN_SUFFIXES)
+
+        raise ArgumentError, "deploy_process deploys BPMN files only (.bpmn or .xml): #{path}"
+      end
+
       # Deploy one or more BPMN files.
       #
-      # @param paths [Array<String>] Paths to BPMN files
+      # @param paths [Array<String>] Paths to BPMN files, each named .bpmn or .xml
       # @param tenant_id [String, nil] Tenant ID for multi-tenancy
       # @return [Hash{String => Integer}] Map of bpmn_process_id => process_definition_key
+      # @raise [ArgumentError] if any path isn't named .bpmn or .xml; nothing is deployed
       # @raise [Busybee::GRPC::Error] if deployment fails
       #
       # @example Deploy a single file
@@ -24,6 +40,7 @@ module Busybee
       #   # => { "order-fulfillment" => 123, "payment-process" => 456 }
       #
       def deploy_process(*paths, tenant_id: nil)
+        paths.each { |path| ProcessOperations.require_bpmn_path!(path) }
         resources = paths.map do |path|
           Busybee::GRPC::Resource.new(
             name: File.basename(path),

@@ -468,9 +468,9 @@ deploy_process(*paths, tenant_id: nil) → Hash{String => Integer}
 
 **Returns:** A hash mapping each BPMN process ID to its process definition key.
 
-**Raises:** `Errno::ENOENT` if a file doesn't exist; `Busybee::GRPC::Error` if deployment fails (e.g., invalid BPMN syntax).
+**Raises:** `ArgumentError` if a path isn't named `.bpmn` or `.xml`; `Errno::ENOENT` if a file doesn't exist; `Busybee::GRPC::Error` if deployment fails (e.g., invalid BPMN syntax).
 
-**BPMN files only.** A DMN decision or a form among the paths is deployed, and then `deploy_process` raises `NoMethodError` building its result, so the call looks failed though the engine has every resource. Deploy decisions and forms with another tool, such as Camunda Modeler.
+**BPMN files only.** Each path must be named `.bpmn` or `.xml`, the names the engine reads as BPMN. Any other path, such as a DMN decision or a form, raises `ArgumentError` naming it, and nothing in the call is deployed. Deploy decisions and forms with another tool, such as Camunda Modeler.
 
 ```ruby
 # Deploy a single workflow

@@ -36,6 +36,12 @@ RSpec.describe Busybee::Testing::Helpers do
       allow(mock_client).to receive(:deploy_resource).and_return(deploy_response)
     end
 
+    it "refuses a path not named as BPMN, sending nothing" do
+      expect { helper.deploy_process("rules.dmn") }.
+        to raise_error(ArgumentError, "deploy_process deploys BPMN files only (.bpmn or .xml): rules.dmn")
+      expect(mock_client).not_to have_received(:deploy_resource)
+    end
+
     context "when deploying as-is (default)" do
       it "deploys the BPMN file without modification" do
         expect(mock_client).to receive(:deploy_resource) do |request| # rubocop:disable RSpec/MessageSpies

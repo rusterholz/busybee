@@ -29,7 +29,7 @@ Busybee now refuses some values it used to let pass, such as a negative duration
 
 #### Failed Jobs Honor Their BPMN Retries
 
-A failed job now honors the BPMN task's `retries`: when `perform` raises, or your code calls `fail!` without `retries:`, the engine offers the job again until they run out, so `perform` runs again on each attempt. Where a job must not run twice, set the task's retries to `0` in the BPMN model, or pass `retries: 0` to `fail!` (see [Workers: Automatic Failure](workers.md#automatic-failure-error-handling)).
+A failed job now honors the BPMN task's `retries`: when `perform` raises, or your code calls `fail!` without `retries:`, the engine offers the job again until they run out, so `perform` runs again on each attempt. Where a job must not run twice, set the task's retries to `1` in the BPMN model, or pass `retries: 0` to `fail!` (see [Workers: Automatic Failure](workers.md#automatic-failure-error-handling)).
 
 #### Strict Output Validation Is On by Default
 
