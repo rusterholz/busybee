@@ -562,6 +562,19 @@ Updates the job's retry count without completing or failing it.
 job.update_retries(5)
 ```
 
+#### `update_timeout(timeout)`
+
+Changes how long the job stays locked, counted from now, without completing or failing it, and returns the job. It takes a [duration](configuration.md#how-busybee-reads-durations) and checks it as [`Client#update_job_timeout`](client.md#update_job_timeout) does: `nil`, zero, a negative or a non-numeric String raises `ArgumentError` before anything is sent.
+
+**Parameters:**
+- `timeout` (Integer, ActiveSupport::Duration, String) - New lock timeout; a bare number is milliseconds
+
+**Example:**
+
+```ruby
+job.update_timeout(5.minutes)
+```
+
 #### `update_priority(priority)`
 
 Changes the job's priority without completing or failing it, and returns the job. `job.priority` reads the priority the job was activated with. Both need Camunda 8.10+; on an older gateway the update raises `GRPC::Unimplemented` and `priority` reads `0`.
