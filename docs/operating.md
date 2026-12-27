@@ -141,28 +141,49 @@ A graceful stop waits for:
 
 - **The `perform` in progress**, however long it takes.
 - **A polling worker's open request for jobs**, up to its `request_timeout` (60 seconds by default). A polling worker asks the gateway for jobs and waits for an answer, and a stop doesn't cut that wait short.
-- **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and **a streaming or hybrid worker's job stream reader**, all within one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default). See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
-- **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop. Busybee's own work handing jobs back doesn't count toward `shutdown_wait_timeout`; your hooks' time there (`on_job_not_executed`, and any call hooks on the handback) does. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
+- **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`), and **a streaming or hybrid worker's job stream reader**, which it waits for before handing back the jobs in its buffer. See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
+- **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
 
-Once the `perform` in progress has finished, the rest of the stop gets `shutdown_wait_timeout`, not counting busybee's own work handing jobs back. A stop still running when that has passed, a hook that never returns, say, is ended by the `busybee` command: it logs which worker it gave up on, and where, then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers. If one of your hooks catches that exit and is still running 5 seconds later, the process ends without them:
+#### What Counts Toward shutdown_wait_timeout
+
+Once the `perform` in progress, or a polling worker's open request, has finished, the rest of the stop gets one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default). These count toward it:
+
+- Your teardown hooks
+- The wait for the job stream reader
+- Your hooks on a handback: `on_job_not_executed`, and any call hooks on the handback's call
+
+Busybee's own work handing jobs back, its calls to the engine included, doesn't.
+
+At the deadline, a worker still waiting for its stream reader, or for an `on_worker_stop_requested` running on another thread, carries on with its stop without them.
+
+#### When a Stop Runs Past the Deadline
+
+The `busybee` command ends a stop still running once `shutdown_wait_timeout` has passed, because a hook never returns, say. It logs which worker it gave up on, and where:
 
 ```
 W, [2026-12-02T09:20:51.104412 #22170]  WARN -- : [busybee] Abandoning ShipOrderWorker's stop (sigterm) after 20512 ms, still in on_worker_shutdown
 ```
 
-A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line. In a [multi-worker process](workers.md#multiple-workers-in-one-process), each worker's `on_worker_stop_requested` runs in turn, unless that worker is ready to stop first and fires its own, so a slow one delays no other worker's stop. There, every worker stops taking jobs as soon as any worker's stop begins, so each is left with only the `perform` it has in progress. A worker whose own stop is still running past its deadline ends the process even while another worker is in the middle of a `perform`: that `perform` is cut short, and its job comes back once its `job_timeout` lapses. [Sizing](#sizing-the-grace-period) `shutdown_wait_timeout` to your code keeps that from happening.
+It then exits with the status the stop's reason gives (see [Exit Status](#exit-status)), running your `at_exit` handlers. If one of your hooks catches that exit and is still running 5 seconds later, the process ends without them. A stop that busybee ends this way may skip the rest of your teardown hooks and its `Stopped` line.
+
+#### With Several Workers in One Process
+
+In a [multi-worker process](workers.md#multiple-workers-in-one-process):
+
+- **Every worker stops taking jobs as soon as any worker's stop begins**, so each is left with only the `perform` it has in progress.
+- **Each worker's `on_worker_stop_requested` runs in turn**, unless that worker is ready to stop first and fires its own, so a slow one delays no other worker's stop.
+- **A worker whose own stop is still running past its deadline ends the process**, even while another worker is in the middle of a `perform`: that `perform` is cut short, and its job comes back once its `job_timeout` lapses. [Sizing](#sizing-the-grace-period) `shutdown_wait_timeout` to your code keeps that from happening.
 
 ### Sizing the Grace Period
 
-Set your orchestrator's grace period (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks, more with a deep buffer. Size `shutdown_wait_timeout` against your own code: your longest `perform` plus your teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
+Two settings work together:
 
-Keep a streaming or hybrid worker's job buffer small ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and while busybee's own work handing it back doesn't count toward `shutdown_wait_timeout`, your hooks' time there does.
+- **Set `shutdown_wait_timeout`** to cover your longest `perform` plus your slowest worker's teardown hooks. Then a stop never has to cut a `perform` short, even in a multi-worker process where one worker's stop runs past its deadline while another is still working.
+- **Set your orchestrator's grace period** (`terminationGracePeriodSeconds` in Kubernetes, 30 seconds unless you set it) to cover your longest `perform`, plus `shutdown_wait_timeout`, plus a few seconds for handbacks, more with a deep buffer.
 
-A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator's SIGKILL.
+**On a streaming or hybrid worker, keep the job buffer small** ([`buffer_throttle`](workers.md#buffer-throttle) limits how fast it grows): every buffered job is handed back one at a time, and your hooks' time on each counts toward `shutdown_wait_timeout`.
 
-If the orchestrator's SIGKILL arrives first, or a stop does cut a `perform` short, no job is lost. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and a polling or hybrid worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
-
-A polling worker at the default `request_timeout` can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
+**On a polling worker, allow for the open request too.** At the default `request_timeout`, a polling worker can take up to 60 seconds to stop, and its open request comes before the teardown's `shutdown_wait_timeout`. Keep the two together inside your grace period, or use hybrid mode, the default, which doesn't wait on an open request when it stops:
 
 ```yaml
 # config/busybee.yml
@@ -172,6 +193,10 @@ shutdown_wait_timeout: 10000  # 10 for teardown hooks, inside a 30-second grace 
 workers:
   - ShipOrderWorker
 ```
+
+**No job is lost** if the orchestrator's SIGKILL arrives first, or if a stop does cut a `perform` short. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and a polling or hybrid worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
+
+**One kind of hang has no deadline but the SIGKILL.** A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator.
 
 ### A Forced Stop
 
