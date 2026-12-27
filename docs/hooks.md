@@ -40,14 +40,21 @@ You register hooks once at boot, typically in the same `Busybee.configure` block
   - [The Four Moments](#the-four-moments)
   - [Reading Worker::Status](#reading-workerstatus)
   - [Stop Reasons](#stop-reasons)
+  - [When an Error Arrives During a Stop](#when-an-error-arrives-during-a-stop)
 - [Call Hooks](#call-hooks)
   - [Reading the Call](#reading-the-call)
   - [Changing the Request Before It's Sent](#changing-the-request-before-its-sent)
   - [A Call Hook Can't Make a Call](#a-call-hook-cant-make-a-call)
   - [Fetching Is Observed at Dispatch](#fetching-is-observed-at-dispatch)
 - [When Hooks Raise](#when-hooks-raise)
+  - [Declaring the Worker Unhealthy From a Hook](#declaring-the-worker-unhealthy-from-a-hook)
+  - [Raising an Error Your Worker Lists in shutdown_on](#raising-an-error-your-worker-lists-in-shutdown_on)
+  - [Errors Outside StandardError](#errors-outside-standarderror)
+  - [Errors From Hooks That Fire During a Shutdown](#errors-from-hooks-that-fire-during-a-shutdown)
+  - [A Raised Error Stops the Hooks After It](#a-raised-error-stops-the-hooks-after-it)
   - [What the Swallow Doesn't Cover](#what-the-swallow-doesnt-cover)
 - [Keep Hook Bodies Fast](#keep-hook-bodies-fast)
+  - [Where on_worker_stop_requested Runs](#where-on_worker_stop_requested-runs)
 - [Hooks and Threads: Own What You Spawn](#hooks-and-threads-own-what-you-spawn)
   - [The Failure Mode](#the-failure-mode)
   - [The Drain Pattern](#the-drain-pattern)
@@ -602,7 +609,7 @@ A worker process run has four observable moments, in order:
 | Hook | Fires when |
 |------|-----------|
 | `on_worker_started` | the run began; the worker is about to start fetching jobs |
-| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash; fires once per run, on the thread that began the stop, or on the worker's own thread if it is ready to stop first (see [Keep Hook Bodies Fast](#keep-hook-bodies-fast)); `on_worker_stopping`, and any job the worker hands back with its `on_job_not_executed`, wait for it, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout). A stop that lands as the worker is starting may be announced before `on_worker_started` fires |
+| `on_worker_stop_requested` | the worker's stop began, whatever began it: a signal, a health trigger, your code, the gateway ending the stream, or a crash |
 | `on_worker_stopping` | the worker began its shutdown drain: intake is closed and the job in flight has finished; jobs still buffered go back next |
 | `on_worker_shutdown` | the run is over; the closing snapshot carries the final counters, `reason`, and `error` |
 
@@ -636,7 +643,13 @@ sequenceDiagram
     R->>H: on_worker_shutdown
 ```
 
-After a forced `kill!` or an error the process can't recover from, busybee may skip any of them, or let them overlap, to get out fast. Otherwise each fires exactly once, unless the stop is abandoned at `shutdown_wait_timeout`, which skips the ones it hadn't reached (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)). They fire in the order above, except that a stop landing as the worker is starting may fire `on_worker_stop_requested` before `on_worker_started`.
+Each fires exactly once per run, in the order above, except:
+
+- **A stop landing as the worker is starting** may fire `on_worker_stop_requested` before `on_worker_started`.
+- **After a forced `kill!`, or an error the process can't recover from**, busybee may skip any of them, or let them overlap, to get out fast.
+- **A stop abandoned at `shutdown_wait_timeout`** skips the ones it hadn't reached (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
+
+**The rest of the stop waits for `on_worker_stop_requested`.** It fires on the thread that began the stop, or on the worker's own thread if it is ready to stop first. `on_worker_stopping`, and any job the worker hands back with its `on_job_not_executed`, wait for it to finish, for up to [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (see [Where on_worker_stop_requested Runs](#where-on_worker_stop_requested-runs)).
 
 Lifecycle hooks, these and the job hooks alike, are no substitute for logging and operational monitoring, and they aren't guaranteed to fire in every terminal situation.
 
@@ -681,8 +694,6 @@ Two prefix families make coarse filters easy: `reason: /\Asig/` matches every si
 
 **`reason` and `error` are independent axes.** The reason classifies the ending; the error, when present, is the exception involved. An `:unhealthy` stop carries the error that triggered it, and a `:sigterm` stop usually carries none. Don't infer one from the other; read both.
 
-**A graceful stop already under way finishes as one.** Once a stop has begun, while a deploy's SIGTERM is being handled, say, a worker declared unhealthy by `perform` or a hook (a `Busybee::Worker::Shutdown`, or an error matching `shutdown_on`) doesn't turn it into a crash, on any kind of worker. Neither does the gateway failing the worker's fetch or its job stream, nor a hook raising an error other than a `StandardError` or a `Shutdown` on a streaming or hybrid worker's thread reading the job stream, which runs `on_job_activated` and can run `on_worker_stop_requested`. (Any other `StandardError` from a hook is logged and swallowed, as usual.) The worker still finishes the stop it was making. The reason stays the one that started it, the error is logged and reaches `on_worker_shutdown` as `status.error`, and the worker exits without raising it, though the `busybee` command still exits with status 1 when that error is anything other than a `StandardError` or a `Shutdown`. That is one way a `:sigterm` stop can carry an error. An error other than a `StandardError` or a `Shutdown` from `perform`, or from a hook on any other thread, is still raised: it has already cut that stop short.
-
 ```ruby
 # Page only on stops that weren't asked for
 config.on_worker_shutdown(reason: %i[unhealthy gateway_error crash]) do |worker|
@@ -691,6 +702,20 @@ end
 ```
 
 That pages once for every worker that stops this way: a gateway restart, which stops every worker in the fleet with `:gateway_error`, pages once per worker, and a crash-looping process pages again on each restart. Send it through an alerting tool that groups related alerts, or count the stops in a metric and alert on the rate.
+
+### When an Error Arrives During a Stop
+
+**A graceful stop already under way finishes as one.** Once a stop has begun, while a deploy's SIGTERM is being handled, say, none of these turns it into a crash:
+
+- `perform` or a hook declares the worker unhealthy, on any kind of worker, with a `Busybee::Worker::Shutdown` or an error matching `shutdown_on`
+- the gateway fails the worker's fetch or its job stream
+- a hook raises an error other than a `StandardError` or a `Shutdown` on the thread reading a streaming or hybrid worker's job stream, which runs `on_job_activated` and can run `on_worker_stop_requested`
+
+The worker finishes the stop it was making and exits without raising the error. The `reason` stays the one that started the stop, and the error is logged and reaches `on_worker_shutdown` as `status.error`: one way a `:sigterm` stop can carry an error. When that error is anything other than a `StandardError` or a `Shutdown`, the worker [hands nothing back](#stops-that-skip-the-handback) from then on, and the `busybee` command still exits with status 1.
+
+Any other `StandardError` from a hook is logged and swallowed, as usual.
+
+**An error other than a `StandardError` or a `Shutdown` from `perform`, or from a hook on any other thread, is still raised:** it has already cut that stop short.
 
 ## Call Hooks
 
@@ -831,33 +856,64 @@ What happens when a hook itself raises an error depends on the hook's character:
 
 | Hooks | An error raised in the hook… |
 |-------|------------------------------|
-| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check). On a job already settled, by automatic completion say, it's logged instead, and kept as `job.error` if the job carries none, with the job left as it is. Two exceptions: from `around_perform` over an error `perform` raised, it doesn't replace that one ([Rescuing an Error From perform.call](#rescuing-an-error-from-performcall)); from `after_perform` while the worker is already stopping on what was raised before it, by `perform`, the other two or automatic completion, it's logged |
+| `before_perform`, `around_perform`, `after_perform` | **propagates**: the job takes the same path as an error raised by `perform` itself (automatic failure, `shutdown_on` check), with the exceptions below |
 | `before_call` | **propagates**: the client call never happens; the caller sees the error |
 | `on_job_*`, `around_job_execution`, `on_worker_*`, `around_call`, `after_call` | is **logged and swallowed**: one misbehaving observer can't break job processing, other hooks, or shutdown |
 
 Every swallowed error is logged with its class, message, and origin, so a broken hook is visible without being fatal.
 
-The swallow covers `StandardError`, which is every error you would normally raise or rescue. It does not cover the rest of Ruby's exception hierarchy: a `NoMemoryError` or a `SystemStackError` from an observation hook propagates like any other, and one that reaches `around_job_execution` or `around_call` middleware from `perform.call` or `continue.call` leaves it even if the middleware rescues it, and whatever the middleware raises over it is logged. From `on_job_not_executed` and the three moments of a worker's shutdown, an error other than a `StandardError` or a `Shutdown` first tells every worker in the process to exit immediately, then crashes the process (below).
+An error propagating from a perform hook doesn't always fail the job:
 
-Two exceptions to the swallowing:
+- **On a job already settled**, by automatic completion say, it's logged instead, and kept as `job.error` if the job carries none, with the job left as it is.
+- **From `around_perform`, over an error `perform` raised**, it doesn't replace that one (see [Rescuing an Error From perform.call](#rescuing-an-error-from-performcall)).
+- **From `after_perform`, while the worker is already stopping** on an error raised before it, it's only logged (see [The after_perform Hook](#the-after_perform-hook)).
 
-- **In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. An ordinary `rescue` in your code, around a client call say, doesn't stop it, and neither does `around_job_execution` or `around_call` middleware that rescues it from `perform.call` or `continue.call`: it leaves the hook anyway. A `Shutdown` or an ordinary error that middleware raises over it is logged, and the first goes on; an error of yours that ends the process unwinds as itself. A worker already shutting down finishes the stop it was making instead (below). Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
+On a running worker, the swallowing has three exceptions, each covered below: a [`Shutdown`](#declaring-the-worker-unhealthy-from-a-hook), an error matching [`shutdown_on`](#raising-an-error-your-worker-lists-in-shutdown_on), and an error [outside `StandardError`](#errors-outside-standarderror).
 
-  ```ruby
-  config.on_job_activated do |job|
-    raise Busybee::Worker::Shutdown, "read replica has fallen too far behind" if Replica.lagging?
-  end
-  ```
+### Declaring the Worker Unhealthy From a Hook
 
-  Once the job at hand has started, a `Shutdown` no longer hands it back. Raised from `before_perform` or `around_perform` against a job still unresolved, it fails the job as an error from `perform` would.
+**In a worker, `Busybee::Worker::Shutdown` always ends the process gracefully**, raised from any hook, the observing ones included: the worker stops as `unhealthy`, hands back the jobs it hadn't started, and the process exits. Raising it is the supported way for a hook to declare the worker unhealthy, and it doesn't need an error to have happened first:
 
-- **Errors matching `shutdown_on` escalate to a graceful shutdown**, from any hook: a hook that detects a dead database connection gets the same treatment as a `perform` that does. The demo app uses exactly this to simulate rolling restarts from an `around_perform` hook.
+```ruby
+config.on_job_activated do |job|
+  raise Busybee::Worker::Shutdown, "read replica has fallen too far behind" if Replica.lagging?
+end
+```
 
-  Escalation reads the *worker's* `shutdown_on` list plus the gem-wide [`Busybee.shutdown_on_errors`](configuration.md#shutdown_on_errors). Call hooks have no worker to read (a client call can be made from a web request or a background job, where "shut this worker down" means nothing), so `before_call`, `around_call`, and `after_call` themselves escalate only the gem-wide list. An error from `before_call` still reaches the caller, though, so on a call your `perform` makes, or one busybee makes to complete or fail the job, it then meets the worker's `shutdown_on` like any other error there. Put an error class in `Busybee.shutdown_on_errors` if you want it to escalate from anywhere.
+**Once the job at hand has started, a `Shutdown` no longer hands it back.** Raised from `before_perform` or `around_perform` against a job still unresolved, it fails the job as an error from `perform` would.
+
+**Rescuing it doesn't stop it.** An ordinary `rescue` in your code, around a client call say, lets it through, and when `around_job_execution` or `around_call` middleware rescues it from `perform.call` or `continue.call`, it leaves the hook anyway. A `Shutdown` or an ordinary error that middleware raises over it is logged, and the first goes on; an error of yours that ends the process unwinds as itself.
+
+A worker already shutting down finishes the stop it was making instead (see [When an Error Arrives During a Stop](#when-an-error-arrives-during-a-stop)).
+
+### Raising an Error Your Worker Lists in shutdown_on
+
+**Errors matching `shutdown_on` escalate to a graceful shutdown**, from any hook: a hook that detects a dead database connection gets the same treatment as a `perform` that does. The demo app uses exactly this to simulate rolling restarts from an `around_perform` hook.
+
+Which list applies depends on the hook:
+
+- **Job and worker hooks** read the *worker's* `shutdown_on` list plus the gem-wide [`Busybee.shutdown_on_errors`](configuration.md#shutdown_on_errors).
+- **Call hooks** themselves escalate only the gem-wide list. They have no worker to read: a client call can be made from a web request or a background job, where "shut this worker down" means nothing.
+
+An error from `before_call` still reaches the caller, though, so on a call your `perform` makes, or one busybee makes to complete or fail the job, it then meets the worker's `shutdown_on` like any other error there. Put an error class in `Busybee.shutdown_on_errors` if you want it to escalate from anywhere.
 
 **Don't rescue `Busybee::Worker::Shutdown`, or an error your worker lists in `shutdown_on`, in your hooks.** They exist to take the process out of service so your orchestrator can replace it. When a database moves to a new address, say, every existing connection pool stays broken while a fresh process connects fine, and `shutdown_on PG::ConnectionBad` turns that into a clean restart.
 
-**Both exceptions stop applying once the worker is already shutting down.** `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown` all fire during teardown, where a `Shutdown` and a `shutdown_on` match are logged and swallowed like any other hook error, and handed to `on_worker_shutdown` as `status.error` when the exception the worker is actually exiting on isn't already there. The rest of the shutdown still runs: the drain that hands jobs back, the moments after it, and the worker's own record of having stopped. An error other than a `StandardError` or a `Shutdown`, such as a `NoMemoryError`, is different. It tells every worker in the process to exit immediately, as that error does anywhere, then propagates from the thread the hook ran on, crashing the process and taking the rest of that worker's shutdown with it. The exception is `on_worker_stop_requested` on a streaming or hybrid worker's stream reader, which hands it to `on_worker_shutdown` instead (see [Stop Reasons](#stop-reasons)). `on_worker_started` is unaffected: an escalation there still aborts the start.
+### Errors Outside StandardError
+
+**The swallow covers `StandardError`**, which is every error you would normally raise or rescue. It does not cover the rest of Ruby's exception hierarchy: a `NoMemoryError` or a `SystemStackError` from an observation hook propagates like any other. One that reaches `around_job_execution` or `around_call` middleware from `perform.call` or `continue.call` leaves it even if the middleware rescues it, and whatever the middleware raises over it is logged.
+
+**During a shutdown, such an error crashes the process.** From `on_job_not_executed`, `on_worker_stop_requested`, `on_worker_stopping` or `on_worker_shutdown`, an error other than a `StandardError` or a `Shutdown` first tells every worker in the process to exit immediately, as that error does anywhere. It then propagates from the thread the hook ran on, taking the rest of that worker's shutdown with it. The exception is `on_worker_stop_requested` on a streaming or hybrid worker's stream reader, which hands the error to `on_worker_shutdown` instead (see [When an Error Arrives During a Stop](#when-an-error-arrives-during-a-stop)).
+
+### Errors From Hooks That Fire During a Shutdown
+
+**Once the worker is already shutting down, a `Shutdown` or a `shutdown_on` match is logged and swallowed** like any other hook error. That covers `on_worker_stop_requested`, `on_worker_stopping` and `on_worker_shutdown`, which all fire during teardown. The error is handed to `on_worker_shutdown` as `status.error` when the exception the worker is actually exiting on isn't already there.
+
+The rest of the shutdown still runs: the drain that hands jobs back, the moments after it, and the worker's own record of having stopped.
+
+`on_worker_started` is unaffected: an escalation there still aborts the start.
+
+### A Raised Error Stops the Hooks After It
 
 **An escalation ends that moment's run.** Hooks registered for the same moment run in registration order, and one that escalates, or raises anything that propagates, stops the ones after it from firing at all. If you rely on an observer seeing every event, don't register it behind a hook that might declare the worker unhealthy. A `before_perform` hook that [resolves the job](#short-circuiting-a-job) ends its moment's run the same way.
 
@@ -890,7 +946,7 @@ end
 
 `on_job_executed` fires for every job the worker ran, whatever became of it, and `job.status` and `job.error` say what that was, so you branch on the outcome rather than on catching something. The other nouns work the same way: `after_call` reads `call.status` and `call.error`, and the `on_worker_*` hooks read `status.reason` and `status.error`.
 
-None of this argues against rescuing inside a hook's *own* logic. If your telemetry client can fail, rescue it, report it, and re-raise: that is your code and your error. The rule is about rescuing the descent, not about rescuing in hooks.
+Rescuing inside a hook's *own* logic is fine. If your telemetry client can fail, rescue it, report it, and re-raise: that is your code and your error. The rule is about rescuing the descent, not about rescuing in hooks.
 
 ## Keep Hook Bodies Fast
 
@@ -899,8 +955,14 @@ Every hook runs synchronously, in the middle of something. A body that takes *t*
 - **Perform hooks** spend *t* inside the job's lock. Enough of it and the job outlives its `job_timeout`, the engine decides the worker is gone, and the same job gets handed to somebody else while your worker is still busy with it. This is the one that costs correctness rather than throughput.
 - **Call hooks** pay *t* on every one of busybee's client calls, including the long-poll that fetches work, and `around_call` pays it **per attempt**, so a retried call pays twice.
 - **Job hooks** pay *t* per job. `on_job_activated` is worse than it looks on a buffered worker: it fires on the pump thread, so a slow one throttles everything coming off the stream, not just its own job.
-- **Worker hooks** are once per worker per run, except under [`Multi`](workers.md#multiple-workers-in-one-process). There, a stop signal stops every worker from taking jobs and fires each worker's `on_worker_stop_requested` in turn, on one thread; a worker ready to stop before its turn comes fires its own on its own thread instead, possibly a moment before the other workers have stopped taking jobs, so a slow `on_worker_stop_requested` delays no other worker's. **If you have slow teardown work, put it in `on_worker_stopping` instead**, which always runs on each worker's own thread and so runs concurrently across children. A worker waits for an `on_worker_stop_requested` running on another thread before handing back a job or firing `on_worker_stopping`, for no longer than [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default); one that runs longer overlaps the moments after it. All of a worker's teardown hooks share that one `shutdown_wait_timeout`, and the `busybee` command ends a stop still running past it.
-- **Handing jobs back shares your orchestrator's window; only your hooks there spend that budget.** Between `on_worker_stopping` and `on_worker_shutdown`, a worker hands each job it never started back to the engine, one call at a time, and those calls carry no deadline: a gateway that is slow to answer stretches the shutdown call by call. Busybee's own work there doesn't count toward `shutdown_wait_timeout`; your `on_job_not_executed`, and any call hooks on the handback, do.
+- **Worker hooks** pay *t* once per worker per run, but all of a worker's teardown hooks share one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default), and the `busybee` command ends a stop still running past it. **If you have slow teardown work, put it in `on_worker_stopping`**, not `on_worker_stop_requested`: it always runs on each worker's own thread, so several workers in one process run theirs concurrently.
+- **Hooks on a handback** pay *t* per job handed back: your `on_job_not_executed`, and any call hooks on the `fail_job` call, count toward `shutdown_wait_timeout`. Busybee's own work there doesn't, but its calls carry no deadline and go one at a time, so a gateway that is slow to answer still uses up your orchestrator's grace period (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
+
+### Where on_worker_stop_requested Runs
+
+The rest of a worker's stop [waits for this hook](#the-four-moments), for no longer than `shutdown_wait_timeout`. One that runs longer, on another thread than the worker's own, overlaps the moments after it.
+
+With [several workers in one process](workers.md#multiple-workers-in-one-process), a stop signal stops every worker from taking jobs, then fires each worker's `on_worker_stop_requested` in turn, on one thread. A worker ready to stop before its turn comes fires its own on its own thread instead, possibly a moment before the other workers have stopped taking jobs. So a slow `on_worker_stop_requested` delays no other worker's stop.
 
 ## Hooks and Threads: Own What You Spawn
 
