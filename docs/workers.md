@@ -893,7 +893,9 @@ streaming buffer: true, buffer_throttle: 5.0  # 5ms delay between accepting each
 | `0` | Minimal possible throttling (see Sleep Granularity, below) | ~200k - ~1M jobs/sec |
 | `0.1` - `10` (ms) | Practical range for stable throttling | Up to 10,000 jobs/sec |
 
-Note that `buffer_throttle` is not a panacea. If your system is generating jobs at a faster rate than your worker can process them, enabling throttling **alone** will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for). The _true_ solution to the problem of having too many jobs is to add additional capacity by scaling your worker horizontally, adding more replicas. Scaling vertically adds less: more memory gives the buffer room to grow but works no job sooner, and a faster CPU speeds up only a CPU-bound `perform`, not one that waits on I/O. In such a situation, using `buffer_throttle` lets you ensure that any one replica never gets overloaded and runs out of memory.
+**Throttling alone doesn't fix a worker that can't keep up.** If your system is generating jobs at a faster rate than your worker can process them, `buffer_throttle` by itself will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for).
+
+**The real solution to having too many jobs is more capacity.** Scale your worker horizontally, by adding more replicas; `buffer_throttle` then lets you ensure that any one replica never gets overloaded and runs out of memory. Scaling vertically adds less: more memory gives the buffer room to grow but works no job sooner, and a faster CPU speeds up only a CPU-bound `perform`, not one that waits on I/O.
 
 > Worker-lifecycle hooks (`on_worker_*`) surface live buffer depth for exactly this: each receives a `Busybee::Worker::Status` carrying `current_buffer_size` and `peak_buffer_size`, so you can monitor buffer growth and detect when a worker needs additional capacity. The same `Worker::Status` is also stamped onto each job (`job.worker_status`) when it's activated, when it starts executing and when it's done (or when it's handed back), so job hooks can sample buffer depth as each job passes through, rather than only at the four worker-lifecycle moments. It doesn't change during `perform`. See [Hooks](hooks.md#worker-hooks).
 
@@ -1065,14 +1067,24 @@ The first non-nil value wins. This means `0` and `false` are valid explicit valu
 
 The [per-worker settings](#yaml-reference) this applies to are: `worker_mode`, `max_jobs`, `request_timeout`, `max_poll_backoff`, `job_timeout`, `fail_job_backoff`, `backpressure_delay`, `buffer`, and `buffer_throttle`.
 
-**Process-wide settings** (like `--log-format`, `--worker-name` and `--cluster-address`) follow a simpler chain: your app's configuration, then the CLI flag, then any environment variable and the default. A value your app set before the CLI ran stands over the flag. In a Rails app, which the CLI loads after applying its flags, a value from `config.x.busybee` or from `Busybee.configure` in an initializer replaces the flag's. busybee logs a line when a flag gives way to a value set before it, or to `config.x.busybee`:
+**Process-wide settings** (like `--log-format`, `--worker-name` and `--cluster-address`) follow a simpler chain: your app's configuration, then the CLI flag, then any environment variable and the default. `shutdown_wait_timeout` follows the same chain with top-level YAML in the flag's place. These settings don't participate in per-worker overrides because they always apply to the entire process.
+
+Your app's configuration wins whenever it is set:
+
+- **Before the CLI ran:** the value stands over the flag.
+- **As your Rails app loads,** which the CLI does after applying its flags: a value from `config.x.busybee`, or from `Busybee.configure` in an initializer, replaces the flag's.
+
+busybee logs a line when a flag gives way to a value set before it, or to `config.x.busybee`:
 
 ```
 [busybee] Overriding --cluster-address "zeebe-a:26500" with Busybee.cluster_address "zeebe-b:26500"
 [busybee] Overriding --cluster-address "zeebe-a:26500" with config.x.busybee.cluster_address "zeebe-b:26500"
 ```
 
-A `Busybee.credentials` object your app assigns keeps its own address over `--cluster-address`, and busybee logs that too, naming `Busybee.credentials.cluster_address`. `shutdown_wait_timeout` follows the same chain with top-level YAML in the flag's place. One exception: when `config.x.busybee` sets any credential key, Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address afterward doesn't reach them; assign `Busybee.credentials` instead. Process-wide settings don't participate in per-worker overrides because they always apply to the entire process.
+Credentials carry a cluster address of their own, which matters in two cases:
+
+- **Your app assigns a `Busybee.credentials` object:** it keeps its own address over `--cluster-address`, and busybee logs that too, naming `Busybee.credentials.cluster_address`.
+- **`config.x.busybee` sets any credential key, `cluster_address` included:** Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address afterward doesn't reach them. Assign `Busybee.credentials` instead.
 
 For gem-level defaults (the bottom of the chain), see [Configuration](configuration.md).
 
@@ -1290,7 +1302,15 @@ RSpec.describe ProcessOrderWorker, :busybee do
 end
 ```
 
-Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`, and the error isn't re-raised into your example, so assert `be_complete` or `be_failed` alongside any side effect you check. An error that stops the worker still raises: a `Busybee::Worker::Shutdown`, a `shutdown_on` match, or one outside `StandardError`, such as a `NotImplementedError`. A `shutdown_on` match raises as a `Busybee::Worker::Shutdown` whose `cause` is your error, so expect the `Shutdown` and check its `cause`: an expectation that `PG::ConnectionBad` is raised won't match.
+**Building the job.** Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest.
+
+**Reading the job you get back:**
+
+- `job.result` is what your worker completed the job with, which is what the engine receives. For a [`complete_job_on_success false`](#complete_job_on_success) worker, it's nil until the worker calls `complete!`.
+- `job.error` is the error of a job that failed. It isn't re-raised into your example, so assert `be_complete` or `be_failed` alongside any side effect you check.
+- `job.process_instance_business_id` is the process instance's business ID, whether the job arrived with it or your worker staged it.
+
+**An error that stops the worker still raises:** a `Busybee::Worker::Shutdown`, a `shutdown_on` match, or one outside `StandardError`, such as a `NotImplementedError`. A `shutdown_on` match raises as a `Busybee::Worker::Shutdown` whose `cause` is your error, so expect the `Shutdown` and check its `cause`: an expectation that `PG::ConnectionBad` is raised won't match.
 
 In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 
@@ -1377,7 +1397,7 @@ it "records the completion" do
 end
 ```
 
-#### Building the other carriers
+#### Building the Other Carriers
 
 Hooks receive a `Worker::Status` or a `Client::Call` rather than a `Job`, and those have builders too. Each builds what production builds, so the projections a hook reads (`context_tags`, `logging_context`) are *computed*; a hand-written double would freeze your belief about them into the assertion and stay green when the contract moved.
 
@@ -1403,7 +1423,7 @@ job.error_class # => Net::ReadTimeout
 
 Fixture construction never fires your hooks, so building one of these cannot pollute what the example is about to observe.
 
-#### Programming failures
+#### Programming Failures
 
 `build_test_client` takes a handler per RPC. The block **is** the handler, so return a response message for success and raise a `GRPC::BadStatus` subclass for a failure:
 
