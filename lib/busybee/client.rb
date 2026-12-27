@@ -80,7 +80,7 @@ module Busybee
     # Call, fire the gating before_call, make the retrying / per-attempt-
     # instrumented call, fire the observing after_call, return the raw stub
     # response. Extra kwargs (e.g. return_op:) pass through. Reads `call.request`
-    # at each send rather than closing over it — the carrier reopens it per attempt.
+    # at each send rather than closing over it: the carrier reopens it per attempt.
     def run_hooked(rpc, request, **kwargs)
       Call.without_reentry(rpc) do
         Call.with_hooks(rpc, request) do |call|

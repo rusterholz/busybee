@@ -28,7 +28,7 @@ module Busybee
         elapsed_ms(:stop_requested_at, :stopping_at)
       end
 
-      # Seconds since the run started, re-read from the clock on every call —
+      # Seconds since the run started, re-read from the clock on every call:
       # live even on a frozen snapshot (the frozen thing is the stamp, not the
       # clock). Nil until started_at is stamped.
       def uptime_s

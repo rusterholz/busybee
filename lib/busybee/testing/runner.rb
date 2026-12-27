@@ -9,8 +9,8 @@ module Busybee
   module Testing
     # A worker for specs: the real runner lifecycle, run synchronously in the
     # spec's own thread, with jobs handed in rather than fetched. Everything past
-    # intake is the base Runner's own code — activation, execution, the hand-back
-    # on shutdown, the teardown — so hooks fire as they do in production. What it
+    # intake is the base Runner's own code (activation, execution, the hand-back
+    # on shutdown, the teardown), so hooks fire as they do in production. What it
     # has no part in is transport: it reports no worker_mode, and its jobs no
     # source.
     #
@@ -59,8 +59,8 @@ module Busybee
         jobs
       end
 
-      # Fire on_worker_stop_requested, then — unless a batch is mid-run, whose
-      # own teardown follows its hand-back — the closing moments.
+      # Fire on_worker_stop_requested, then the closing moments, unless a batch is
+      # mid-run, whose own teardown follows its hand-back.
       def stop!(reason: :signal)
         super
         teardown(nil) if running? && !@activating

@@ -14,8 +14,8 @@ module Busybee
         include Busybee::Hooks::Timing
 
         # Public moments. The first-attempt-start and prior-attempt-finish
-        # markers behind queue_ms/backoff_ms are intentionally NOT declared:
-        # they have no reader, just carried-forward ivars elapsed_ms can read.
+        # markers behind queue_ms/backoff_ms are not declared here: they
+        # have no reader, just carried-forward ivars elapsed_ms can read.
         timestamp :created_at, :resolved_at, :network_started_at, :network_finished_at
 
         def initialize

@@ -21,11 +21,11 @@ module Busybee
       # below forward through it.
       delegate :configuration, to: :worker_class
 
-      # Declared DSL contract — the "what's on the menu" surface for external
-      # registries — read through the configuration.
+      # Declared DSL contract, the "what's on the menu" surface for external
+      # registries, read through the configuration.
       delegate :job_type, :inputs, :outputs, :description, to: :configuration
 
-      # Lifecycle timing — read off the snapshotted Worker::Timestamps; the
+      # Lifecycle timing, read off the snapshotted Worker::Timestamps; the
       # per-moment readers forward their (type = :utc) kind argument.
       delegate :started_at, :stop_requested_at, :stopping_at, :shutdown_at,
                :stop_duration_ms, :stop_latency_ms, :uptime_s, to: :timestamps
@@ -50,7 +50,7 @@ module Busybee
         freeze
       end
 
-      # The recorded error's class, or nil. A projection convenience —
+      # The recorded error's class, or nil. A projection convenience:
       # context_tags renders its name as the low-cardinality error label.
       # (Error *filtering* takes the error: kwarg, matched against the
       # exception itself.)

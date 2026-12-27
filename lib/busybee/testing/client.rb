@@ -11,7 +11,7 @@ module Busybee
     # A real Busybee::Client whose transport is in-process: run_hooked, the Call
     # carrier, retry, request mutation and the three call hooks are all genuine,
     # and only the gRPC stub is substituted. A *doubled* client sits above
-    # run_hooked — the seam call hooks hang off — so with one in place no call
+    # run_hooked, the seam call hooks hang off, so with one in place no call
     # hook can fire at all.
     #
     # Programming it keeps grpc-ruby's contract: the block **is** the handler, so
