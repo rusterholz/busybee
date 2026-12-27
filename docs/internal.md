@@ -638,7 +638,7 @@ Outside a handback, the clock runs. Within each handback, once past its wait for
 
 **Across threads.** Concurrent pauses (the pump's handback beside the drain's) count once, and the clock runs while any thread counts.
 
-**Reading through a pause.** `remaining(through_pauses: true)` reads the clock as if the pause had not happened, for a reader that has stopped honoring it: the [watchdog](#signal-handling), under the fire alarm.
+**Reading through a pause.** `remaining(through_pauses: true)` reads the clock as if the pause had not happened, for a reader that has stopped honoring it: the [watchdog](#the-watchdog), under the fire alarm.
 
 ### Errors During Teardown
 
@@ -821,7 +821,7 @@ A child's own stop closes the rest's intake at once:
 4. **A handback then needs that T1, as T2 does** (`await_stop_before_handback`). It fires it itself if still owed, or waits, until the deadline, for one running on another thread. So `on_job_not_executed` never precedes `on_worker_stop_requested`.
 5. **On the run's own thread, the handback also starts the clock,** if nothing has, and names itself as where the stop is (`"handing back jobs"`), leaving the teardown to name its own moments.
 
-**A cascade that never comes,** because the claiming child hangs, ends with the process: the [watchdog](#signal-handling) sees a running child with no clock and ends the process at the hung child's deadline.
+**A cascade that never comes,** because the claiming child hangs, ends with the process: the [watchdog](#the-watchdog) sees a running child with no clock and ends the process at the hung child's deadline.
 
 #### The Gap Before a Sibling's Close
 
@@ -856,21 +856,24 @@ No guarantee rests on the order; closing first only makes it rarer for the watch
 ### Structure
 
 ```
-exe/busybee                      # Thin shim: require "busybee" + CLI.main(ARGV)
+exe/busybee                         # Thin shim: require "busybee" + CLI.main(ARGV)
 lib/busybee/cli.rb                  # CLI class: initialize (setup) + run (execution)
+lib/busybee/cli/abort_stop.rb       # CLI::AbortStop, raised into the run's thread to give up on a stop
 lib/busybee/cli/load_environment.rb # CLI::LoadEnvironment, which brings the app up (Rails today)
 lib/busybee/cli/log_formatter.rb    # CLI::LogFormatter, its default logger's formatter
+lib/busybee/cli/stopping.rb         # CLI::Stopping: signals, the forced exit, and who ends a stop
+lib/busybee/cli/watchdog.rb         # CLI::Watchdog, which times a stop against its teardown deadline
 ```
 
 ### Lifecycle
 
 1. **`CLI.main(args)`**: class method entry point; instantiates and calls `run`.
 2. **`initialize(args)`** -- all setup: parse options (`OptionParser`), install the default logger, extract workers from YAML if `--config`, build `RuntimeConfig`, apply process-wide config (`--log-format` first), load the app's environment (`CLI::LoadEnvironment.call`), load worker classes.
-3. **`run`**: creates `Client`, calls `Runner.for` to get the appropriate runner, installs signal handlers, calls `runner.run!` (blocks), joins the signal threads by the teardown deadline, then exits 1 if the fire alarm is up; a watchdog armed alongside ends a stop that outlives that deadline (see [Signal Handling](#signal-handling)).
+3. **`run`**: creates `Client`, calls `Runner.for` to get the appropriate runner, installs signal handlers, calls `runner.run!` (blocks), joins the signal threads by the teardown deadline, then exits 1 if the fire alarm is up (see [Signal Handling](#signal-handling)). A [watchdog](#the-watchdog) armed alongside ends a stop that outlives that deadline.
 
 ### CLI Flags
 
-The CLI exposes 5 flags, besides `--version` and `--help`. Worker-scoped tuning knobs (backpressure_delay, max_jobs, request_timeout, buffer, buffer_throttle, job_timeout, fail_job_backoff) are YAML-only: they're per-worker concerns that don't belong on a command line.
+The CLI exposes 5 flags, besides `--version` and `--help`. Worker-scoped tuning knobs (backpressure_delay, max_jobs, request_timeout, max_poll_backoff, buffer, buffer_throttle, job_timeout, fail_job_backoff) are YAML-only: they're per-worker concerns that don't belong on a command line.
 
 - `--config` / `-c`: YAML configuration file path
 - `--worker-mode` / `-m`: `:polling`, `:streaming`, or `:hybrid`
@@ -882,21 +885,104 @@ The CLI exposes 5 flags, besides `--version` and `--help`. Worker-scoped tuning 
 
 **YAML config flow:** When `--config` is provided, the CLI calls `RuntimeConfig.parse_yaml` to get YAML-sourced kwargs, extracts worker class names from the `workers:` keys, merges CLI process-wide flags into the kwargs, and constructs RuntimeConfig from the result.
 
-**Process-wide application:** `apply_global_config!` applies process-wide flags, and the YAML's top-level `shutdown_wait_timeout`, to gem config before `LoadEnvironment.call` (e.g., `Busybee.log_format = :json`), `--log-format` first, so every line of the boot follows it. Each goes through `Busybee._apply_from_cli`, which fills only a raw slot nothing has set, recording the flag or YAML key it came from. The app has the last word either way, as with Sidekiq's flags. A value already in the slot (an app's config file run ahead of the command, say) stands: the setter still validates the flag (YAML's value was validated at parse), the slot gets the app's value back, and `apply_global_setting!` then logs `Overriding <flag> <value> with Busybee.<field> <value>`, so a `--log-format` giving way logs in the format kept. In a Rails app the Railtie's `apply_over_cli` replaces a value the command applied and, while `Busybee._cli_source` shows that value still in place, logs `Overriding <flag> <value> with config.x.busybee.<field> <value>`; an initializer replaces it silently. YAML parses before the boot too, since worker class names stay strings until `load_workers!`.
+**Process-wide application:** `apply_global_config!` applies process-wide flags, and the YAML's top-level `shutdown_wait_timeout`, to gem config before `LoadEnvironment.call` (e.g., `Busybee.log_format = :json`), `--log-format` first, so every line of the boot follows it. Each goes through `Busybee._apply_from_cli`, which fills only a raw slot nothing has set, recording the flag or YAML key it came from. The app has the last word either way, as with Sidekiq's flags:
+
+- **A value already in the slot** (an app's config file run ahead of the command, say) stands. The setter still validates the flag (YAML's value was validated at parse), and the slot gets the app's value back. Where the two differ, `apply_global_setting!` then logs `Overriding <flag> <value> with Busybee.<field> <value>`, so a `--log-format` giving way logs in the format kept.
+- **In a Rails app, `config.x.busybee`** replaces a value the command applied, through the Railtie's `apply_over_cli`. While `Busybee._cli_source` shows the command's value still in place, and the new one differs, it logs `Overriding <flag> <value> with config.x.busybee.<field> <value>`.
+- **An initializer** replaces it silently.
+
+YAML parses before the boot too, since worker class names stay strings until `load_workers!`.
 
 **Default logger:** before loading Rails, the CLI sets `$stdout.sync` and installs `Logger.new($stdout)` at `info` through `Busybee._default_logger=`. Its `CLI::LogFormatter` reads `Busybee.log_format` per line: stdlib's line under `:text`, the bare JSON object under `:json`, so a format set after it was installed (by `--log-format`, or by the app as it boots) still applies. It stands only where no logger was configured, and the Railtie's `Rails.logger` default replaces it (see [Gem-Level Configuration](#gem-level-configuration)). Outside Rails it stays the process's logger.
 
 ### Signal Handling
 
-Traps `INT`, `QUIT`, `TERM`, all mapped to the same handler. The trap block hands the handling to a thread of its own (Ruby forbids mutex and thread-pool operations in trap context) and returns **without joining it**. Ruby runs the trap on the main thread on top of whatever it interrupted, a write holding the logger's lock included, and the handler's `stop!`, its T1 hooks and their log lines may need that very lock; joining from the trap would deadlock the process. The new thread takes interrupts immediately, whatever its creator deferred: a thread inherits its creator's interrupt mask, and a trap landing inside `Logging`'s deferral would otherwise leave a thread that the process's exit can't kill, hanging it after `at_exit` while a hook sleeps there. `CLI#run` keeps those threads and joins them after `run!` returns, since Ruby kills unjoined threads at exit and T1 may still be running on one past the teardown's own wait. Each join waits until the latest teardown deadline (`stop_seconds_left`), or not at all under `Runner.exit_immediately?`; a thread still announcing at the bound is left behind, to be killed at exit, while one that died of an error re-raises it. Once `run!` has returned and the joins have raised nothing, `CLI#run` logs one `error` line naming the alarm's reason (`Runner.exit_immediately_reason`) and calls `exit(1)` if the alarm is up, at_exit handlers included, so an error contained on another thread (the stream reader's, or one on a thread the join missed) still fails the process. So a T1 hook that never returns holds the exit no later than the deadline, and a second signal's `exit!(1)` ends it sooner.
+The CLI traps `INT`, `QUIT` and `TERM`, all mapped to the same handler:
 
-**The watchdog (`CLI::Watchdog`, `CLI::Stopping`).** `run` arms one for every run, signaled or not, on a thread of its own; it moves no hook. It registers an `Event` with each watched runner's `TeardownClock` (the runner, or `Multi`'s children), waits until every clock has started or been canceled (`cancel!`, for a run refused before it began), then until the latest deadline has passed, plus a 0.5 s grace that lets the run's own bounded waits end it first. Until every clock has started, it watches only the runners whose run is still under way (`running?`), and the first of those past its deadline ends the process: a `Multi` child stuck in its own teardown never returns to cascade, so its siblings would otherwise never begin theirs. A sibling still in `perform` dies with the process, firing no `after_perform`. A runner whose run has finished doesn't count, even with its T1 still running on a signal's thread, so that T1 never cuts a sibling's `perform` short. A clock starts in `begin_teardown`, or earlier, on the run's own thread (`@run_thread`, recorded by `accept_run`): in `announce_stop`, when the stop is announced there, or at that thread's first handback (see Teardown Deadline). No `perform` is in progress there, and T1 or an `on_job_not_executed` may be what hangs. It reads the clocks through their handback pauses unless the fire alarm is up. Ending the process is claimed once, by compare-and-set on `@exiting`: the run's thread claims it in `run_to_exit`'s `ensure`, after its joins, and disarms the watchdog; the watchdog claims it at expiry; `force_exit` claims it too, so neither of the others gets in its way. Whoever claims logs `Abandoning <Worker>'s stop (<reason>) after <ms> ms, still in <moment>` (WARN) for each watched runner whose `stop_moment` is non-nil: T1 still running somewhere, a handback on the run's thread or the drain ("handing back jobs"), or the teardown inside `await_announcement`, T2 or T3. The watchdog first calls `abandon_stop!` on the runner (`Multi` passes it to every child). From then on that runner begins and continues no teardown: `run!` skips it, one under way skips its remaining T2, drain, T3 and `Stopped` line, `announce_stop` announces nothing, and no job hook fires. This matters most for the threads the exit kills (pool, pump, signal): a kill is no `Exception`, so it unwinds through every `ensure`, `run!`'s included, after the at_exit handlers, and a hook that ran there could hold the process open. The watchdog then logs one such line even when none says where it is, writes the stop's `exit_error` to stderr as Ruby would an uncaught error (the exit replaces it), then raises `CLI::AbortStop` (`cli/abort_stop.rb`, outside `StandardError`) carrying the status (0 only when the process's reason and every watched runner's are in `CLEAN_EXIT_REASONS`; 1 otherwise or under the fire alarm, read once, whose `Exiting process immediately` line it also logs) into the thread that called `run`. That is not a `SystemExit`: only `CLI.main`, the command's entry point, turns it into `exit(status)`, so `ensure` blocks and at_exit handlers run in the command, while an in-process caller of `CLI#run` (a spec) gets an error rather than an exit. The runner was flagged abandoned before the raise, so the rescue sites it passes don't raise the alarm (see The fire alarm). Under `CLI.main` (`run(owns_process: true)`), a run's thread that hasn't left `run_to_exit` within `FORCED_EXIT_WAIT_SECONDS` (5) gets `exit!` with the same status; any other caller of `run` keeps its process, the watchdog's part ending with the raise. The watchdog publishes the exception (`@abandoned`, an `IVar`) after raising it, so it is delivered once: a loser of the claim on the run's thread raises it itself (again, where a hook swallowed it), unless it is already unwinding with it; after a `force_exit` claim it sleeps until that `exit!`.
+- **First signal** → `runner.stop!` (graceful shutdown)
+- **Any later signal** → `runner.kill!`, then `exit!(1)` (forced shutdown, see [The Second Signal](#the-second-signal))
 
-**Two-signal pattern:**
-- First signal → `runner.stop!` (graceful shutdown)
-- Any later signal → `runner.kill!` on a thread of its own, waited for no longer than `FORCED_EXIT_WAIT_SECONDS` (a fixed 5 s, no setting), then `exit!(1)` whatever it did (forced shutdown, non-zero exit code, skips at_exit handlers). The kill's own `stop!` can claim a `Multi` child the first signal hasn't reached and run that child's T1 hooks; the bound keeps a hung one from holding the exit.
+Three threads can end the process: the run's thread (the one that called `CLI#run`, and so the runner's `run!`), a later signal's, and the watchdog's.
 
-The CLI tells them apart by its own set-once `@signalled` flag, created in `initialize` before any trap can fire, not by `runner.stopping?`: with no join in the trap, a second signal can arrive while the first's stop is still under way, and `Multi#stopping?` (every child stopping) stays false until the first pass has claimed every child.
+#### Handling a Signal Outside the Trap
+
+The trap block hands the handling to a thread of its own (Ruby forbids mutex and thread-pool operations in trap context) and returns **without joining it**. Ruby runs the trap on the main thread on top of whatever it interrupted, a write holding the logger's lock included, and the handler's `stop!`, its T1 hooks and their log lines may need that very lock. Joining from the trap would deadlock the process.
+
+The new thread takes interrupts immediately, whatever its creator deferred. A thread inherits its creator's interrupt mask, and a trap landing inside `Logging`'s deferral would otherwise leave a thread that the process's exit can't kill, hanging it after `at_exit` while a hook sleeps there.
+
+#### Joining the Signal Threads
+
+`CLI#run` keeps those threads and joins them after `run!` returns, unless the exit is already [claimed](#who-gets-to-end-the-process), since Ruby kills unjoined threads at exit and T1 may still be running on one past the teardown's own wait.
+
+- **Each join waits** until the latest teardown deadline (`stop_seconds_left`), or not at all under `Runner.exit_immediately?`.
+- **A thread still announcing at the bound** is left behind, to be killed at exit.
+- **A thread that died of an error** re-raises it.
+
+So a T1 hook that never returns holds the exit no later than the deadline, and a second signal's `exit!(1)` ends it sooner.
+
+**Exiting on the fire alarm.** Once `run!` has returned and the joins have raised nothing, `CLI#run` checks the alarm. If it is up, `CLI#run` logs one `error` line naming its reason (`Runner.exit_immediately_reason`) and calls `exit(1)`, at_exit handlers included. So an error contained on another thread (the stream reader's, or one on a thread the join missed) still fails the process.
+
+#### The Second Signal
+
+Any later signal runs `force_exit`: `runner.kill!` on a thread of its own, waited for no longer than `FORCED_EXIT_WAIT_SECONDS` (a fixed 5 s, no setting), then `exit!(1)` whatever it did. That is a non-zero exit code that skips at_exit handlers. The kill's own `stop!` can claim a `Multi` child the first signal hasn't reached and run that child's T1 hooks; the bound keeps a hung one from holding the exit.
+
+The CLI tells the signals apart by its own set-once `@signalled` flag, created in `initialize` before any trap can fire, not by `runner.stopping?`. With no join in the trap, a second signal can arrive while the first's stop is still under way, and `Multi#stopping?` (every child stopping) stays false until the first pass has claimed every child.
+
+### The Watchdog
+
+The watchdog (`CLI::Watchdog`, with `CLI::Stopping`) ends a stop that outlives its [teardown deadline](#teardown-deadline). `run` arms one for every run, signaled or not, on a thread of its own; it moves no hook.
+
+#### When It Fires
+
+It registers an `Event` with the `TeardownClock` of each watched runner (the runner, or `Multi`'s children), then watches in two stages:
+
+| Stage | Watches | Fires when |
+|-------|---------|------------|
+| Until every clock has started or been canceled (`cancel!`, for a run refused before it began) | Only the runners whose run is still under way (`running?`) | the first of those is past its deadline |
+| After that | Every watched runner | the latest deadline has passed |
+
+Either way it allows a 0.5 s grace more, which lets the run's own bounded waits end it first.
+
+- **Why the first stage can fire at all:** a `Multi` child stuck in its own teardown never returns to cascade, so its siblings would otherwise never begin theirs. A sibling still in `perform` dies with the process, firing no `after_perform`.
+- **A runner whose run has finished doesn't count** in that stage, even with its T1 still running on a signal's thread, so that T1 never cuts a sibling's `perform` short.
+- **A clock can start before the teardown** ([What Starts the Clock](#what-starts-the-clock)), at a stop announced on the run's own thread (`@run_thread`, recorded by `accept_run`) or that thread's first handback. No `perform` is in progress there, and T1 or an `on_job_not_executed` may be what hangs.
+- **Pauses count as pauses:** a clock standing still for a handback doesn't run out. Under the fire alarm the watchdog reads it as if it had never paused.
+
+#### Who Gets to End the Process
+
+Ending the process is claimed once, by compare-and-set on `@exiting`:
+
+| Claimant | When | Then |
+|----------|------|------|
+| The run's thread | In `run_to_exit`'s `ensure`, after its joins | Disarms the watchdog, logs any stop still running (below), and leaves as the run ended |
+| The watchdog | At expiry | Abandons the stop ([next section](#abandoning-the-stop)) |
+| `force_exit` | On a later signal | Kills the runner and calls `exit!(1)`, whoever claimed first |
+
+A run's thread that finds the exit already claimed ends as the winner decided. If the watchdog claimed it, that thread raises the watchdog's `AbortStop` itself (again, where a hook swallowed it), unless it is already unwinding with it. If `force_exit` did, it sleeps until that `exit!`.
+
+**The line that says where it hung.** On claiming, the run's thread or the watchdog logs `Abandoning <Worker>'s stop (<reason>) after <ms> ms, still in <moment>` at `warn` for each watched runner whose `stop_moment` is non-nil (`force_exit` logs none):
+
+- T1, still running somewhere, or the teardown waiting for it (`await_announcement`);
+- `handing back jobs`: a handback on the run's thread, or the drain;
+- T2 or T3.
+
+#### Abandoning the Stop
+
+At expiry, having claimed the exit, the watchdog:
+
+1. **Abandons it.** `abandon_stop!` on the runner; `Multi` passes it to every child. From then on that runner begins and continues no teardown: `run!` skips it, one under way skips its remaining T2, drain, T3 and `Stopped` line, `announce_stop` announces nothing, and no job hook fires.
+2. **Says where it hung,** in the line above. When no runner's `stop_moment` says, one line still goes out, without its `still in`, for the last watched runner whose clock has started.
+3. **Prints the stop's `exit_error`** to stderr as Ruby would an uncaught error, since the exit replaces it.
+4. **Logs `Exiting process immediately due to <reason>`** at `error`, if the fire alarm is up.
+5. **Raises `CLI::AbortStop`** (`cli/abort_stop.rb`, outside `StandardError`), carrying the exit status, into the thread that called `run`. The runner was flagged abandoned first, so the rescue sites it passes don't raise the alarm (see [Which Errors Pull It](#which-errors-pull-it)).
+6. **Publishes the exception** (`@abandoned`, an `IVar`) for the run's thread to raise itself. Publishing after raising is what delivers it once.
+7. **Forces the exit, under `CLI.main` only** (`run(owns_process: true)`): a run's thread that hasn't left `run_to_exit` within `FORCED_EXIT_WAIT_SECONDS` (5) gets `exit!` with the same status. Any other caller of `run` keeps its process, the watchdog's part ending with step 6.
+
+**Why step 1 matters most for the threads the exit kills** (pool, pump, signal): a kill is no `Exception`, so it unwinds through every `ensure`, `run!`'s included, after the at_exit handlers. A hook that ran there could hold the process open.
+
+**`AbortStop` is not a `SystemExit`.** Only `CLI.main`, the command's entry point, turns it into `exit(status)`. So `ensure` blocks and at_exit handlers run in the command, while an in-process caller of `CLI#run` (a spec) gets an error rather than an exit.
+
+**The exit status** is 0 only when at least one stop reason has been claimed and every one that has, the process's and each watched runner's, is in `CLEAN_EXIT_REASONS`. It is 1 otherwise, or under the fire alarm, which is read once for both the status and step 4.
 
 ### Rails Environment Loading
 
