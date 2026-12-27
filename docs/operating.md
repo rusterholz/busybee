@@ -139,7 +139,7 @@ CMD ["bundle", "exec", "busybee", "--config", "config/busybee.yml"]
 
 A graceful stop waits for:
 
-- **The `perform` in progress**, however long it takes.
+- **The `perform` in progress**, however long it takes. In a multi-worker process, another worker whose stop overruns its deadline can [cut it short](#with-several-workers-in-one-process).
 - **A polling worker's open request for jobs**, up to its `request_timeout` (60 seconds by default). A polling worker asks the gateway for jobs and waits for an answer, and a stop doesn't cut that wait short.
 - **Your [teardown hooks](hooks.md#worker-hooks)** (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`), and **a streaming or hybrid worker's job stream reader**, which it waits for before handing back the jobs in its buffer. See [Keep Hook Bodies Fast](hooks.md#keep-hook-bodies-fast).
 - **Handing back each job not yet started**, one call to the engine per job. These calls have no deadline of their own, so a gateway slow to answer lengthens the stop. A handed-back job reaches the next worker once [`fail_job_backoff`](workers.md#fail_job_backoff) has passed (5 seconds by default).
@@ -150,7 +150,7 @@ Once the `perform` in progress, or a polling worker's open request, has finished
 
 - Your teardown hooks
 - The wait for the job stream reader
-- Your hooks on a handback: `on_job_not_executed`, and any call hooks on the handback's call
+- Your hooks on a handback: `on_job_not_executed`, any call hooks on the handback's call, and `on_job_activated` for each remaining job of a batch fetched by polling
 
 Busybee's own work handing jobs back, its calls to the engine included, doesn't.
 
@@ -196,7 +196,7 @@ workers:
 
 **No job is lost** if the orchestrator's SIGKILL arrives first, or if a stop does cut a `perform` short. Every job the worker still held comes back to the engine once its `job_timeout` lapses, and a polling or hybrid worker picks it up. What you pay is latency, and the job runs again from the start, so keep `perform` [safe to repeat](workers.md#automatic-failure-error-handling).
 
-**One kind of hang has no deadline but the SIGKILL.** A call to the gateway that never returns while a worker is handing jobs back, or a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, holds the stop until the process is killed: after a signal, by your orchestrator.
+**Two hangs have no deadline of busybee's own.** A call to the gateway that never returns while a worker is handing jobs back, and a [`logger`](configuration.md#logger) that blocks as busybee writes to it then, each hold the stop until the process is killed: after a signal, by your orchestrator.
 
 ### A Forced Stop
 

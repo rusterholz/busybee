@@ -350,7 +350,7 @@ end
 - **`result` and `error`** are worker-side records of what came out of executing the job, kept whether or not the engine has heard.
 - **`status`** is the engine's ledger as reflected on this worker, and advances only after the relevant GRPC call (`complete_job`, `fail_job`, or `throw_bpmn_error`) succeeds.
 
-In normal operation the two views agree, but a transient GRPC failure can make them diverge. Say the engine's response to an automatic completion is lost: `status` stays `:ready`, `result` holds the variables, and `error` is a `Busybee::GRPC::Error`, while the engine may well have completed the job. The worker doesn't observe engine state directly.
+In normal operation the two views agree, but a transient GRPC failure can make them diverge. Say the engine's response to an automatic completion is lost: `status` stays `:ready`, `result` holds the variables, and `error` is a `Busybee::GRPC::Error`, while the engine may well have completed the job. The worker doesn't observe engine state directly: a job that failed with no retries left reads `:failed` here, whether or not the engine raised an incident.
 
 When cross-referencing Zeebe docs or Operate, read Busybee's `:ready` as the worker-side name for what Zeebe calls the **ACTIVATED** state.
 
@@ -778,9 +778,9 @@ The worker process responds to standard Unix signals:
 
 A graceful shutdown:
 
-- **Finishes the job in progress**, however long its `perform` takes.
+- **Finishes the job in progress**, however long its `perform` takes. In a multi-worker process, another worker whose stop overruns its deadline can [cut it short](operating.md#with-several-workers-in-one-process).
 - **Hands back the jobs not yet started.** Any others the worker had received go back to the workflow engine unworked, with their retry count preserved (a job with none left gets one), so they'll be picked up by another worker.
-- **Gives the rest of the stop `shutdown_wait_timeout`**, 20 seconds by default: your [teardown hooks](hooks.md#keep-hook-bodies-fast), and a streaming or hybrid worker's wait for the thread reading its job stream. Handing jobs back takes time on top of that, so keep teardown hooks light to leave your grace period room for it.
+- **Gives the rest of the stop `shutdown_wait_timeout`**, 20 seconds by default: your [teardown hooks](hooks.md#keep-hook-bodies-fast), and a streaming or hybrid worker's wait for the thread reading its job stream. Busybee's own work handing jobs back takes time on top of `shutdown_wait_timeout`, while your hooks' time there counts toward it. Keep teardown hooks light to leave your grace period room for the handbacks.
 
 For everything a stop waits for, a polling worker's open request included, and how to size your orchestrator's grace period around it, see [Operating Busybee: Shutting Down](operating.md#shutting-down).
 

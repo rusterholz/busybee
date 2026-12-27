@@ -355,11 +355,11 @@ config.after_perform do |job|
 end
 ```
 
-**An error you raise from `after_perform` propagates**, like the rest of the perform family. Where it lands depends on the job:
+**An error you raise from `after_perform` propagates**, like the rest of the perform family. Where it lands depends on the worker and the job:
 
-- **The job is still unresolved:** it's failed with your error.
-- **The job already settled:** your error is logged against the job rather than re-resolving it, and kept as `job.error` unless the job already carries one. An auto-completed job reaches `on_job_executed` as `:complete`, with your error.
-- **The worker is already stopping** on a `Shutdown` or an error that ends the process, raised before `after_perform` by `perform`, `before_perform`, `around_perform` or automatic completion: your error is only logged, and the job goes as that stop sends it.
+- **The worker is already stopping** on a `Shutdown` or an error that ends the process, raised before `after_perform` by `perform`, `before_perform`, `around_perform` or automatic completion: your error is only logged, whatever the job's state, and the job goes as that stop sends it.
+- **Otherwise, if the job is still unresolved:** it's failed with your error.
+- **Otherwise, if the job already settled:** your error is logged against the job rather than re-resolving it, and kept as `job.error` unless the job already carries one. An auto-completed job reaches `on_job_executed` as `:complete`, with your error.
 
 ### Wrapping perform: Middleware
 
@@ -400,16 +400,18 @@ Rules of the middleware road:
 
 ### What perform.call Returns
 
-Middleware can log or measure what the work produced without reaching back into the job. `perform.call` returns the same thing in every hook of the chain, and what that is depends on who completes the job:
+Middleware can log or measure what the work produced without reaching back into the job. What `perform.call` returns depends on who completes the job:
 
 | What happened | In a worker that auto-completes (the default) | In a `complete_job_on_success false` worker |
 |---------------|-----------------------------------------------|---------------------------------------------|
 | `perform` returned | the job's result: the vars a `complete!` in `perform` sent, otherwise the Hash `perform` returned, or nil if neither left one | what `perform` returned, as it was returned and whatever it is |
 | a hook resolved the job before `perform` could run | the vars its `complete!` sent, or nil | the same |
 
+In an auto-completing worker, if `perform` leaves no Hash and `around_perform` middleware then calls `complete!`, `perform.call` returns nil in the `around_perform` hooks and the vars that `complete!` sent in `around_job_execution`.
+
 A job's result is a frozen `HashWithIndifferentAccess`.
 
-When `perform` raises, in either kind of worker, `around_perform` middleware gets the error from `perform.call` (see [Rescuing an Error From perform.call](#rescuing-an-error-from-performcall)). In `around_job_execution`, busybee has already dealt with the error by then, and `perform.call` returns nil. The exception is an error that stops the worker, which `perform.call` raises there too: a `Busybee::Worker::Shutdown`, the form a `shutdown_on` match arrives in, or any other error that isn't a `StandardError`. It leaves your middleware even if you rescue it, so the worker still stops.
+When `perform` raises, in either kind of worker, `around_perform` middleware gets the error from `perform.call` (see [Rescuing an Error From perform.call](#rescuing-an-error-from-performcall)). In `around_job_execution`, busybee has already dealt with the error by then, and `perform.call` returns nil, as it does when `around_perform` middleware raised the error. The exception is an error that stops the worker, which `perform.call` raises there too: a `Busybee::Worker::Shutdown`, the form a `shutdown_on` match arrives in, or any other error that isn't a `StandardError`. It leaves your middleware even if you rescue it, so the worker still stops.
 
 ### Short-Circuiting a Job
 
@@ -956,7 +958,7 @@ Every hook runs synchronously, in the middle of something. A body that takes *t*
 - **Call hooks** pay *t* on every one of busybee's client calls, including the long-poll that fetches work, and `around_call` pays it **per attempt**, so a retried call pays twice.
 - **Job hooks** pay *t* per job. `on_job_activated` is worse than it looks on a buffered worker: it fires on the pump thread, so a slow one throttles everything coming off the stream, not just its own job.
 - **Worker hooks** pay *t* once per worker per run, but all of a worker's teardown hooks share one [`shutdown_wait_timeout`](configuration.md#shutdown_wait_timeout) (20 seconds by default), and the `busybee` command ends a stop still running past it. **If you have slow teardown work, put it in `on_worker_stopping`**, not `on_worker_stop_requested`: it always runs on each worker's own thread, so several workers in one process run theirs concurrently.
-- **Hooks on a handback** pay *t* per job handed back: your `on_job_not_executed`, and any call hooks on the `fail_job` call, count toward `shutdown_wait_timeout`. Busybee's own work there doesn't, but its calls carry no deadline and go one at a time, so a gateway that is slow to answer still uses up your orchestrator's grace period (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
+- **Hooks on a handback** pay *t* per job handed back: your `on_job_not_executed`, any call hooks on the `fail_job` call, and `on_job_activated` for each remaining job of a batch fetched by polling count toward `shutdown_wait_timeout`. Busybee's own work there doesn't, but its calls carry no deadline and go one at a time, so a gateway that is slow to answer still uses up your orchestrator's grace period (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
 
 ### Where on_worker_stop_requested Runs
 
