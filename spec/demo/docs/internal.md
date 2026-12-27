@@ -47,13 +47,13 @@ Jitter is uniform in `[0.8, 1.2)` for both Sim workers.
 
 ## Fleet Dynamics
 
-The driver fleet is a fixed size, seeded at startup via `db/seeds.rb`. Fleet size scales linearly with speed: `round((4 * speed + 83) / 29)`, giving 3 drivers at speed 1 and 7 at speed 30.
+The driver fleet is a fixed size, seeded at startup via `db/seeds.rb`. Fleet size scales linearly with speed (see [Speed Scaling](#speed-scaling)), giving 3 drivers at speed 1 and 7 at speed 30.
 
 The seed runs only when `db:prepare` creates the databases, so the fleet is sized by the speed of the first start after a `clean`. A `stop` and a `start --speed N` keep the old fleet: the delays rescale, the driver count doesn't. `bin/demo clean` before the start resizes it.
 
 **Assignment** (`AssignDriverWorker`): When a shipment needs a driver, the worker creates a `DriverRequest` record and tries to assign the available driver with the lowest total mileage. If a driver is available, it's assigned immediately and the process continues. If all drivers are busy, the worker returns nil driver info along with the request ID, and the BPMN process waits at an intermediate message catch event.
 
-**Request fulfillment** (`CompleteDriverDeliveryWorker`): After completing a delivery, the worker releases the driver (adds mileage, clears assignment) and checks for queued `DriverRequest` records. If an open request exists, it claims the oldest one atomically (using `SELECT FOR UPDATE` via ActiveRecord's `lock` scope), assigns the driver to the new shipment, and publishes a `driver_available` BPMN message. This unblocks the waiting process instance via Zeebe message correlation.
+**Request fulfillment** (`CompleteDriverDeliveryWorker`): After completing a delivery, the worker releases the driver (adds mileage, clears assignment) and checks for queued `DriverRequest` records. If an open request exists, it claims the oldest one, assigns the driver to the new shipment, and publishes a `driver_available` BPMN message. This unblocks the waiting process instance via Zeebe message correlation. The claim is one transaction, which Rails opens on SQLite as `BEGIN IMMEDIATE`: it holds the delivery database's only write lock from before it reads the request until it commits, so no two workers claim the same request. (The query's `lock` adds nothing here; ActiveRecord leaves it out of the SQL on SQLite.)
 
 **Message correlation**: The BPMN `deliver_shipment` process uses an exclusive gateway after `assign_driver` to check if a driver was assigned (`driver.id != null`). If not, an intermediate message catch event waits for a `driver_available` message correlated on the `DriverRequest` ID. The message payload carries `driver_id` and `driver_name`, which are mapped into the process variable space via I/O mappings.
 
@@ -89,7 +89,7 @@ All constants with their formulas and derivation:
 | `BASE_DELAY` (pick-and-pack) | `PickAndPackWorker` | 1.4s/item | ~7s for a 5-item order at speed 1 |
 | `BASE_DELAY` (delivery) | `DeliveryRunWorker` | 1.5s/distance unit | ~12s for avg 8-unit delivery |
 | Picker concurrency | `PickAndPackWorker::PICKERS` | 3 | Simulates 3 warehouse pickers |
-| Fleet size | `db/seeds.rb` | `round((4*speed + 83) / 29)` | Linear scaling: 3 at speed 1, 7 at speed 30 |
+| Fleet size | `db/seeds.rb` | See [Speed Scaling](#speed-scaling) | More drivers at higher throughput |
 | Message TTL | `CompleteDriverDeliveryWorker` | 30 seconds | Time window for message correlation before expiry |
 | Order interval | `clock.rb` | `12/speed` seconds | Base order rate |
 | Item count range | `clock.rb` | 3–10 items | Wide range for shipment count variety |
@@ -98,7 +98,7 @@ All constants with their formulas and derivation:
 
 ## YAML Configuration
 
-Worker containers use per-domain YAML config files (`config/busybee/<domain>.yml`) loaded via `busybee --config`. This replaces the earlier approach of listing worker class names on the command line in `docker-compose.yml`.
+Worker containers use per-domain YAML config files (`config/busybee/<domain>.yml`) loaded via `busybee --config`.
 
 `oms.yml`, `logistics.yml` and `delivery.yml` list their workers only. `sim.yml` adds a global `job_timeout` override for its long-running workers.
 
