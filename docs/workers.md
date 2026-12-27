@@ -87,7 +87,7 @@ A few things are happening here:
 While a Worker object knows how to perform units of work, a Job object represents one individual unit of that work to be performed. When a running [process instance](https://docs.camunda.io/docs/components/concepts/processes/#process-instance-creation) (a single execution of a workflow) arrives at the point where work needs to be done (a "[service task](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/)" in BPMN terms), a job is created in the workflow engine with all of the context needed to perform that work. The job is called "created" or "available" when the workflow engine prepares it, and called "activated" or "ready" when it has been picked up by a running worker. At that point, the workflow engine waits for the worker to call back and report one of three possible outcomes:
 - **Completed** - This is the happy path. If the work was performed successfully, the job is marked complete and optional additional data variables are sent back to the process instance, which continues to the next step in the workflow.
 - **Failed** - If the work could not be performed (if a ruby exception was raised), the job is marked as failed, and after a short backoff delay it will be retried (made available again for another worker to pick it up).
-  - The maximum number of retries is set by the [process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (the BPMN document that describes the workflow); if it is exceeded, the process instance stops at that task and an ["Incident"](https://docs.camunda.io/docs/components/concepts/incidents/) is raised in the workflow engine for an operator to review, while any parallel branches of the instance carry on. The remaining number of retries on the current job can be read and updated as desired.
+  - The [process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (the BPMN document that describes the workflow) sets how many attempts a job gets, as its `retries`. Once they are all spent, the process instance stops at that task and an ["Incident"](https://docs.camunda.io/docs/components/concepts/incidents/) is raised in the workflow engine for an operator to review, while any parallel branches of the instance carry on. The number left on the current job can be read and updated as desired.
 - **Errored** - If the work encountered an abnormal **business** condition (for example, insufficient funds) the job may do what is called _throwing a BPMN error._ This is different than a _Ruby error,_ which causes job failure and retry; BPMN errors should be used for flow control, when there's an anticipated business outcome that the workflow needs to handle by taking a different branch.
 
 If none of those three things happen within a configurable window of time (the job timeout), the workflow engine assumes that the worker process must have crashed, and it will make the job available again for other workers to pick up. The deadline for the current job can also be read and updated as desired.
@@ -98,10 +98,10 @@ When a running busybee process receives a job, it uses your worker class to exec
 2. **Input Validation** - all `required: true` inputs are checked. If any are missing, `MissingInput` is raised.
 3. **Perform** - your `perform` method runs.
 4. **On Success** - if `perform` returned successfully and `complete_job_on_success` is `true` (the default), then:
-  - **Output Validation** - The Hash returned from `perform` is checked against your declared outputs as `perform` returns, inside any [`around_perform`](hooks.md) middleware. A missing `required: true` output raises `MissingOutput`, and an undeclared one raises `UndeclaredOutput`; either fails the job, as an error from `perform` would.
-  - **Return Variables** - Busybee reports to the workflow engine that the job is complete, sending back any output values returned from `perform`.
-5. **On Failure** - if `perform` raises an exception, then:
-  - **Error Reporting** - Busybee reports to the workflow engine that the job failed, sending back the error class and message and the configured backoff delay.
+   - **Output Validation** - The Hash returned from `perform` is checked against your declared outputs as `perform` returns, inside any [`around_perform`](hooks.md) middleware. A missing `required: true` output raises `MissingOutput`, and an undeclared one raises `UndeclaredOutput`; either fails the job, as an error from `perform` would.
+   - **Return Variables** - Busybee reports to the workflow engine that the job is complete, sending back any output values returned from `perform`.
+5. **On Failure** - if `perform` raises a `StandardError`, then:
+   - **Error Reporting** - Busybee reports to the workflow engine that the job failed, sending back the error class and message and the configured backoff delay.
 
 This means that for most workers, you can just implement `perform`, return a Hash, and let Busybee handle the rest.
 
@@ -126,7 +126,7 @@ If `perform` returns an empty Hash or anything other than a Hash (including nil)
 
 #### Automatic Failure (Error Handling)
 
-If `perform` raises an exception, Busybee reports the job as failed to the workflow engine, along with the error message. The job will then be retried after a configurable backoff delay, up to the maximum retry count set in the [BPMN process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (not shown here):
+If `perform` raises a `StandardError`, Busybee reports the job as failed to the workflow engine, along with the error message. The job will then be retried after a configurable backoff delay, until it has used the attempts that `retries` allows it in the [BPMN process definition](https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/#task-definition) (not shown here):
 
 ```ruby
 class ProcessPaymentWorker < Busybee::Worker
@@ -152,7 +152,7 @@ end
 
 #### Reporting Failures Your Own Way
 
-Automatic failure is not something you switch off. Every exception that escapes `perform` is reported to the workflow engine.
+Automatic failure is not something you switch off. Every `StandardError` that escapes `perform` is reported to the workflow engine.
 
 What you can change is *what gets reported*. Rescue inside `perform` and resolve the job the way you want it resolved:
 
@@ -177,9 +177,15 @@ class ProcessPaymentWorker < Busybee::Worker
 end
 ```
 
-Anything your rescue doesn't catch is still reported for you.
+Any other `StandardError` is still reported for you.
 
-Three neighboring tools for the cases a rescue in `perform` doesn't cover. To take the whole worker process down on a class of errors rather than failing job after job, use [`shutdown_on`](#shutdown-handling). To adjust what reaches the engine across *every* worker (redacting sensitive text out of error messages, say), reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker. To resolve a class of errors the same way across workers, `around_perform` middleware can rescue them and resolve the job itself ([Resolving After perform Raises](hooks.md#resolving-after-perform-raises)). That holds for a `StandardError`. An error outside that hierarchy, such as a `NotImplementedError`, keeps propagating after middleware fails the job, and the process still exits: only a `rescue` in `perform` itself contains one ([Operating Busybee: Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
+Three neighboring tools cover the cases a rescue in `perform` doesn't:
+
+- **To take the whole worker process down on a class of errors** rather than failing job after job, use [`shutdown_on`](#shutdown-handling).
+- **To adjust what reaches the engine across every worker**, redacting sensitive text out of error messages, say, reach for a [call hook](hooks.md#call-hooks) rather than repeating the same rescue in each worker.
+- **To resolve a class of errors the same way across workers**, rescue them in `around_perform` middleware and resolve the job there ([Resolving After perform Raises](hooks.md#resolving-after-perform-raises)).
+
+**An error outside `StandardError`, such as a `NotImplementedError`, stops the worker process.** Only a `rescue` in `perform` itself contains one: middleware can fail the job, but the error keeps propagating, and the process still exits ([Operating Busybee: Retries, Incidents and Poison Pills](operating.md#retries-incidents-and-poison-pills)).
 
 #### Manual Lifecycle Control
 
@@ -280,11 +286,23 @@ end
 
 An error matches when it, or any error down its `cause` chain, is one you listed. Libraries often raise their own error with the original as its `cause`, and the match still finds it: `shutdown_on PG::ConnectionBad` stops the worker whether ActiveRecord raises `ActiveRecord::ConnectionNotEstablished` while connecting or `ActiveRecord::ConnectionFailed` mid-query.
 
-You can also configure shutdown errors globally for all workers in your application via [`Busybee.shutdown_on_errors`](configuration.md).
+**When an error matches**, the worker process stops:
 
-`shutdown_on` accepts only `StandardError` subclasses. Classes outside that hierarchy (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raise an error at class-definition time, because the per-job rescue that consults `shutdown_on` catches only `StandardError`. Signal-class errors are handled separately via the CLI's signal traps; there's nothing to configure here. `Busybee::GRPC::Error` and its subclasses raise too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`). A gRPC status class you list, such as `GRPC::Unavailable`, matches errors from your own gRPC calls, never busybee's own gateway errors; [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away) covers what a worker does when it loses the gateway.
+1. The job whose `perform` raised the error is reported as failed, spending a retry like any other failure.
+2. The worker stops requesting new jobs.
+3. It hands back the jobs it received but hadn't started, with their retry counts untouched (a job with none left gets one), so another worker picks them up.
+4. The process exits.
 
-When a shutdown is triggered, the job whose `perform` raised the error is reported as failed, spending a retry like any other failure. The worker process then stops requesting new jobs, hands back the jobs it received but hadn't started, with their retry counts untouched (a job with none left gets one), so another worker picks them up, and exits. [Worker lifecycle hooks](hooks.md#worker-hooks) observe the whole sequence, with the closing snapshot reporting [`reason: :unhealthy`](hooks.md#stop-reasons).
+[Worker lifecycle hooks](hooks.md#worker-hooks) observe the whole sequence, with the closing snapshot reporting [`reason: :unhealthy`](hooks.md#stop-reasons).
+
+You can also configure shutdown errors globally for all workers in your application via [`Busybee.shutdown_on_errors`](configuration.md#shutdown_on_errors).
+
+**Two kinds of class are refused.** `shutdown_on` raises `Busybee::InvalidWorkerDefinition` as your worker class loads, and `Busybee.shutdown_on_errors` raises `ArgumentError`, for:
+
+- **A class outside `StandardError`**, such as `Interrupt`, `NoMemoryError` or `LoadError`: the per-job rescue that consults these lists catches only `StandardError`. Signals need no entry, since the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully.
+- **`Busybee::GRPC::Error` or a subclass of it**: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`).
+
+A gRPC status class you list, such as `GRPC::Unavailable`, matches errors from your own gRPC calls, never busybee's own gateway errors; [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away) covers what a worker does when it loses the gateway.
 
 The exception that carries the stop is `Busybee::Worker::Shutdown`, which busybee raises for a `shutdown_on` match and which you can raise yourself to declare the worker unhealthy. An ordinary `rescue` in your `perform`, around a client call say, doesn't stop it.
 
@@ -327,7 +345,14 @@ def perform
 end
 ```
 
-Worth knowing about how `status` relates to `result` and `error`: `result` and `error` are worker-side records of what came out of executing the job, captured the moment your `perform` decides them. `status` is the engine's ledger as reflected on this worker, and advances only after the relevant GRPC call (`complete_job`, `fail_job`, or `throw_bpmn_error`) succeeds. In normal operation the two views agree, but transient GRPC failures can produce divergence (e.g., a `:failed` worker-side status while the engine has the job in an incident); the worker doesn't observe engine state directly. A naming bridge that helps when cross-referencing Zeebe docs or Operate: Busybee's `:ready` is the worker-side name for what Zeebe calls the **ACTIVATED** state.
+**`status` answers a different question than `result` and `error`:**
+
+- **`result` and `error`** are worker-side records of what came out of executing the job, kept whether or not the engine has heard.
+- **`status`** is the engine's ledger as reflected on this worker, and advances only after the relevant GRPC call (`complete_job`, `fail_job`, or `throw_bpmn_error`) succeeds.
+
+In normal operation the two views agree, but a transient GRPC failure can make them diverge. Say the engine's response to an automatic completion is lost: `status` stays `:ready`, `result` holds the variables, and `error` is a `Busybee::GRPC::Error`, while the engine may well have completed the job. The worker doesn't observe engine state directly: a job that failed with no retries left reads `:failed` here, whether or not the engine raised an incident.
+
+When cross-referencing Zeebe docs or Operate, read Busybee's `:ready` as the worker-side name for what Zeebe calls the **ACTIVATED** state.
 
 Variables and headers support both hash-style and method-style access, including nested values:
 
@@ -706,7 +731,7 @@ In a Rails app, each job runs inside your app's executor, the way Rails runs eac
 - **Busybee wraps jobs in the executor, not the reloader.** A worker keeps the worker classes it started with; restart it to pick up code you change in development.
 - **A worker started inside a running executor** (inside `Rails.application.executor.wrap`, say) runs the jobs on that thread inside the executor already running, so they get no per-job reset. The `busybee` command starts outside one.
 
-Rails reports what escapes its executor to `Rails.error`. busybee handles a failed job itself, so job failures don't reach your error reporter on their own ([Hooks at a Glance](hooks.md#hooks-at-a-glance) reports them from `after_perform`), and neither does a worker's stop through a `Busybee::Worker::Shutdown`. What can: an error busybee can't recover from, such as a `NoMemoryError` (on Rails 7.2 and later; earlier versions report only a `StandardError`), or an error in busybee itself. To see unhealthy stops in your error tracker, report them from `on_worker_shutdown`:
+Rails reports what escapes its executor to `Rails.error`. busybee handles a failed job itself, so job failures don't reach your error reporter on their own ([Hooks at a Glance](hooks.md#hooks-at-a-glance) reports them from `on_job_executed`), and neither does a worker's stop through a `Busybee::Worker::Shutdown`. What can: an error busybee can't recover from, such as a `NoMemoryError` (on Rails 7.2 and later; earlier versions report only a `StandardError`), or an error in busybee itself. To see unhealthy stops in your error tracker, report them from `on_worker_shutdown`:
 
 ```ruby
 config.on_worker_shutdown(reason: :unhealthy) do |worker|
@@ -751,9 +776,21 @@ The worker process responds to standard Unix signals:
 | `TERM` | Same as INT | Same as INT |
 | `QUIT` | Same as INT | Same as INT |
 
-During graceful shutdown, any jobs that were received from the workflow engine but not yet started are handed back to the workflow engine unworked, with their retry count preserved (a job with none left gets one), so they'll be picked up by another worker. A streaming or hybrid worker first waits for the thread reading its job stream to finish, within `shutdown_wait_timeout` (20 seconds by default), which your teardown hooks share. Each handback is a call to the engine with no deadline of its own, so a gateway that is slow to answer lengthens the shutdown, though not toward `shutdown_wait_timeout`; keep [teardown hooks](hooks.md#keep-hook-bodies-fast) light to leave your grace period room for it. Two cases leave them to come back when their activation times out instead: the forced second-signal shutdown, and any error other than a `StandardError` or a `Shutdown` (such as `NoMemoryError`), including one that arrives while the graceful shutdown is under way. An error that arrives once the shutdown is under way, such as the gateway failing a fetch, a worker declared unhealthy, or a failure on a streaming worker's thread reading the job stream, doesn't turn it into a crash: the shutdown finishes as the graceful stop it was, and the error reaches `on_worker_shutdown` (see [Stop Reasons](hooks.md#stop-reasons)). An error other than a `StandardError` or a `Shutdown` still leaves jobs to time out, and not only the struck worker's: in a [multi-worker process](#when-one-worker-fails), every worker leaves its jobs to time out.
+A graceful shutdown:
 
-For how long a stop can take, and how to size your orchestrator's grace period around it, see [Operating Busybee: Shutting Down](operating.md#shutting-down).
+- **Finishes the job in progress**, however long its `perform` takes. In a multi-worker process, another worker whose stop overruns its deadline can [cut it short](operating.md#with-several-workers-in-one-process).
+- **Hands back the jobs not yet started.** Any others the worker had received go back to the workflow engine unworked, with their retry count preserved (a job with none left gets one), so they'll be picked up by another worker.
+- **Gives the rest of the stop `shutdown_wait_timeout`**, 20 seconds by default: your [teardown hooks](hooks.md#keep-hook-bodies-fast), and a streaming or hybrid worker's wait for the thread reading its job stream. Busybee's own work handing jobs back takes time on top of `shutdown_wait_timeout`, while your hooks' time there counts toward it. Keep teardown hooks light to leave your grace period room for the handbacks.
+
+For everything a stop waits for, a polling worker's open request included, and how to size your orchestrator's grace period around it, see [Operating Busybee: Shutting Down](operating.md#shutting-down).
+
+Jobs not yet started aren't handed back, and return to the engine only when their activation times out, after:
+
+- **A forced shutdown**, on a second signal.
+- **An error other than a `StandardError` or a `Shutdown`**, such as a `NoMemoryError`, even one that arrives while a graceful shutdown is under way. In a [multi-worker process](#when-one-worker-fails), every worker leaves its jobs to time out, not only the one the error struck.
+- **A shutdown that outlives `shutdown_wait_timeout`**, which the `busybee` command ends before it reaches them.
+
+Most errors that arrive once a graceful shutdown is under way, such as the gateway failing a fetch, don't turn it into a crash: see [When an Error Arrives During a Stop](hooks.md#when-an-error-arrives-during-a-stop).
 
 ### Worker Modes
 
@@ -856,7 +893,9 @@ streaming buffer: true, buffer_throttle: 5.0  # 5ms delay between accepting each
 | `0` | Minimal possible throttling (see Sleep Granularity, below) | ~200k - ~1M jobs/sec |
 | `0.1` - `10` (ms) | Practical range for stable throttling | Up to 10,000 jobs/sec |
 
-Note that `buffer_throttle` is not a panacea. If your system is generating jobs at a faster rate than your worker can process them, enabling throttling **alone** will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for). The _true_ solution to the problem of having too many jobs is to add additional capacity by scaling your worker horizontally, adding more replicas. Scaling vertically adds less: more memory gives the buffer room to grow but works no job sooner, and a faster CPU speeds up only a CPU-bound `perform`, not one that waits on I/O. In such a situation, using `buffer_throttle` lets you ensure that any one replica never gets overloaded and runs out of memory.
+**Throttling alone doesn't fix a worker that can't keep up.** If your system is generating jobs at a faster rate than your worker can process them, `buffer_throttle` by itself will only make the problem worse. If the stream for your worker is [marked `not-ready` by the gRPC gateway due to being too slow](https://docs.camunda.io/docs/components/concepts/job-workers/#backpressure), some future jobs will not be routed to it and will end up "hidden" in the workflow engine's buffer, where they will never be sent to a stream (and must be polled for).
+
+**The real solution to having too many jobs is more capacity.** Scale your worker horizontally, by adding more replicas; `buffer_throttle` then lets you ensure that any one replica never gets overloaded and runs out of memory. Scaling vertically adds less: more memory gives the buffer room to grow but works no job sooner, and a faster CPU speeds up only a CPU-bound `perform`, not one that waits on I/O.
 
 > Worker-lifecycle hooks (`on_worker_*`) surface live buffer depth for exactly this: each receives a `Busybee::Worker::Status` carrying `current_buffer_size` and `peak_buffer_size`, so you can monitor buffer growth and detect when a worker needs additional capacity. The same `Worker::Status` is also stamped onto each job (`job.worker_status`) when it's activated, when it starts executing and when it's done (or when it's handed back), so job hooks can sample buffer depth as each job passes through, rather than only at the four worker-lifecycle moments. It doesn't change during `perform`. See [Hooks](hooks.md#worker-hooks).
 
@@ -892,9 +931,21 @@ Jobs of the *same* type are always processed sequentially. That is, only one ins
 
 #### When One Worker Fails
 
-**One worker's unhandled error stops all of them.** The failing worker is logged by name and class, its siblings are shut down, and the error is re-raised out of the process so your orchestrator sees a failed container and replaces it. A worker that stops on its own, say because the engine closed its job stream, takes the rest with it too, gracefully and under its own reason, so the process exits and is replaced rather than leaving that job type unworked. The others stop taking jobs as soon as that worker's stop begins, finish the `perform` in progress, and begin their own stops once its stop is over. A worker's `on_worker_stop_requested` may begin a moment before every other worker has stopped taking jobs. Every worker that had started fires its `on_worker_shutdown` with the crash's reason, so a container of five running workers produces five shutdown events, one of which carries the error. A worker stopped before it started fires none, and logs `Stopped <Worker> before it started (<reason>)` instead.
+**One worker's unhandled error stops all of them.** The failing worker is logged by name and class, its siblings are shut down, and the error is re-raised out of the process so your orchestrator sees a failed container and replaces it. A worker that stops on its own, say because the engine closed its job stream, takes the rest with it too, gracefully and under its own reason, so the process exits and is replaced rather than leaving that job type unworked.
 
-How hard the shutdown is depends on what went wrong. An ordinary error leaves the process healthy enough to be polite, so each worker drains: jobs in hand go back to the engine promptly and are picked up by whoever replaces you. Any error other than a `StandardError` or a `Shutdown`, such as a `NoMemoryError` or a `NotImplementedError`, skips the drain in every worker, so busybee makes no more calls from a process in that state, and it may skip hooks too, `on_worker_shutdown` included. Those jobs come back to the engine the slower way, when their activation times out. Such an error stops the other workers even when the worker it struck absorbed it on its way down, as a streaming worker's thread reading the job stream does during a shutdown already under way; the process then exits with status 1 without re-raising it.
+The other workers follow it down:
+
+1. As soon as that worker's stop begins, they stop taking jobs, though its `on_worker_stop_requested` may begin a moment before all of them have.
+2. Once that worker's stop is over, they begin their own, each letting a `perform` still in progress finish.
+
+Every worker that had started fires its `on_worker_shutdown` with that same reason, so a container of five running workers produces five shutdown events. When an error began it, one of the five carries the error. A worker stopped before it started fires none, and logs `Stopped <Worker> before it started (<reason>)` instead.
+
+How hard the shutdown is depends on what went wrong:
+
+- **After an ordinary error**, a `StandardError` or a `Shutdown`, the process is healthy enough to be polite, so each worker drains: jobs in hand go back to the engine promptly and are picked up by whoever replaces you.
+- **After any other error**, such as a `NoMemoryError` or a `NotImplementedError`, every worker skips the drain, so busybee makes no more calls from a process in that state. It may skip hooks too, `on_worker_shutdown` included. The jobs in hand come back to the engine the slower way, when their activation times out.
+
+An error of the second kind stops the other workers even when the worker it struck absorbed it on its way down, as a streaming worker's thread reading the job stream does during a shutdown already under way. The process then exits with status 1 without re-raising it.
 
 Worth knowing when planning capacity: with one poison worker class deployed across a hundred containers, that's a hundred containers churning, not one.
 
@@ -1016,14 +1067,24 @@ The first non-nil value wins. This means `0` and `false` are valid explicit valu
 
 The [per-worker settings](#yaml-reference) this applies to are: `worker_mode`, `max_jobs`, `request_timeout`, `max_poll_backoff`, `job_timeout`, `fail_job_backoff`, `backpressure_delay`, `buffer`, and `buffer_throttle`.
 
-**Process-wide settings** (like `--log-format`, `--worker-name` and `--cluster-address`) follow a simpler chain: your app's configuration, then the CLI flag, then any environment variable and the default. A value your app set before the CLI ran stands over the flag. In a Rails app, which the CLI loads after applying its flags, a value from `config.x.busybee` or from `Busybee.configure` in an initializer replaces the flag's. busybee logs a line when a flag gives way to a value set before it, or to `config.x.busybee`:
+**Process-wide settings** (like `--log-format`, `--worker-name` and `--cluster-address`) follow a simpler chain: your app's configuration, then the CLI flag, then any environment variable and the default. `shutdown_wait_timeout` follows the same chain with top-level YAML in the flag's place. These settings don't participate in per-worker overrides because they always apply to the entire process.
+
+Your app's configuration wins whenever it is set:
+
+- **Before the CLI ran:** the value stands over the flag.
+- **As your Rails app loads,** which the CLI does after applying its flags: a value from `config.x.busybee`, or from `Busybee.configure` in an initializer, replaces the flag's.
+
+busybee logs a line when a flag gives way to a value set before it, or to `config.x.busybee`:
 
 ```
 [busybee] Overriding --cluster-address "zeebe-a:26500" with Busybee.cluster_address "zeebe-b:26500"
 [busybee] Overriding --cluster-address "zeebe-a:26500" with config.x.busybee.cluster_address "zeebe-b:26500"
 ```
 
-A `Busybee.credentials` object your app assigns keeps its own address over `--cluster-address`, and busybee logs that too, naming `Busybee.credentials.cluster_address`. `shutdown_wait_timeout` follows the same chain with top-level YAML in the flag's place. One exception: when `config.x.busybee` sets any credential key, Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address afterward doesn't reach them; assign `Busybee.credentials` instead. Process-wide settings don't participate in per-worker overrides because they always apply to the entire process.
+Credentials carry a cluster address of their own, which matters in two cases:
+
+- **Your app assigns a `Busybee.credentials` object:** it keeps its own address over `--cluster-address`, and busybee logs that too, naming `Busybee.credentials.cluster_address`.
+- **`config.x.busybee` sets any credential key, `cluster_address` included:** Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address afterward doesn't reach them. Assign `Busybee.credentials` instead.
 
 For gem-level defaults (the bottom of the chain), see [Configuration](configuration.md).
 
@@ -1241,7 +1302,15 @@ RSpec.describe ProcessOrderWorker, :busybee do
 end
 ```
 
-Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest. `job.result` is what your worker completed the job with, which is what the engine receives (for a [`complete_job_on_success false`](#complete_job_on_success) worker, nil until it calls `complete!`), and `job.process_instance_business_id` reads the process instance's business ID, whether the job arrived with it or your worker staged it. A job that fails keeps its error on `job.error`, and the error isn't re-raised into your example, so assert `be_complete` or `be_failed` alongside any side effect you check. An error that stops the worker still raises: a `Busybee::Worker::Shutdown`, a `shutdown_on` match, or one outside `StandardError`, such as a `NotImplementedError`. A `shutdown_on` match raises as a `Busybee::Worker::Shutdown` whose `cause` is your error, so expect the `Shutdown` and check its `cause`: an expectation that `PG::ConnectionBad` is raised won't match.
+**Building the job.** Keyword arguments go to `build_test_job`, which builds one job of your worker's type from them: `variables:`, `headers:`, `bpmn_process_id:`, `retries:`, `priority:`, `process_instance_business_id:` (the business ID the job arrives with), and the rest.
+
+**Reading the job you get back:**
+
+- `job.result` is what your worker completed the job with, which is what the engine receives. For a [`complete_job_on_success false`](#complete_job_on_success) worker, it's nil until the worker calls `complete!`.
+- `job.error` is the error of a job that failed. It isn't re-raised into your example, so assert `be_complete` or `be_failed` alongside any side effect you check.
+- `job.process_instance_business_id` is the process instance's business ID, whether the job arrived with it or your worker staged it.
+
+**An error that stops the worker still raises:** a `Busybee::Worker::Shutdown`, a `shutdown_on` match, or one outside `StandardError`, such as a `NotImplementedError`. A `shutdown_on` match raises as a `Busybee::Worker::Shutdown` whose `cause` is your error, so expect the `Shutdown` and check its `cause`: an expectation that `PG::ConnectionBad` is raised won't match.
 
 In a Rails app, `execute_worker` runs each job inside your app's executor, as a running worker does ([Each Job in Its Own Unit of Work](#each-job-in-its-own-unit-of-work)), so a `Current` attribute your example sets before the call doesn't reach `perform`, and may be cleared once it returns. Pass per-job data in the job's variables or headers, or on `job.context`. Transactional fixtures are unaffected: the job uses your example's connection and sees its rows.
 
@@ -1328,7 +1397,7 @@ it "records the completion" do
 end
 ```
 
-#### Building the other carriers
+#### Building the Other Carriers
 
 Hooks receive a `Worker::Status` or a `Client::Call` rather than a `Job`, and those have builders too. Each builds what production builds, so the projections a hook reads (`context_tags`, `logging_context`) are *computed*; a hand-written double would freeze your belief about them into the assertion and stay green when the contract moved.
 
@@ -1354,7 +1423,7 @@ job.error_class # => Net::ReadTimeout
 
 Fixture construction never fires your hooks, so building one of these cannot pollute what the example is about to observe.
 
-#### Programming failures
+#### Programming Failures
 
 `build_test_client` takes a handler per RPC. The block **is** the handler, so return a response message for success and raise a `GRPC::BadStatus` subclass for a failure:
 

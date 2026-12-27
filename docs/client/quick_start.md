@@ -94,16 +94,32 @@ client = Busybee::Client.new(
 
 ### Rails Configuration
 
-In a Rails app, configure via `config/application.rb` or an initializer:
+In a Rails app, configure the connection once, per environment:
 
 ```ruby
-# config/application.rb or config/initializers/busybee.rb
+# config/environments/development.rb
+Rails.application.configure do
+  config.x.busybee.credential_type = :insecure
+  config.x.busybee.cluster_address = "localhost:26500"
+end
+
+# config/environments/production.rb
 Rails.application.configure do
   config.x.busybee.credential_type = :camunda_cloud
-  config.x.busybee.cluster_address = ENV["CLUSTER_ADDRESS"]  # for local/TLS
-  # OAuth credentials are passed to Client.new, not configured globally
+  config.x.busybee.client_id = ENV["CAMUNDA_CLIENT_ID"]
+  config.x.busybee.client_secret = ENV["CAMUNDA_CLIENT_SECRET"]
+  config.x.busybee.cluster_id = ENV["CAMUNDA_CLUSTER_ID"]
+  config.x.busybee.region = ENV["CAMUNDA_CLUSTER_REGION"]
 end
 ```
+
+Then build clients anywhere in your app with no arguments:
+
+```ruby
+client = Busybee::Client.new
+```
+
+Set `config.x.busybee` in these files or in `config/application.rb`, not in an initializer, which runs after Busybee has read it. In an initializer, call [`Busybee.configure`](../configuration.md#separate-initializer) instead.
 
 ## Step 4: Create a BPMN Process
 
@@ -217,9 +233,9 @@ Now that you have a running process instance, you might want to:
 - **Broadcast a signal** to all waiting instances: `client.broadcast_signal("system-shutdown")`
 - **Set variables** on a running instance: `client.set_variables(instance_key, vars: { status: "approved" })`
 
-See the API Reference section below for complete documentation of all available methods.
+See the [API Reference](../client.md#api-reference) for complete documentation of all available methods.
 
-# Credential Types
+## Credential Types
 
 Busybee supports four credential types for different environments:
 
@@ -230,7 +246,7 @@ Busybee supports four credential types for different environments:
 | `:oauth` | Self-hosted with OAuth | Yes | OAuth2 client credentials |
 | `:camunda_cloud` | Camunda Cloud SaaS | Yes | OAuth2 (auto-configured) |
 
-## Insecure Credentials
+### Insecure Credentials
 
 For local development with no TLS or authentication:
 
@@ -241,7 +257,7 @@ client = Busybee::Client.new(insecure: true)
 client = Busybee::Client.new(insecure: true, cluster_address: "zeebe:26500")
 ```
 
-## TLS Credentials
+### TLS Credentials
 
 For self-hosted Zeebe with TLS but no client authentication:
 
@@ -252,7 +268,7 @@ client = Busybee::Client.new(
 )
 ```
 
-## OAuth Credentials
+### OAuth Credentials
 
 For self-hosted Zeebe with OAuth2 authentication:
 
@@ -266,7 +282,7 @@ client = Busybee::Client.new(
 )
 ```
 
-## Camunda Cloud Credentials
+### Camunda Cloud Credentials
 
 For Camunda Cloud, the cluster address and OAuth configuration are derived automatically:
 
@@ -279,6 +295,6 @@ client = Busybee::Client.new(
 )
 ```
 
-# Next Steps
+## Next Steps
 
 For complete API documentation, error handling details, and advanced usage, see the [Client documentation](../client.md).

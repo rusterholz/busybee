@@ -100,7 +100,7 @@ When `cluster_address` is not explicitly provided, Busybee uses this precedence:
 3. `CLUSTER_ADDRESS` environment variable
 4. Default: `"localhost:26500"` (lowest priority)
 
-This allows you to set a default cluster address once and override it selectively when needed. One exception: when `config.x.busybee` sets any credential key, Busybee builds its credentials while Rails boots, and an initializer that changes `Busybee.cluster_address` afterward doesn't reach them. Assign `Busybee.credentials` instead.
+This allows you to set a default cluster address once and override it selectively when needed. One exception: when `config.x.busybee` sets any credential key, `cluster_address` included, Busybee builds its credentials while Rails boots, and an initializer that changes `Busybee.cluster_address` afterward doesn't reach them. Assign `Busybee.credentials` instead.
 
 ### Environment Variables
 
@@ -153,15 +153,22 @@ Busybee wraps low-level GRPC errors in Ruby exceptions that are easier to work w
 
 All Busybee errors inherit from `Busybee::Error`, so you can rescue broadly or narrowly. There are two exceptions: the testing helpers' own errors, which inherit from [`Busybee::Testing::Error`](testing.md#testing-errors) instead, and [`Busybee::Worker::Shutdown`](workers.md#shutdown-handling), which inherits from `Exception` directly.
 
-| Error Class | When Raised |
-|-------------|-------------|
-| `Busybee::Error` | Base class for all Busybee errors. Never raised directly; exists for `rescue Busybee::Error`. |
-| `Busybee::GRPC::Error` | Any GRPC operation failure (network issues, invalid requests, server errors). See below. |
-| `Busybee::InvalidOAuthResponse` | OAuth token endpoint returned invalid JSON. |
-| `Busybee::InvalidJobJson` | Job variables or headers contain malformed JSON. |
-| `Busybee::JobAlreadyHandled` | Attempted to complete, fail, or throw error on a job that has already been handled. |
-| `Busybee::OAuthTokenRefreshFailed` | HTTP error received from OAuth refresh token endpoint. |
-| `Busybee::StreamAlreadyClosed` | Attempted to iterate a job stream that was already closed. |
+| Error Class | When Raised | See |
+|-------------|-------------|-----|
+| `Busybee::Error` | Base class for all Busybee errors. Never raised directly; exists for `rescue Busybee::Error`. | |
+| `Busybee::BusinessIdAlreadyAssigned` | Attempted to stage a business ID on a job that arrived with one. | [Completing with a Business ID](#completing-with-a-business-id) |
+| `Busybee::GRPC::Error` | Any GRPC operation failure (network issues, invalid requests, server errors). | [GRPC::Error Wrapper Class](#grpcerror-wrapper-class) |
+| `Busybee::InvalidJobJson` | Job variables or headers contain malformed JSON. | [The Job Object](#the-job-object) |
+| `Busybee::JobAlreadyHandled` | Attempted to complete, fail, or throw error on a job that has already been handled, or to stage a business ID on one. | [The Job Object](#the-job-object) |
+| `Busybee::MissingInput` | A required input is missing from the job. Fails the job before `perform` runs. | [Workers: Input Options](workers.md#input-options) |
+| `Busybee::MissingOutput` | A required output is missing as a worker completes its job. | [Workers: When Outputs Are Checked](workers.md#when-outputs-are-checked) |
+| `Busybee::ReentrantCall` | A call hook tried to make a client call of its own. | [Hooks: A Call Hook Can't Make a Call](hooks.md#a-call-hook-cant-make-a-call) |
+| `Busybee::StreamAlreadyClosed` | Attempted to iterate a job stream that was already closed. | [JobStream](#jobstream) |
+| `Busybee::UndeclaredOutput` | A worker completes its job with an output it never declared. | [Workers: Strict Output Validation](workers.md#strict-output-validation) |
+
+When Busybee can't fetch an OAuth token, the call that needed it raises `Busybee::GRPC::Error` with `grpc_status` `:unavailable`. Its message names the cause: `Busybee::OAuthTokenRefreshFailed` when the token endpoint returned an HTTP error, `Busybee::InvalidOAuthResponse` when it returned invalid JSON.
+
+Four more report a setup mistake, as you configure, build a client or boot: `Busybee::CannotDetectCredentials` (credential parameters that match no credential type), `Busybee::InvalidWorkerDefinition` (a worker declaration busybee can't use), and, from the `busybee` command, `Busybee::NoWorkersSpecified` and `Busybee::WorkerNotFound`.
 
 ### GRPC::Error Wrapper Class
 

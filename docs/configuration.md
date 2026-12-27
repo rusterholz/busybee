@@ -241,7 +241,10 @@ Busybee.backpressure_statuses = %i[resource_exhausted unavailable]
 
 ### GRPC Keepalive
 
-HTTP/2 keepalive pings on the gRPC channel. Their purpose is the streaming worker's job-activation stream: it has no request deadline, so a transport that dies silently (a suspended host, a connection reset a proxy swallowed) would otherwise leave the worker blocked on the stream forever, healthy to a liveness probe but activating nothing. Keepalive pings detect the dead transport and surface it as a gateway error, and the worker stops with `gateway_error`: your orchestrator's restart is the reconnect (see [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away)). Busybee's other calls, such as completing or failing a job, carry no deadline either, so keepalive is what ends a wait on a dead transport for them too. Either way, the wait ends within about one interval plus one timeout of the transport going silent: 65 seconds at the defaults. Enabled by default.
+HTTP/2 keepalive pings on the gRPC channel, enabled by default. They detect a transport that dies silently (a suspended host, a connection reset a proxy swallowed) and surface it as a gateway error, ending any wait on it within about one interval plus one timeout of its going silent: 65 seconds at the defaults. Two kinds of wait depend on them:
+
+- **A streaming worker's job stream** has no request deadline, so a dead transport would otherwise leave the worker blocked on the stream forever, healthy to a liveness probe but activating nothing. With keepalive, the worker stops with `gateway_error`: your orchestrator's restart is the reconnect (see [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away)).
+- **Busybee's other calls**, such as completing or failing a job, carry no deadline either, so keepalive is what ends a wait on a dead transport for them too.
 
 Both knobs take a [duration](#how-busybee-reads-durations); `nil` restores the default. Setting **both** to `false` disables keepalive; setting only one is an error.
 
@@ -373,7 +376,9 @@ Busybee.worker_name = "worker-#{Process.pid}"
 
 #### `shutdown_wait_timeout`
 
-How long a worker's stop may take once the `perform` in progress has finished: your teardown hooks (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and, on a streaming or hybrid worker, the thread reading the job stream, all within this one deadline. Busybee's own work handing back the jobs a worker never started doesn't count toward it; your hooks' time there does. A worker waiting on another thread's part of the stop carries on without it at the deadline, and the `busybee` command ends a stop still running then (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)). One value serves every worker in the process: size it against your own code, your longest `perform` plus the slowest worker's teardown hooks, so a stop never has to cut a `perform` short (see [Sizing the Grace Period](operating.md#sizing-the-grace-period)). A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
+How long a worker's stop may take once the `perform` in progress has finished: your teardown hooks (`on_worker_stop_requested`, `on_worker_stopping`, `on_worker_shutdown`) and, on a streaming or hybrid worker, the wait for the thread reading the job stream, all within this one deadline. Busybee's own work handing back the jobs a worker never started comes on top of it; your hooks' time there counts. The `busybee` command ends a stop still running at the deadline (see [Operating Busybee: What a Stop Waits For](operating.md#what-a-stop-waits-for)).
+
+One value serves every worker in the process. Size it to your longest `perform` plus the slowest worker's teardown hooks, so a stop never has to cut a `perform` short (see [Sizing the Grace Period](operating.md#sizing-the-grace-period)). A top-level `shutdown_wait_timeout` in [YAML](workers.md#yaml-configuration) sets it too.
 
 | | |
 |--|--|
@@ -550,11 +555,14 @@ When resolving configuration values, Busybee follows this precedence (highest to
 
 1. **Explicit parameter** - Values passed directly to methods (e.g., `Client.new(cluster_address: "...")`)
 2. **Module or Rails configuration, whichever is written last** - Values set via `Busybee.configure` or direct assignment, and values from `config.x.busybee.*` (when Rails is present). The Railtie applies the keys you set while Rails boots, before `config/initializers/*` run, so `Busybee.configure` in an initializer overrides Rails configuration. A value set before boot (in `spec_helper.rb`, say) holds unless `config.x.busybee` sets the same key
-3. **`busybee` command flags** - `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in its YAML. A flag counts only where your app sets nothing: a value your app configured before the command ran stands, and in a Rails app, which the command loads after applying its flags, Rails configuration or an initializer replaces the flag's. busybee logs when a flag gives way to a value set before it or in `config.x.busybee`. A `Busybee.credentials` object your app assigns keeps its own address over `--cluster-address`, and busybee logs that too
+3. **`busybee` command flags** - `--cluster-address`, `--worker-name` and `--log-format`, and the top-level `shutdown_wait_timeout` in its YAML. A flag counts only where your app sets nothing, before the command runs or as Rails loads (see [Workers: Configuration Precedence](workers.md#configuration-precedence) for when busybee logs that a flag gave way)
 4. **Environment variables** - Fallback for supported options
 5. **Defaults** - Built-in default values
 
-One exception: when `config.x.busybee` sets any credential key, Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address or credential settings afterward doesn't reach them. Assign `Busybee.credentials` instead.
+Two exceptions concern credentials, which carry a cluster address of their own:
+
+- A `Busybee.credentials` object your app assigns keeps its own address over `--cluster-address`.
+- When `config.x.busybee` sets any credential key, `cluster_address` included, Busybee builds its credentials while Rails boots, and an initializer that changes the cluster address or credential settings afterward doesn't reach them. Assign `Busybee.credentials` instead.
 
 For credential parameters specifically, see [Client: Cluster Address Resolution](client.md#cluster-address-resolution).
 
@@ -714,6 +722,6 @@ Exception classes that trigger a graceful worker shutdown when raised during `pe
 Busybee.shutdown_on_errors = [PG::ConnectionBad, Redis::ConnectionError]
 ```
 
-An error matches when it, or any error down its `cause` chain, is a listed class, so `PG::ConnectionBad` matches inside ActiveRecord's `ConnectionNotEstablished` and `ConnectionFailed`. See [Shutdown Handling](workers.md#shutdown-handling).
+When a listed error, or one with a listed error down its `cause` chain, escapes `perform`, the job is reported as failed, the worker hands back the jobs it hadn't started, and the process exits.
 
-Entries must be `StandardError` subclasses, since the per-job rescue that checks this list catches only `StandardError`. Anything else (e.g., `Interrupt`, `NoMemoryError`, `LoadError`) raises `ArgumentError` at assignment. Signals need no entry: the CLI traps `INT`, `QUIT` and `TERM` and stops workers gracefully. `Busybee::GRPC::Error` and its subclasses raise `ArgumentError` too: busybee already stops a worker whose job fetching fails, with reason `:gateway_error`, and its own calls raise `Busybee::GRPC::Error` in routine cases, such as completing a job whose process instance was canceled (`NOT_FOUND`). A gRPC status class you list, such as `GRPC::Unavailable`, matches errors from your own gRPC calls, never busybee's own gateway errors; see [When the Gateway Goes Away](operating.md#when-the-gateway-goes-away) for what a worker does when it loses the gateway.
+Entries must be `StandardError` subclasses other than `Busybee::GRPC::Error` and its own subclasses; any other raises `ArgumentError` at assignment. See [Workers: Shutdown Handling](workers.md#shutdown-handling) for which errors match, why those classes are refused, and what the shutdown does.
