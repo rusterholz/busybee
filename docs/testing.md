@@ -80,17 +80,17 @@ job = activate_job("my-task", timeout: 2000)
 jobs = activate_jobs("my-task", max_jobs: 5, timeout: 2.seconds)
 ```
 
-See [The harness picks its own timings](#the-harness-picks-its-own-timings) for every default.
+See [The Harness Picks Its Own Timings](#the-harness-picks-its-own-timings) for every default.
 
 For authenticated cluster connections (TLS, OAuth, Camunda Cloud), configure credentials via `Busybee.configure` in your Rails `config/environments/test.rb` or equivalent. See [Providing Credentials](client.md#providing-credentials) for details.
 
-### A note on units
+### A Note on Units
 
 One parameter name in Busybee means seconds: **`wait:`**. It appears only on the helpers that pause your test process: [`assert_process_completed!`](#assert_process_completedwait-025) and [`zeebe_available?`](#zeebe_availablewait-5).
 
 Everything else, here and throughout the gem, is a [duration](configuration.md#how-busybee-reads-durations): a bare number means milliseconds, and an `ActiveSupport::Duration` works anywhere. That includes the helpers sitting right next to those two: `activate_job(timeout:)` and `publish_message(ttl:)` both set real Zeebe duration fields, so they read like every other duration in the gem.
 
-### The harness picks its own timings
+### The Harness Picks Its Own Timings
 
 Those durations have defaults, and the defaults belong to the harness rather than to your application's configuration:
 
@@ -236,7 +236,7 @@ Activates a single job of the specified type. Raises `Busybee::Testing::NoJobsAv
 
 **Parameters:**
 - `type` (String) - Job type to activate
-- `timeout` (Integer, ActiveSupport::Duration, optional) - How long to wait for a job. Defaults to `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
+- `timeout` (Integer, ActiveSupport::Duration, optional) - How long to wait for a job. Defaults to `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS` (5,000ms); see [The Harness Picks Its Own Timings](#the-harness-picks-its-own-timings)
 
 **Returns:** `ActivatedJob` instance
 
@@ -268,7 +268,7 @@ Every job `activate_jobs` returns is activated and locked, even if you use only 
 - `type` (String) - Job type to activate
 - `expected` (Integer) - How many jobs to wait for. Must be positive
 - `max_jobs` (Integer) - The most jobs to activate. Must be positive
-- `timeout` (Integer, ActiveSupport::Duration, optional) - How long to wait for jobs. Defaults to `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
+- `timeout` (Integer, ActiveSupport::Duration, optional) - How long to wait for jobs. Defaults to `Busybee::Testing::ACTIVATE_JOB_TIMEOUT_MS` (5,000ms); see [The Harness Picks Its Own Timings](#the-harness-picks-its-own-timings)
 
 **Returns:** Array of `ActivatedJob` instances
 
@@ -320,7 +320,7 @@ Publishes a message to Zeebe to trigger message intermediate catch events or mes
 - `name` (String) - Message name matching BPMN definition
 - `correlation_key` (String) - Key to correlate message with process instance
 - `vars` (Hash) - Message payload variables (optional, default: `{}`)
-- `ttl` (Integer, ActiveSupport::Duration, optional) - Message time-to-live. Omitted or `nil`, defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The harness picks its own timings](#the-harness-picks-its-own-timings)
+- `ttl` (Integer, ActiveSupport::Duration, optional) - Message time-to-live. Omitted or `nil`, defaults to `Busybee::Testing::PUBLISH_MESSAGE_TTL_MS` (5,000ms); see [The Harness Picks Its Own Timings](#the-harness-picks-its-own-timings)
 
 **Example:**
 
@@ -368,7 +368,7 @@ Asserts that the current process instance is no longer running. Useful for verif
 It checks by canceling: after `wait`, it asks the engine to cancel the instance, and passes when the engine has no running instance to cancel. So a check that fails has canceled the instance, and a second check on it passes. An instance that ended some other way, canceled by the code under test, say, passes as well.
 
 **Parameters:**
-- `wait` (Numeric) - Seconds to wait before checking (default: `0.25`). See [A note on units](#a-note-on-units)
+- `wait` (Numeric) - Seconds to wait before checking (default: `0.25`). See [A Note on Units](#a-note-on-units)
 
 **Raises:** `ProcessStillRunning` if the process instance is still running. `NoCurrentProcessInstance` if called outside `with_process_instance`, where there is no instance to check
 
@@ -390,7 +390,7 @@ end
 Checks if Zeebe is available and responsive.
 
 **Parameters:**
-- `wait` (Numeric) - Seconds to allow for the check (default: `5`). See [A note on units](#a-note-on-units)
+- `wait` (Numeric) - Seconds to allow for the check (default: `5`). See [A Note on Units](#a-note-on-units)
 
 **Returns:** Boolean
 
@@ -798,7 +798,14 @@ A workflow test runs against a real engine, which every example shares and which
 
 ### Jobs From Other Process Instances
 
-Job types are shared by every instance of every process deployed to the engine, and the engine hands out the oldest job of a type first. So inside `with_process_instance`, `activate_job`, `activate_jobs` and `with_activated_job_instance` work only the jobs of the block's own instance. Any other job they're offered, such as one from an instance an interrupted run left behind, or from another test process on the same engine, is handed back to the engine unworked: its retries untouched (one, if it had none left), and out of reach for a while, so the engine offers the next job of the type. The first job an activation refuses sits out 250 ms (`FOREIGN_JOB_BACKOFF_MS`), the second 500 ms, and so on up to 2 s (`FOREIGN_JOB_MAX_BACKOFF_MS`), and the helper keeps waiting for its own. If none arrives, `NoJobsAvailable` says what was handed back:
+Job types are shared by every instance of every process deployed to the engine, and the engine hands out the oldest job of a type first. So inside `with_process_instance`, `activate_job`, `activate_jobs` and `with_activated_job_instance` work only the jobs of the block's own instance.
+
+Any other job they're offered, such as one from an instance an interrupted run left behind, or from another test process on the same engine, is handed back to the engine unworked:
+
+- **Its retries are untouched**, or one, if it had none left.
+- **It sits out for a while**, so the engine offers the next job of the type: 250 ms for the first job an activation refuses (`FOREIGN_JOB_BACKOFF_MS`), 500 ms for the second, and so on up to 2 s (`FOREIGN_JOB_MAX_BACKOFF_MS`).
+
+Meanwhile the helper keeps waiting for its own. If none arrives, `NoJobsAvailable` says what was handed back:
 
 ```
 No job of type 'charge-card' available for process instance 2251799813685300. Handed back unworked: 1 job of another process instance (2251799813685291). To accept jobs of instances the example didn't start itself, such as a call activity's, tag it busybee_foreign_jobs: :accept
