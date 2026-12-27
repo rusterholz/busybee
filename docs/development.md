@@ -48,7 +48,7 @@ Integration tests will automatically skip if Zeebe is not running, so you can sa
 
 ### Gates vs. Filters
 
-Two different mechanisms decide what runs, and conflating them is how a checkpoint ends up quietly under-run while reporting green.
+Two different mechanisms decide what runs. Mixing them up can leave a run missing specs while it still reports green.
 
 **Environment variables gate eligibility.** `RUN_INTEGRATION_TESTS` and `RUN_CAMUNDA_CLOUD_TESTS` each un-gate a group that is otherwise excluded before RSpec ever considers it; each lives on its own line in `spec/spec_helper.rb`. `TEST_RAILS_INTEGRATION` works differently: it boots the demo app (in `spec/spec_helper.rb`), and the Rails integration specs skip themselves without it, so they report as pending rather than vanishing. The gates are per-group and don't imply one another: setting one does nothing for the others.
 
@@ -228,7 +228,7 @@ bundle exec rubocop -a         # safe autocorrections
 
 CI runs `bundle exec rubocop` as its own job, alongside the unit test matrix. The Zeebe and Rails integration jobs wait for both, so a lint failure stops those before they start.
 
-### Custom cops
+### Custom Cops
 
 `rubocop/comment_density_cops.rb` holds three cops that measure how much of a method, or a file, is given over to comment:
 
@@ -244,11 +244,11 @@ The file is vendored from a shared original that lives outside this repo, with i
 
 Thresholds are defaults carried by the cop file itself, so `.rubocop.yml` overrides only what it needs. Generated protobuf is excluded from all three.
 
-### The comment-density todo
+### The Comment-Density Todo
 
 `.rubocop_todo.yml` carries the offenses that predate these cops, as per-file exclusions. **An excluded file is unwatched for that cop**: a new offense in one will not be reported.
 
-So the todo is a ratchet: **when you change a file listed there, clear its recorded offenses and drop its entries in the same change.** Otherwise the list drains slowest for the files under most active development, which is exactly backwards. Regenerate rather than hand-editing:
+So the todo is a ratchet: **when you change a file listed there, clear its recorded offenses and drop its entries in the same change.** Regenerate rather than hand-editing:
 
 ```bash
 bundle exec rubocop --auto-gen-config --auto-gen-only-exclude --exclude-limit 200 \
@@ -288,48 +288,28 @@ rake zeebe:start
 
 # Wait for services to be fully healthy and ready
 rake zeebe:health
-
-# Check container status
-rake zeebe:status
-
-# View live logs from all services
-rake zeebe:logs
 ```
 
-After running `rake zeebe:start`, the following services will be available:
+These services are then available:
 
-- **Zeebe gRPC Gateway**: `localhost:26500` - Use this endpoint for busybee client connections
-- **Operate UI**: http://localhost:8088 - Web interface for monitoring workflows (login: demo/demo)
-- **ElasticSearch**: http://localhost:9200 - Direct access to the search engine
+- **Zeebe:** the gRPC API, at `localhost:26500`. This is what busybee connects to.
+- **Operate:** the web UI, at http://localhost:8088 (login: demo/demo). Useful for inspecting workflow instances and variables during development.
+- **ElasticSearch:** at http://localhost:9200. Stores exported workflow data, and is required by Operate.
 
 ### Managing the Environment
 
-```bash
-# Stop containers (keeps data volumes intact)
-rake zeebe:stop
+| Task | What it does |
+|------|--------------|
+| `rake zeebe:start` | Starts the Zeebe and ElasticSearch containers |
+| `rake zeebe:health` | Waits for the services to be healthy |
+| `rake zeebe:status` | Displays container status |
+| `rake zeebe:logs` | Shows live logs from all containers |
+| `rake zeebe:stop` | Stops and removes the containers |
+| `rake zeebe:restart` | `stop`, then `start` |
+| `rake zeebe:clean` | Removes the containers and deletes all their data volumes, after asking for confirmation |
+| `rake zeebe:cleanup` | `stop`, then deletes the `busybee` stack's two named data volumes, without asking |
 
-# Restart containers
-rake zeebe:restart
-
-# Remove containers AND delete all data (requires confirmation)
-rake zeebe:clean
-```
-
-### Available Rake Tasks
-
-- `rake zeebe:start` - Start Zeebe and ElasticSearch containers
-- `rake zeebe:stop` - Stop containers (preserves data volumes)
-- `rake zeebe:status` - Display container status
-- `rake zeebe:logs` - Show live logs from all containers
-- `rake zeebe:health` - Wait for services to be healthy (useful in CI)
-- `rake zeebe:restart` - Stop and start containers
-- `rake zeebe:clean` - Remove containers and delete all data volumes
-
-### Service Roles
-
-- **Zeebe:** gRPC API on port 26500. This is what busybee connects to.
-- **ElasticSearch:** Stores exported workflow data. Required by Operate.
-- **Operate:** Web UI at http://localhost:8088 (demo/demo). Useful for inspecting workflow instances and variables during development.
+**A stop doesn't keep Zeebe's state.** After `rake zeebe:stop` or `rake zeebe:restart`, Zeebe starts empty, with no deployed processes and no running instances. ElasticSearch keeps its data volume, so the workflow data exported before the stop is still there.
 
 ### Troubleshooting
 
@@ -395,7 +375,7 @@ This should be run:
 
 The test starts the Docker stack at speed 30 for fast feedback, creates orders, polls until all reach "fulfilled" status, verifies final state (all shipments delivered, all drivers released), and cleans up. Exits non-zero on failure.
 
-**Note:** The demo stack uses ports 26500 and 9200, which conflict with the gem's own Zeebe dev environment. Stop `rake zeebe:stop` first if it's running.
+**Note:** The demo stack uses ports 26500 and 9200, which conflict with the gem's own Zeebe dev environment. If that environment is running, stop it first with `rake zeebe:stop`.
 
 ### The Demo App's Own Spec Suite
 
@@ -413,7 +393,15 @@ Run it whenever you refactor the demo or change how it exercises the gem. The sm
 
 **Mind the skip.** The BPMN specs are tagged `:zeebe` and skip silently when Zeebe isn't reachable, so a green line can mean "everything passed" or "17 examples never ran." Start Zeebe first (`rake zeebe:start`) and check the example count: with Zeebe up the suite is substantially larger than without.
 
-**Mind the demo's own workers, too.** Those same 17 specs activate jobs by type and assert on what comes back, so they need Zeebe **up** and the demo's worker containers **down**. Run them while the demo stack is running and its workers consume the jobs first, out of the same broker, and every one of the 17 fails with `Busybee::Testing::NoJobsAvailable`, a failure that looks like a regression in whatever you just changed and is nothing of the kind. `spec/demo/bin/demo stop` before the run, or stop the `busybee-demo-workers-*` and `busybee-demo-clockwork` containers and leave Zeebe up. The two hazards are mirror images: with the stack down *and* Zeebe down these specs vanish silently, and with the full stack up they fail loudly for no reason. Check the count, and check what else is holding the broker.
+**Mind the demo's own workers, too.** Those same 17 specs activate jobs by type and assert on what comes back, so they need Zeebe **up** and the demo's worker containers **down**:
+
+| Zeebe | The demo's workers | The BPMN specs |
+|-------|--------------------|----------------|
+| Down | Down | Skip silently |
+| Up | Down | Run |
+| Up | Up | Every one fails with `Busybee::Testing::NoJobsAvailable`: the workers consume the jobs first, out of the same broker |
+
+That failure looks like a regression in whatever you just changed, and isn't one. Before the run, either stop the whole demo (`spec/demo/bin/demo stop`) and start a Zeebe, or stop only the `busybee-demo-workers-*` and `busybee-demo-clockwork` containers and leave the demo's Zeebe up.
 
 ### Neither Runs in CI
 
