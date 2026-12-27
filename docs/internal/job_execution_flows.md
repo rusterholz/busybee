@@ -373,7 +373,7 @@ Every variant above enters through `Runner#execute_job`, whose ensure stamps `ex
 | Thread | Caller | The job |
 |--------|--------|---------|
 | The run's | A run loop: polling, the inline stream, the buffer's consumer, or Hybrid's polls | In hand when the loop finds intake closed (`intake_closed?`) |
-| The run's | `execute_job` | A `Shutdown` escaped before the `around_job_execution` core reached `perform_job` (E4) |
+| The run's | `execute_job` | A `Shutdown` escaped before the `around_job_execution` core reached `perform_job`, and the job is still `:ready` (E4) |
 | Whichever activates it | `activate_job` | An `on_job_activated` hook escalated (E4) |
 | The run's | `drain_on_shutdown` | Still in `on_job_activated` on the pump when the drain's join gives up |
 | The run's | `drain_on_shutdown` | Left in the buffer |
@@ -383,13 +383,13 @@ A pump job whose `on_job_activated` escalates as the drain gives up on it is in 
 **What a handback does.**
 
 - **The call:** `Client#fail_job` directly, not `Job#fail!`. No resolution is recorded, so `status` stays `:ready` and the error axis stays empty.
-- **The hook:** `on_job_not_executed` fires after a call that succeeded, and after one that failed recoverably, so that handback is observed too.
+- **The hook:** `on_job_not_executed` fires after a call that succeeded, and after one that failed recoverably or had a call hook raise a `Shutdown`, so that handback is observed too.
 
 **When something in it goes wrong.**
 
-- **The call fails recoverably:** the error is recorded on the **worker** carrier (`job.worker_status.error`), never on the job: the job was never attempted, and the handback is worker-lifecycle work.
-- **The hook raises a `Shutdown`** (or a `shutdown_on` match): it is declared right there. A stop is already under way, so it becomes a post-stop error reported at T3, and the handbacks carry on, in the loop and the drain alike.
-- **The call or the hook raises an error outside `Runner::RECOVERABLE_ERRORS`:** `handle_shutdown_job` itself raises the fire alarm, then the error propagates. From a handback on the run's thread, in the loop or in the drain, it goes out of `run!`; from one on the pump's, to `end_pump`, like any pump error.
+- **The call fails recoverably, or one of its call hooks raises a `Shutdown`** (or a `shutdown_on` match): the error is recorded on the **worker** carrier (`job.worker_status.error`), never on the job: the job was never attempted, and the handback is worker-lifecycle work. The error goes no further: no alarm, and nothing for T3 to report.
+- **`on_job_not_executed` raises a `Shutdown`** (or a `shutdown_on` match): it is declared right there. A stop is already under way, so it becomes a post-stop error reported at T3, and the handbacks carry on, in the loop and the drain alike.
+- **The call or `on_job_not_executed` raises an error that pulls the fire alarm:** `handle_shutdown_job` itself raises the fire alarm, then the error propagates. From a handback on the run's thread, in the loop or in the drain, it goes out of `run!`; from one on the pump's, to `end_pump`, like any pump error.
 
 The `Shutdown` that made `activate_job` or `execute_job` hand a job back is raised outside `handle_shutdown_job`, so it still re-raises after the handback.
 
@@ -397,21 +397,21 @@ The `Shutdown` that made `activate_job` or `execute_job` hand a job back is rais
 
 ### One Closer per Activated Job
 
-Every activated job fires exactly one of `on_job_executed` / `on_job_not_executed`, with the exceptions below. A job that fires neither returns to the engine when its activation times out, unless it was already resolved.
+Every activated job fires exactly one of `on_job_executed` / `on_job_not_executed`, with the exceptions below. A job that fires neither returns to the engine when its activation times out, unless it was already resolved or handed back.
 
 **Three things drop closers across a whole runner or process,** for the jobs not yet started and for any job in flight:
 
-1. **`kill!`** raises the fire alarm (next), so no job hook runs after it: a stuck process is the worst place to run adopter code. The kill's own log lines are the only record of the jobs it discards: `Streaming#kill!` logs the buffer's count as it clears it, and a runner caught inside a polled batch logs, uncounted, that it discards the jobs not yet started. T2 and T3 may still fire, racing the CLI's exit, which can cut them off; in a single runner, a `perform` still in progress holds them off, while `Multi`'s pool kill ends it ([internal.md](../internal.md#forced-kill)).
+1. **`kill!`** raises the fire alarm (next), so no job hook runs after it: a stuck process is the worst place to run adopter code. The kill's own log lines are the only record of the jobs it discards: `Streaming#kill!` logs the buffer's count as it clears it, and a runner caught inside a polled batch logs, uncounted, that it discards the jobs not yet started. T2 and T3 may be skipped or cut off: a single runner's `perform` still in progress holds them off, `Multi`'s pool kill ends a teardown already under way, and a teardown that does run on races the CLI's exit ([internal.md](../internal.md#forced-kill)).
 2. **The fire alarm** ([internal.md](../internal.md#fire-alarm)), raised by an error other than a `StandardError` or a `Worker::Shutdown` anywhere in the process. Every runner then skips the drain, every handback and the job hooks, since its wire calls are the ones about to fail. What happens to a job, by where the error struck:
    - **its own `perform`:** `execute_job`'s ensure raises the alarm, and the job ends with no closer (H1), as does any other job still in flight once the alarm is up;
    - **its `on_job_activated`:** the job is left where it is (H3), as buffered jobs are;
    - **the streaming pump:** `end_pump` raises the alarm, whether its claim wins the stop reason or the error is a post-stop error;
-   - **a teardown hook (T1, T2 or T3):** the hook's containment raises the alarm, and the error propagates, ending the teardown. On the pump, a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
+   - **a teardown hook (T1, T2 or T3):** the hook's containment raises the alarm, and the error propagates. From T2, T3, or a T1 the teardown itself announces, it ends the teardown. From an earlier T1 it leaves `stop!` or the run loop instead, and the teardown still fires T2 and T3. On the pump, a T1 hook's error is contained like any pump error and reported at T3, and the CLI exits 1 on the alarm once the run returns.
 3. **The `busybee` command abandoning a stop** at `shutdown_wait_timeout` (`abandon_stop!`): `job_hooks_skipped?` is true from then on, so no handback runs and no job hook fires, and the process exits.
 
 **Two more drop a single job's closer:**
 
-- **The host app's own code raises at a host-app boundary,** such as a Rails executor callback raising as the boundary opens. The error escapes like a bug in busybee's own code: from a job's execution, it ends `run!` as `:crash`, and the teardown runs as for any crash. The job whose boundary failed to open, for its execution or its handback, fires no closer.
+- **The host app's own code raises at a host-app boundary,** such as a Rails executor callback raising as the boundary opens. The error escapes like a bug in busybee's own code: from a job's activation or execution, it ends `run!` as `:crash`, and the teardown runs as for any crash. The job whose boundary failed to open, for its activation, its execution or its handback, fires no closer.
 - **The drain's join gives up on a pump caught between reading a job and recording it.** In `Streaming#pump_jobs`, a job exists from the moment `JobStream#each` yields it, but the drain can see it only once the pump has recorded it as `@pump_job` under `@job_handoff_lock`. If `drain_on_shutdown`'s bounded join gives up between the two, the drain finds no pump job to take and doesn't find it in the buffer either. The pump then activates the job and buffers it after the sweep: `on_job_activated` fires, and no closer follows.
 
 ### E. `Busybee::Worker::Shutdown` Propagation
@@ -431,7 +431,7 @@ TIMESTAMP: perform_finished_at
 GRPC: job failed (engine sees Shutdown.cause)
 TIMESTAMP: resolved_at
 STATUS CHANGE: -> failed
-HOOK: after_perform (contained: its error or Shutdown is logged behind the unwinding Shutdown)
+HOOK: after_perform (contained: its StandardError or Shutdown is logged behind the unwinding Shutdown)
 MIDDLEWARE: around_job_execution finish (safe: Shutdown bypasses swallow, post-yield NOT run)
 TIMESTAMP: executed_at
 HOOK: on_job_executed (safe)
@@ -477,7 +477,7 @@ The three origin sites converge on E1's "rescued by the perform envelope's `resc
 
 Wrap site depends on origin:
 
-  - **From perform or any unsafe hook surface** that propagates to `perform_and_resolve`'s rescue: `handle_perform_exception` runs as in C10–C14. After autofail runs (the original error is not yet Shutdown: regular StandardError path), `Shutdown.triggered_by?(exception, self)` matches (C14's MATCHING), and `raise Shutdown.new(worker_class: self), cause: exception` fires. From here, **the trace continues as E1** from "MIDDLEWARE: `around_job_execution` finish".
+  - **From perform or any unsafe hook surface** that propagates to `perform_and_resolve`'s rescue: `handle_perform_exception` runs as in C10–C14. After autofail runs (the original error is not yet Shutdown: regular StandardError path; an autofail whose own failure matches escalates first, at C12), `Shutdown.triggered_by?(exception, self)` matches (C14's MATCHING), and `raise Shutdown.new(worker_class: self), cause: exception` fires. From here, **the trace continues as E1** from "MIDDLEWARE: `around_job_execution` finish".
   - **From a safe hook** (`on_job_activated`, `on_job_executed`, `around_job_execution`): `Hooks.run`'s rescue checks `Shutdown.triggered_by?` inline (C14's MATCHING) and raises `Shutdown.new(worker_class: <the target's worker_class>)` directly, so the message names the worker that declared the error fatal. Hook iteration short-circuits. From here, **cross-link to E4**; propagation depends on hook site.
 
 Important asymmetry: in the perform-side path, **autofail runs before the Shutdown wrap**, so the engine sees the underlying error via `fail_job`. In the safe-hook path, autofail does not run (it's only reachable from `perform_and_resolve`'s rescue and, for an `after_perform` error, `perform_job`'s outer one).
@@ -609,7 +609,7 @@ Three design invariants govern every trace below:
 
 **What `shutdown_on` does with a failed call.** An ancestor of `Busybee::GRPC::Error` in `shutdown_on` (`Busybee::Error`, `StandardError`; the class itself is refused at configuration) matches one. A listed raw gRPC status (`GRPC::Unavailable`) never does: C14's MATCHING stops at the `Busybee::GRPC::Error`, before its raw `cause`. On a match:
 
-- **G2, G4 and G5** reach C14's check, after the autofail attempt, and become E3.
+- **G2, G4 and G5** reach C14's check after the autofail attempt, and become E3, with the primary call's error as the `Shutdown`'s `cause`. When the autofail's own call fails with a match too, C12's check comes first and escalates with the autofail's error as the `cause`; C14 never runs.
 - **G1 and G3** check the same lists in their own rescues (`escalate_unhealthy`) and stop the worker without failing the job: G1's completion never landed, and G3's failure couldn't be sent.
 
 **Two failure modes shape G2, G4, and G5.** The primary call fails; whether the autofail's `fail_job` *also* fails depends on what kind of outage we're seeing.
@@ -729,8 +729,8 @@ Begins as B8–B9 and ends as C10–C16; what's distinctive is the state carried
       - Inside `fail!`: `resolution.set_error(...)` is a silent no-op (set-once on the error axis).
       - GRPC CALL: `client.fail_job(key, "[Busybee::GRPC::Error] ...", retries: <count - 1>, backoff: <the worker's fail_job_backoff>)`.
       - **Isolated transient** (this `fail_job` succeeds): the engine records the failure (one retry drained) and re-yields the job after the backoff. The engine never learns the result hash, so the completed work is retried wholesale (an idempotency point for perform authors); the worker-side Job carries both result and error. `resolved_at` stamps; STATUS CHANGE: → `:failed` (worker-side); `after_perform` fires at C15. An incident arises only once the retry budget exhausts.
-      - **Correlated outage** (this `fail_job` also fails, the realistic same-network case): `attempt_auto_fail` logs and swallows per C12; the job stays `:ready` worker-side; `after_perform` fires on it; the activation times out and the engine re-yields the job with retries fully intact (none of the failed calls reached engine state).
-    - C14: `Shutdown.triggered_by?(grpc_error, self)`: if an ancestor of `Busybee::GRPC::Error` is configured in `shutdown_on` (the class itself is refused; a raw gRPC status, under the GRPC error, is never reached), the wrap fires and **the trace continues as E3** (perform-side path). Not matched by default.
+      - **Correlated outage** (this `fail_job` also fails, the realistic same-network case): `attempt_auto_fail` logs and swallows per C12, unless the failure matches `shutdown_on` (C14, below); the job stays `:ready` worker-side; `after_perform` fires on it; the activation times out and the engine re-yields the job with retries fully intact (none of the failed calls reached engine state).
+    - C14: `Shutdown.triggered_by?(grpc_error, self)`: if an ancestor of `Busybee::GRPC::Error` is configured in `shutdown_on` (the class itself is refused; a raw gRPC status, under the GRPC error, is never reached), the wrap fires and **the trace continues as E3** (perform-side path). Not matched by default. In a correlated outage, C12's check meets the autofail's own error first, and the trace continues as E1 from `after_perform`, with that error as the `cause`.
   - The tail is C15–C16 unchanged.
 
 **G3. `fail_job` fails during autofail (Variant C).**
@@ -798,7 +798,7 @@ TIMESTAMP: perform_finished_at
 -- around_perform middleware post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- error NOT captured to Job (perform_and_resolve's rescue StandardError, Shutdown does NOT match) --
 -- autofail NOT attempted (handle_perform_exception did not run) --
-HOOK: after_perform (contained behind the in-flight error; the ensure runs for a non-StandardError too; job is :ready with no error captured)
+HOOK: after_perform (contained: its StandardError or Shutdown is logged behind the in-flight error; the ensure runs for a non-StandardError too; job is :ready with no error captured)
 -- around_job_execution post-yield NOT run, unless it rescues; the error leaves the chain either way --
 -- fire alarm raised (exit immediately) --
 TIMESTAMP: executed_at
@@ -859,15 +859,16 @@ Interactions across E/F/G/H that belong to no one category and need no trace of 
 - G1, G3, and the correlated-outage variants of G2, G4 and G5;
 - every H path (H1, H2, H3) on a job not already resolved when the error struck.
 
-In all of them, `status` stays `:ready` on the worker, whatever the result and error axes hold, and the engine sees the job as ACTIVATED until the activation timeout fires. That timeout is the one recovery mechanism: it re-yields the job as a fresh Job with retries intact, since no `fail_job` reached the engine (a *delivered* autofail drains a retry). This is the worker-side/engine-side divergence of G's intro, across the categories.
+In all of them, `status` stays `:ready` on the worker, whatever the result and error axes hold, and the engine sees the job as ACTIVATED until the activation timeout fires. That timeout is the one recovery mechanism: it re-yields the job as a fresh Job with retries intact, since no `fail_job` reached the engine (a *delivered* autofail drains a retry). This is the worker-side/engine-side divergence of G's intro, across the categories. The exception is an escape from an `after_call` hook on a resolving call that succeeded: `status` stays `:ready` there too, but the engine has heard.
 
 **H-style escapes can originate from any GRPC call site, not just `perform`.** Category H's at-a-glance shows the non-`StandardError` originating from `instance.perform`, but the escape pattern is identical regardless of where it's raised, as long as it propagates out of `perform_job`. A `SystemExit` raised mid-`complete_job` (e.g., a callback in user code called `Kernel#exit`) acts like H1: `complete_automatically`'s rescue doesn't match either, so the SystemExit propagates through unchanged. Same for any non-`StandardError` from `fail_job` (in autofail or in user code) or `throw_bpmn_error`. Practical implication: H's "every ensure block fires" consequence applies uniformly; the originating site only changes which timestamps have already stamped and which intermediate state was captured before the escape began.
 
 **`Busybee::Worker::Shutdown` in `shutdown_on` is refused, as H4.** It is outside `StandardError`, so both setters reject it at configure time. A Shutdown needs no entry: it stops the worker wherever it is raised.
 
-**On the H1 tail, only a non-`StandardError` from `after_perform` replaces the one in flight.** In Ruby, an exception raised in an `ensure` *replaces* the one already unwinding, which survives only down the new one's `cause` chain.
+**On the H1 tail, only one of busybee's hooks can replace the error in flight: `after_perform`, with a non-`StandardError`.** In Ruby, an exception raised in an `ensure` *replaces* the one already unwinding, which survives only down the new one's `cause` chain.
 
 - `on_job_executed` can't raise one there: it no longer fires, the fire alarm being up by then.
 - `after_perform` runs contained behind whatever is unwinding, an error that pulls the fire alarm or a `Shutdown` (E1): its own `StandardError` or `Shutdown` is logged. Its own non-`StandardError` isn't contained, and leaves in the first one's place.
+- The host app's own code can too: a callback raising as the job's host-app boundary closes, whatever it raises.
 
 The Job's error axis was never populated on the H1 path (no early capture without C10), so after such a replacement the `cause` chain is the original's only record. Look there when a backtrace ends somewhere you didn't expect.

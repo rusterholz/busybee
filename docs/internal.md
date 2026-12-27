@@ -331,7 +331,7 @@ For perform's error, this and the escalation after it run once perform's rescue 
 `after_perform` runs whenever `perform` was attempted, unless its thread is being killed (`Thread.current.status == "aborting"`: the process exiting past a stop the command abandoned, or `Multi#kill!`'s pool kill). What becomes of its own error depends on what is already unwinding:
 
 - **Nothing:** it propagates. An error there leaves the envelope and meets an outer rescue that sends it back through steps 5 and 6, failing the job if it is still unresolved, logging it against the job if it settled. A `Shutdown` passes that rescue untouched rather than being reported twice.
-- **A `Shutdown`, or an error that pulls the fire alarm** (a `StandardError` never gets this far): it runs contained. Its own error, or its own `Shutdown`, is logged as a swallowed hook error, and the first carries on.
+- **A `Shutdown`, or an error that pulls the fire alarm** (a `StandardError` never gets this far): it runs contained. Its own `StandardError` or `Shutdown` is logged as a swallowed hook error, and the first carries on. Its own non-`StandardError` replaces the first, which stays on as its `cause`.
 
 #### Output Validation on Manual `complete!`
 
@@ -566,10 +566,11 @@ flowchart TD
 - **T1 doesn't re-fire.** The first signal's graceful stop has almost always won `stop!`'s reason already, so `:kill` is a stop reason alerts effectively never see.
 - **T2 and T3 may be skipped or cut off.** The CLI's `exit!(1)` follows as soon as `kill!` returns, or once its bounded wait is up, and skips every `at_exit` and `ensure`. What a teardown does until then depends on where the run's thread is:
   - **In a `perform`, in a single runner:** both are held off for as long as it runs.
-  - **In a `perform`, under `Multi`:** the pool kill ends the `perform`, and the killed thread goes through its teardown.
-  - **Already out of `perform`:** it may be in its teardown, and `kill!` releases one still waiting on another thread's T1.
+  - **Out of `perform`, in a single runner:** the teardown goes on, or begins. `kill!` releases one still waiting on another thread's T1.
+  - **Not yet in its teardown, under `Multi`:** the pool kill ends whatever the thread is doing, a `perform` included, and the thread unwinds into its teardown.
+  - **Already in its teardown, under `Multi`:** the pool kill ends the teardown where it stands, and what remains of it is skipped, whether or not the process exits.
 
-  Under the alarm that teardown skips the drain and goes on to T2 and T3, racing the exit, which may cut them off.
+  A teardown that does run on skips the drain, the alarm being up, and goes on to T2 and T3, racing the exit, which may cut them off.
 
 ### Run Lifecycle & Worker Hooks
 
@@ -639,7 +640,7 @@ Two readers ask about it:
 
 #### Exit Error or Post-Stop Error
 
-A `Worker::Shutdown`, a gRPC error a fetch loop rescues, and whatever ends the pump claim the stop through `Stopping#claim_stop(reason, error, exit_immediately: false)`, by one rule on every runner and thread. Any other error propagates out of `run!` even when a stop is under way, and the teardown takes a reason from it only if nothing has claimed one (see [Other Errors](#other-errors)).
+A `Worker::Shutdown`, a gRPC error (other than backpressure) that a fetch loop rescues, and whatever ends the pump claim the stop through `Stopping#claim_stop(reason, error, exit_immediately: false)`, by one rule on every runner and thread. Any other error propagates out of `run!` even when a stop is under way, and the teardown takes a reason from it only if nothing has claimed one (see [Other Errors](#other-errors)).
 
 What becomes of a claiming error depends on whether its claim wins:
 
@@ -752,7 +753,7 @@ Outside a handback, the clock runs. Within each handback, once past its wait for
 |----------------------|--------------|
 | A `Worker::Shutdown`, raised outright or wrapped around a `shutdown_on` match | Recorded and logged; the teardown carries on |
 | Any other `StandardError` (a fault in busybee's own filter matching, say) | Recorded; the teardown carries on |
-| An error that pulls the fire alarm | Recorded, then raises the alarm and propagates, out of `run!` on the runner's thread, or out of `stop!` on whichever thread announced, skipping the rest of the teardown |
+| An error that pulls the fire alarm | Recorded, then raises the alarm and propagates, out of `run!` on the runner's thread, or out of `stop!` on whichever thread announced. Raised inside the teardown, it skips the rest of it; from a T1 announced earlier, the teardown still fires T2 and T3 |
 
 Once teardown has begun the worker cannot be made more stopped, so escalation buys nothing while costing the drain and the later moments. It would also *replace* the exception the worker was exiting on, leaving it only down the new error's `cause` chain.
 
@@ -1209,7 +1210,7 @@ Per-moment readers are forwarded on Job (`job.activated_at`, `job.executed_at`, 
 
 The hook names encode which of the Job carrier's two lifecycles a hook belongs to: **`perform` in the name means the usercode lifecycle** (`before_perform` / `around_perform` / `after_perform`, tightly scoped to the worker's `perform` method), while **`job` in the name means the job's system lifecycle** (`on_job_activated` / `on_job_executed` / `on_job_not_executed` / `around_job_execution`, the distributed-system view: activation, buffering, validation, the response back to the engine). This mirrors the `perform_*` vs `execution_*` timestamp families.
 
-`after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement: exactly one of the two closes every activated job's bracket, except under `kill!` and once an error has raised the fire alarm, both of which drop the jobs not yet started and the closing hook of any job in flight (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#the-shutdown-path)).
+`after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement: exactly one of the two closes every activated job's bracket, with the exceptions listed in [One Closer per Activated Job](internal/job_execution_flows.md#one-closer-per-activated-job).
 
 Hooks are registered via `Busybee.configure`, which delegates to `Busybee::Hooks` (one registration method per `HOOK_TYPES` entry):
 
