@@ -47,10 +47,13 @@ lib/busybee/
 ├── hooks.rb                 # Hooks module: registration, prefilter matching, invocation
 ├── hooks/                   # Hook system internals
 │   ├── chain.rb             # Builds the nested around-hook lambda chain (propagating + safe forms)
-│   └── metering.rb          # Hooks::Metering: times hook code alone against a meter (a stop's handbacks)
+│   ├── filters.rb           # Hooks::Filters: the prefilters' vocabulary, validation and matching
+│   ├── metering.rb          # Hooks::Metering: times hook code alone against a meter (a stop's handbacks)
+│   └── timing.rb            # Hooks::Timing: stamp pairs and duration math, shared by the three carriers' Timestamps
 ├── job.rb                   # Job: the authoritative lifecycle object (wraps the protobuf, owns the POROs below)
 ├── job/                     # Job's typed helper POROs
 │   ├── activation.rb        # Receive-time facts: source, buffered, worker, worker_class, worker_status, fail_job_backoff
+│   ├── business_id.rb       # The process instance's business ID: the one received, and one staged for complete!
 │   ├── context.rb           # Arbitrary cross-hook scratch + cardinality-aware projections
 │   ├── error_formatting.rb  # Error message/code formatting (mixed into Job)
 │   ├── payload.rb           # Wraps the GRPC ActivatedJob: key, type, variables, headers, retries, deadline
@@ -62,6 +65,7 @@ lib/busybee/
 ├── runtime_config.rb        # Operator-specified runtime overrides (CLI/YAML → resolved config)
 ├── runner.rb                # Runner base class, factory method, shared shutdown logic
 ├── runner/                  # Runner implementations
+│   ├── app_boundary.rb      # Runner::AppBoundary: the host app's wrapper around each piece of user code
 │   ├── exit_immediately.rb  # Runner::ExitImmediately (the process-wide fire alarm, pulls_fire_alarm?), RECOVERABLE_ERRORS
 │   ├── handback.rb          # Runner::Handback: a job in hand at a stop goes back unworked (handle_shutdown_job)
 │   ├── hybrid.rb            # Hybrid runner (Streaming subclass, polls between buffered jobs all run long)
@@ -98,11 +102,15 @@ lib/busybee/
 │       ├── have_received_variables.rb
 │       └── throw_bpmn_error_on.rb  # expect(Worker).to throw_bpmn_error_on(job).with_code(...)
 ├── version.rb               # Gem version
-├── worker.rb                # Worker base class, perform_job lifecycle, Shutdown error
+├── worker.rb                # Worker base class, perform_job lifecycle
 └── worker/                  # Worker support classes
     ├── configuration.rb     # Stores DSL-declared metadata per worker class
     ├── contract.rb          # Checks a job's inputs and outputs against those declarations
-    └── dsl.rb               # Class-level DSL methods (job_type, input, output, etc.)
+    ├── dsl.rb               # Class-level DSL methods (job_type, input, output, etc.)
+    ├── shutdown.rb          # Worker::Shutdown, and what matches shutdown_on (triggered_by?)
+    ├── status.rb            # Worker::Status: the frozen snapshot worker hooks receive
+    ├── timestamps.rb        # The four worker moments' stamps
+    └── whereabouts.rb       # Where a job goes after its resolution call failed, for the log line
 ```
 
 ## Component Dependencies
@@ -153,11 +161,29 @@ lib/busybee/
 Gem-level configuration (`Busybee.cluster_address`, `Busybee.default_message_ttl`, etc.) is split across two files:
 
 - **`busybee.rb`**: readers, defaults, and `configure`. This is the public surface: reading the file shows what config exists and what the defaults are.
-- **`configure.rb`**: the `Busybee::Configure` module, with validated setters. Two of its validators are module methods because other surfaces share them: `validate_positive_integer!` (YAML's and the worker DSL's `max_jobs`) and `validate_buffer_throttle!` (YAML's `buffer_throttle`). So is `boolean_from`, the lenient reading of a toggle for `config.x.busybee` and YAML's `buffer`: `false` or `"false"` is false, any other value true, `nil` or a blank String unset; the setters themselves take only `true` or `false`. Included into Busybee's singleton class (`class << self; include Configure`). It also holds the one definition of each configuration vocabulary (`VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols), which `RuntimeConfig`, the worker DSL and the hook filters read too.
+- **`configure.rb`**: the `Busybee::Configure` module, with validated setters, included into Busybee's singleton class (`class << self; include Configure`). It also holds what other surfaces share:
+  - **The configuration vocabularies** (`VALID_CREDENTIAL_TYPES`, `VALID_LOG_FORMATS`, `VALID_WORKER_MODES`, all Symbols), each defined only here; `RuntimeConfig`, the worker DSL and the hook filters read them too.
+  - **Two validators as module methods:** `validate_positive_integer!` (YAML's and the worker DSL's `max_jobs`) and `validate_buffer_throttle!` (YAML's `buffer_throttle`).
+  - **`boolean_from`,** the lenient reading of a toggle for `config.x.busybee` and YAML's `buffer`: `false` or `"false"` is false, any other value true, `nil` or a blank String unset. The setters themselves take only `true` or `false`.
 
-All setters validate their inputs and raise `ArgumentError` with messages naming the config attribute and expected types. Validation patterns: duration (Integer, Duration, numeric String, within its `Durations::FLOORS` floor), boolean, string (String/Symbol), buffer throttle (Numeric/boolean/numeric String), worker mode, credential type and log format (a Symbol or String from their vocabulary), error class list (Array of `StandardError` subclasses). Numeric-looking Strings from ENV are coerced, and YAML's go through the same validators (see YAML Parsing). Durations are stored as written, fractions included, and converted where they're consumed (see [Durations Module](#durations-module)); one below its `IMPLAUSIBLE_BELOW_MS` threshold logs a units warning. `nil` always resets to default.
+All setters but `logger=` validate their inputs and raise `ArgumentError` with messages naming the config attribute and expected types. `nil` resets to the default, except for the logger (below). Validation patterns:
 
-The Railtie passes Rails config values through these setters. It reads booleans with `Configure.boolean_from`, so an ENV `"false"` is false, but otherwise relies on the setters for validation. Every assignment is guarded on the key being meaningfully present (`present?`; where `false` is a value, `Railtie.unset?` for logger, keepalive and buffer throttle, and `boolean_from`'s `nil` for the booleans; both treat `nil` and a blank String as unset), because a setter treats `nil` as "reset to default" and an unguarded line would wipe a value configured before boot.
+- **Duration:** Integer, Duration or numeric String, within its `Durations::FLOORS` floor. Stored as written, fractions included, and converted where it's consumed (see [Durations Module](#durations-module)); one below its `IMPLAUSIBLE_BELOW_MS` threshold logs a units warning.
+- **Boolean**
+- **String:** String or Symbol.
+- **Buffer throttle:** Numeric, boolean or numeric String.
+- **Worker mode, credential type and log format:** a Symbol or String from their vocabulary.
+- **Error class list:** an Array of exception classes for `grpc_retry_errors`; of `StandardError` subclasses for `shutdown_on_errors`, which also refuses what busybee handles on its own (see [Error Policy](#error-policy)).
+
+Numeric-looking Strings from ENV are coerced, and YAML's go through the same validators (see [YAML Parsing](#yaml-parsing)).
+
+The Railtie passes Rails config values through these setters. It reads booleans with `Configure.boolean_from`, so an ENV `"false"` is false, but otherwise relies on the setters for validation. A setter treats `nil` as "reset to default", so an unguarded assignment would wipe a value configured before boot. Every assignment is therefore guarded on the key being meaningfully present:
+
+- **`present?`** for most keys.
+- **`Railtie.unset?`** for logger, keepalive and buffer throttle, where `false` is a value.
+- **`boolean_from`'s `nil`** for the booleans.
+
+The last two both treat `nil` and a blank String as unset.
 
 Before applying anything, `Railtie.check_keys!` compares `config.x.busybee`'s keys with `Railtie::KNOWN_KEYS`, every key the initializer reads. A key in `Railtie::RETIRED_KEYS` (old name → replacement) logs a warning and is not read; any other unknown key raises `ArgumentError`, after the warnings. A key set to `nil` counts. A new `config.x.busybee` key goes into `KNOWN_KEYS` with the line that reads it; renaming one moves its old name into `RETIRED_KEYS`.
 
@@ -187,11 +213,35 @@ The logger is the exception to "`nil` resets": `Busybee.logger=` records that a 
 
 `Activated <type> job #<key>` logs at `debug` from `Runner#activate_job`, before `on_job_activated`, for every intake. `Multi` logs none of these itself; each child does.
 
-`Starting <type> job #<key> <N> ms past its <M> ms job_timeout` logs at `warn` from `Runner#warn_of_late_start`, in `execute_job`'s `around_job_execution` core just before `perform_job`, for a job that arrived longer ago than the resolved `job_timeout`. Arrival is `Job::Timestamps#_waiting_since`: for a polled job, the moment its poll answer arrived, which `Client#with_each_job` stamps through the `_received_at!` seam (a batch's jobs are built, and activated, one at a time as the loop reaches them, so `activated_at` would miss the wait behind the batch); otherwise `activated_at`. The receive stamp has no reader and stays out of `timestamp_hash`, so `activated_at`, `buffer_latency_ms` and the logged timestamps are unchanged. Counted on our clock, it may read short by the job's transit (the lease starts at the broker). A handback never logs it.
+`Starting <type> job #<key> <N> ms past its <M> ms job_timeout` logs at `warn` from `Runner#warn_of_late_start`, in `execute_job`'s `around_job_execution` core just before `perform_job`, for a job that arrived longer ago than the resolved `job_timeout`. A handback never logs it. Arrival is `Job::Timestamps#_waiting_since`:
 
-**A call returns nil and never raises**, so a log line may sit anywhere, a `rescue` clause included, without changing what that clause does. Whatever fails inside it, of any class, is rescued (`rescue Exception`, as at the gem's other containment sites). That covers failures of logging itself, not interrupts aimed at the thread: the whole call runs with asynchronous interrupts held (Ruby's interrupt masking, `Object => :never`, outermost), so a raise or kill sent from another thread mid-call waits until the line is written and the call returns, then lands in the caller, outside the containment. A real signal is not held that way: a SIGINT under Ruby's default handler raises `Interrupt` inside the call, where it is contained like any other error, so the Ctrl-C is lost. A contained error that pulls the fire alarm, that `Interrupt` included, first raises it (`:crash`), since raising it allocates nothing. Then one line goes to stderr, `[busybee] Failed to log (<Class>: <message>): <original message>`, and if that fails too, nothing. Before rendering, the message and each top-level String value that is BINARY or not valid UTF-8 (gRPC hands back status details as BINARY) is copied as UTF-8 with bad bytes replaced; clean and ASCII-only strings pass through untouched, and nothing nested is inspected.
+- **For a polled job,** the moment its poll answer arrived, which `Client#with_each_job` stamps through the `_received_at!` seam. A batch's jobs are built, and activated, one at a time as the loop reaches them, so `activated_at` would miss the wait behind the batch.
+- **Otherwise,** `activated_at`.
 
-**Thread safety.** Each call reads `Busybee.logger` and `Busybee.log_format` once, so a logger swapped mid-call can't leave it writing to nil, and renders its line before taking the lock. `LOCK`, a `Mutex` created at load, covers only the logger's write, so concurrent lines can't interleave even on a logger with no lock of its own (stdlib `Logger` has one; not every logger does), and nothing that can yield runs under it. It is taken with `try_lock || lock`; where `lock` raises `ThreadError` (in a signal trap, from a logger whose write itself logs, or while a sibling fiber on the same thread holds it) the line is written unlocked rather than lost. Since interrupts are held for the whole call, none lands between taking the lock and the `ensure` that releases it, and a thread killed while waiting its turn dies once it has written its line. The cost: a logger write that blocks forever leaves its thread unkillable until the write returns. The mask is per thread, not per fiber, so a write that gives up its fiber mid-call (a `Fiber.yield`, or IO under a fiber scheduler) leaves the other fibers on that thread with raises and kills held until the logging fiber resumes, or forever if it never does. busybee runs no fibers itself, so only an adopter logging from fiber-scheduled code meets this.
+The receive stamp has no reader and stays out of `timestamp_hash`, so it shows in none of `activated_at`, `buffer_latency_ms` and the logged timestamps. Counted on our clock, the lateness may read short by the job's transit (the lease starts at the broker).
+
+**A call returns nil and never raises**, so a log line may sit anywhere, a `rescue` clause included, without changing what that clause does. Whatever fails inside it, of any class, is rescued (`rescue Exception`, as at the gem's other containment sites):
+
+1. An error that pulls the [fire alarm](#fire-alarm) first raises it (`:crash`), since raising it allocates nothing.
+2. One line goes to stderr, `[busybee] Failed to log (<Class>: <message>): <original message>`, and if that fails too, nothing.
+
+**Interrupts.** The containment covers failures of logging itself, not interrupts aimed at the thread:
+
+- **A raise or kill sent from another thread** mid-call waits until the line is written and the call returns, then lands in the caller, outside the containment. The whole call runs with asynchronous interrupts held (Ruby's interrupt masking, `Object => :never`, outermost).
+- **A real signal is not held that way.** A SIGINT under Ruby's default handler raises `Interrupt` inside the call, where it is contained like any other error: it raises the fire alarm, and the Ctrl-C is lost.
+
+**Encoding.** Before rendering, the message and each top-level String value that is BINARY or not valid UTF-8 (gRPC hands back status details as BINARY) is copied as UTF-8 with bad bytes replaced. Clean and ASCII-only strings pass through untouched, and nothing nested is inspected.
+
+**Thread safety.** Each call reads `Busybee.logger` and `Busybee.log_format` once, so a logger swapped mid-call can't leave it writing to nil, and renders its line before taking the lock.
+
+- **`LOCK`,** a `Mutex` created at load, covers only the logger's write, so concurrent lines can't interleave even on a logger with no lock of its own (stdlib `Logger` has one; not every logger does), and nothing that can yield runs under it.
+- **It is taken with `try_lock || lock`.** Where `lock` raises `ThreadError` (in a signal trap, from a logger whose write itself logs, or while a sibling fiber on the same thread holds it) the line is written unlocked rather than lost.
+- **Since interrupts are held for the whole call,** none lands between taking the lock and the `ensure` that releases it, and a thread killed while waiting its turn dies once it has written its line.
+
+Holding interrupts has two costs:
+
+- **A logger write that blocks forever** leaves its thread unkillable until the write returns.
+- **The mask is per thread, not per fiber.** A write that gives up its fiber mid-call (a `Fiber.yield`, or IO under a fiber scheduler) leaves the other fibers on that thread with raises and kills held until the logging fiber resumes, or forever if it never does. busybee runs no fibers itself, so only an adopter logging from fiber-scheduled code meets this.
 
 ## Durations Module
 
@@ -210,7 +260,7 @@ A hand-rolled conversion at a sleep site goes wrong for some shape the config la
 
 ## Backoff
 
-`Busybee::Backoff` is the one formula for a growing delay: `min(cap, initial × factor^n)`, in seconds, with `initial` 1 and `factor` 2 by default (`factor: 1` is a constant delay). It computes and never waits: the caller picks a wait a stop can cut short. `delay(n)` is the pure delay for zero-based step `n`; `next_delay` returns the current step's delay and advances, no further once capped; `reset` returns to step 0. It has no jitter. Its one user so far is Hybrid's pause between empty polls (see Threading Model).
+`Busybee::Backoff` is the one formula for a growing delay: `min(cap, initial × factor^n)`, in seconds, with `initial` 1 and `factor` 2 by default (`factor: 1` is a constant delay). It computes and never waits: the caller picks a wait a stop can cut short. `delay(n)` is the pure delay for zero-based step `n`; `next_delay` returns the current step's delay and advances, no further once capped; `reset` returns to step 0. It has no jitter. Its one user so far is Hybrid's pause between empty polls (see [Hybrid's Polls](#hybrids-polls)).
 
 ## Worker Module
 
@@ -225,7 +275,7 @@ Worker delegates `variables`, `headers`, `client`, `fail!`, `throw_bpmn_error!`,
 ### Structure
 
 ```
-Worker                      # Base class: perform_job lifecycle, Shutdown error, job delegation
+Worker                      # Base class: perform_job lifecycle, job delegation
 ├── Worker::DSL             # Class-level DSL methods (extended into Worker subclasses)
 ├── Worker::Configuration   # Stores all DSL-declared metadata per worker class
 │   ├── Configuration::Input   # Struct for declared inputs
@@ -248,14 +298,48 @@ Steps:
 1. Instantiate worker with job
 2. Validate required inputs (raises `MissingInput` listing all missing names)
 3. Call `instance.perform`, at the `around_perform` core (`record_perform`). With `complete_job_on_success` on, a Hash it returns is recorded as the job's result (set-once). With it off, nothing is recorded, so a later `complete!` sends its own vars, and `perform.call` returns perform's own value in both job around chains.
-4. **On success:** if `complete_job_on_success` and `job.ready?`, validate required outputs (`MissingOutput`), validate no undeclared outputs when `strict_outputs` is enabled (`UndeclaredOutput`). The check runs at the `around_perform` core (`record_perform`), once perform's result is recorded, so a violation raises from `perform.call` and unwinds the middleware as perform's own error would, leaving the chain even if a middleware rescues it. Then, outside perform's rescue, call `job.complete!`: a failure is recorded on the job and logged with where the job goes (left to time out, unless the engine no longer has it, another activation resolved it, or its business ID was refused), unless it is a `Shutdown` or matches `shutdown_on` (the worker's or the gem-wide list), which stops the worker with the job unresolved rather than failing it.
-5. **On error:** if `job.ready?`, call `job.fail!` with the job's outcome: the error already on the job, if any (perform's, when a hook's held `Shutdown` or fire alarm left the `around_perform` chain in its place; see [Hook Invocation](#hook-invocation)), else the one raised. Otherwise log that the error arrived after the job was already resolved, naming perform's error when there is one (even when middleware failed the job with an error of its own): at `info` when that error is perform's and the job was resolved after `perform` finished (middleware that rescued perform's error and settled the job itself), at `warn` otherwise, as for a hook's own error raised over a job it settled. A failing `fail!` is logged the same way as step 4's failing `complete!`, with the same `Shutdown` and `shutdown_on` exception. A bare `Shutdown` takes this step too, so it fails its job, spending a retry, as an error matching `shutdown_on` does. For perform's error, this step and the next run after perform's rescue has closed, so nothing they raise takes that error as its `cause`.
-6. **Then escalate:** a `Shutdown` re-raises; an error matching `shutdown_on` (see `Shutdown.triggered_by?` under [Hook Invocation](#hook-invocation)) is wrapped as a `Shutdown`, with the error as its `cause`, and raised. The job keeps the error as raised, not the cause that matched.
-7. **Always, if `perform` was attempted:** run `after_perform`, unless its thread is being killed (`Thread.current.status == "aborting"`: the process exiting past a stop the command abandoned, or `Multi#kill!`'s pool kill). It is propagating, so an error there leaves the envelope and meets an outer rescue that sends it back through steps 5 and 6, failing the job if it is still unresolved, logging it against the job if it settled. A `Shutdown` passes that rescue untouched rather than being reported twice. While anything is already unwinding (a `Shutdown`, or an error that pulls the fire alarm: a `StandardError` never gets this far), `after_perform` runs contained instead: its own error, or its own `Shutdown`, is logged as a swallowed hook error, and the first carries on.
+4. **On success,** if `complete_job_on_success` and `job.ready?`, [validate the outputs, then complete](#automatic-completion).
+5. **On error,** [fail the job, or log the error](#automatic-failure).
+6. **Then escalate:** a `Shutdown` re-raises; an error matching `shutdown_on` (see `Shutdown.triggered_by?` under [Error Policy](#error-policy)) is wrapped as a `Shutdown`, with the error as its `cause`, and raised. The job keeps the error as raised, not the cause that matched.
+7. **Always, if `perform` was attempted,** [run `after_perform`](#after_perform-on-the-way-out).
 
 The `job.ready?` guard on both auto-complete and auto-fail respects manual `complete!`/`fail!`/`throw_bpmn_error!` calls within `perform`, and is what makes step 7's second pass safe.
 
-**Output validation on manual `complete!`:** `Job#complete!` runs `validate_required_outputs!` and `validate_undeclared_outputs!` against the worker attached to the job, so validation applies exactly when there is a worker whose contract to apply, and a Job used outside a worker context has none. It checks the vars passed and, when a result is already recorded, that result too, since the result is what it sends. `Worker#complete!` keeps its own copy of the same two checks against `self.class` rather than delegating: an instance built outside `perform_job` is not attached to its job, so the Job-side check would find no contract and silently pass. The two overlap harmlessly on the normal path, and between them no route to completion skips validation while a worker is in play. Validation errors raised inside `perform` flow through `perform_and_resolve`'s rescue and auto-fail the job; raised from an `after_perform` hook, they take the same path via `perform_job`'s outer rescue.
+#### Automatic Completion
+
+1. **Validate,** at the `around_perform` core (`record_perform`), once perform's result is recorded: required outputs (`MissingOutput`), and no undeclared outputs when `strict_outputs` is enabled (`UndeclaredOutput`). A violation raises from `perform.call` and unwinds the middleware as perform's own error would, leaving the chain even if a middleware rescues it.
+2. **Complete,** outside perform's rescue: call `job.complete!`.
+
+A failed `complete!` never fails the job. It is recorded on the job, and then:
+
+- **normally,** logged with where the job goes: left to time out, unless the engine no longer has it, another activation resolved it, or its business ID was refused;
+- **for a `Shutdown` or a `shutdown_on` match** (the worker's or the gem-wide list), it stops the worker, with the job unresolved.
+
+#### Automatic Failure
+
+**If `job.ready?`,** call `job.fail!` with the job's outcome: the error already on the job, if any (perform's, when a hook's held `Shutdown` or fire alarm left the `around_perform` chain in its place; see [Errors Through a Chain](#errors-through-a-chain)), else the one raised. A bare `Shutdown` takes this step too, so it fails its job, spending a retry, as an error matching `shutdown_on` does. A failing `fail!` is logged as a failing `complete!` is, with the same `Shutdown` and `shutdown_on` exception.
+
+**Otherwise,** log that the error arrived after the job was already resolved, naming perform's error when there is one (even when middleware failed the job with an error of its own):
+
+- **at `info`** when that error is perform's and the job was resolved after `perform` finished: middleware that rescued perform's error and settled the job itself;
+- **at `warn`** otherwise, as for a hook's own error raised over a job it settled.
+
+For perform's error, this and the escalation after it run once perform's rescue has closed, so nothing they raise takes that error as its `cause`.
+
+#### after_perform on the Way Out
+
+`after_perform` runs whenever `perform` was attempted, unless its thread is being killed (`Thread.current.status == "aborting"`: the process exiting past a stop the command abandoned, or `Multi#kill!`'s pool kill). What becomes of its own error depends on what is already unwinding:
+
+- **Nothing:** it propagates. An error there leaves the envelope and meets an outer rescue that sends it back through steps 5 and 6, failing the job if it is still unresolved, logging it against the job if it settled. A `Shutdown` passes that rescue untouched rather than being reported twice.
+- **A `Shutdown`, or an error that pulls the fire alarm** (a `StandardError` never gets this far): it runs contained. Its own error, or its own `Shutdown`, is logged as a swallowed hook error, and the first carries on.
+
+#### Output Validation on Manual `complete!`
+
+`Job#complete!` runs `validate_required_outputs!` and `validate_undeclared_outputs!` against the worker attached to the job, so validation applies exactly when there is a worker whose contract to apply, and a Job used outside a worker context has none. It checks the vars passed and, when a result is already recorded, that result too, since the result is what it sends.
+
+`Worker#complete!` keeps its own copy of the same two checks against `self.class` rather than delegating: an instance built outside `perform_job` is not attached to its job, so the Job-side check would find no contract and silently pass. The two overlap harmlessly on the normal path, and between them no route to completion skips validation while a worker is in play.
+
+Validation errors raised inside `perform` flow through `perform_and_resolve`'s rescue and auto-fail the job; raised from an `after_perform` hook, they take the same path via `perform_job`'s outer rescue.
 
 ### Job Execution Flows
 
@@ -276,7 +360,7 @@ RuntimeConfig fields are divided into two categories:
 
 **Worker-scoped**: participate in the full 4-level precedence chain (per-worker RC → global RC → worker DSL → gem default). Only `worker_mode` has a CLI flag (`-m`); the rest are YAML-only:
 - `worker_mode`: `:polling`, `:streaming`, or `:hybrid`
-- `backpressure_delay`: how long to back off on a backpressure status, unless a stop comes first (see Durations Module)
+- `backpressure_delay`: how long to back off on a backpressure status, unless a stop comes first (see [gRPC Errors](#grpc-errors))
 - `max_jobs`: max jobs per poll request
 - `request_timeout`: long-poll timeout in ms
 - `max_poll_backoff`: the cap on Hybrid's pause between empty polls, in ms
@@ -289,7 +373,7 @@ RuntimeConfig fields are divided into two categories:
 - `log_format`: `:text` or `:json`
 - `worker_name`: identifier for this worker process
 - `cluster_address`: Zeebe gateway address
-- `shutdown_wait_timeout`: the length, in ms, of a teardown's one deadline (see Teardown Deadline); one value for every runner in the process, `Multi`'s children included. Runners read `Busybee.shutdown_wait_timeout`, never this field: the field only carries a YAML value to the CLI's `apply_global_config!`, whose validating setter converts a String and warns under the floor
+- `shutdown_wait_timeout`: the length, in ms, of a teardown's one deadline (see [Teardown Deadline](#teardown-deadline)); one value for every runner in the process, `Multi`'s children included. Runners read `Busybee.shutdown_wait_timeout`, never this field: the field only carries a YAML value to the CLI's `apply_global_config!`, whose validating setter converts a String and warns under the floor
 
 ### Precedence Chains
 
@@ -311,7 +395,7 @@ Resolution uses `first_non_nil` semantics: `0` and `false` are valid explicit va
 
 ### YAML Parsing
 
-`RuntimeConfig.parse_yaml(path)` renders a YAML config file through ERB (`trim_mode: "-"`, with the file's name for template errors), reads the result with `YAML.safe_load`, and returns a kwargs hash suitable for `RuntimeConfig.new(**result)`. Each value, top level and per worker, `shutdown_wait_timeout` included, goes through the validator its `Busybee.*` setter uses (`validate_yaml_value!`), which converts it (`"32"` → 32) or raises that setter's `ArgumentError`, prefixed with the worker's name in a `workers:` entry; an empty value stays `nil`. Durations pass `surface: :yaml`, so a units-slip warning suggests `30000`, not `30.seconds`. `buffer` reads through `Configure.boolean_from` instead, as `config.x.busybee`'s toggles do, and `worker_mode` through `RuntimeConfig.coerce_symbol!` (`"polling"` → `:polling`), as the `-m` flag does. A `buffer_throttle` beside `buffer: false` raises, as the streaming DSL does (`refuse_unbuffered_throttles!`): at the top level, and for a worker's own `buffer_throttle` under its own `buffer` or else the top level's. A top-level `buffer_throttle` beside one worker's `buffer: false` is accepted, a default for the workers that buffer. The CLI applies the already-read `shutdown_wait_timeout` without running its setter again (`_apply_from_cli(…, validated: true)`), so it warns once. The CLI logs any `StandardError` or `ScriptError` from loading the file (a missing file, a YAML syntax error, and Ruby in the ERB that raises or doesn't parse included), and any refusal from the `-m` and `--log-format` flags (`logging_refusal`) in a log entry that names the config file or the flag, then raises it, for exit 1.
+`RuntimeConfig.parse_yaml(path)` renders a YAML config file through ERB (`trim_mode: "-"`, with the file's name for template errors), reads the result with `YAML.safe_load`, and returns a kwargs hash suitable for `RuntimeConfig.new(**result)`.
 
 **Valid YAML keys:** All worker-scoped fields (`worker_mode`, `backpressure_delay`, `max_jobs`, `request_timeout`, `max_poll_backoff`, `buffer`, `buffer_throttle`, `job_timeout`, `fail_job_backoff`) plus `workers`, and one process-wide field, `shutdown_wait_timeout`, at the top level only. The other process-wide fields (`log_format`, `worker_name`, `cluster_address`) are CLI-only and rejected in YAML.
 
@@ -327,9 +411,22 @@ workers:
 
 `parse_workers` normalizes both forms into a hash keyed by worker name: `{ "SimpleWorker" => {}, "TunedWorker" => { max_jobs: 32, worker_mode: :polling } }`.
 
-**Validation:** `parse_yaml` validates top-level keys (rejects unrecognized keys and process-wide fields) and per-worker override keys (rejects anything not in the worker-scoped set). Errors include the invalid key name and list valid options.
+**Key validation:** `parse_yaml` validates top-level keys (rejects unrecognized keys and the CLI-only fields) and per-worker override keys (rejects anything not in the worker-scoped set). Errors include the invalid key name; those for an unrecognized key list valid options.
 
-**String-to-symbol coercion:** The constructor accepts strings for `worker_mode` and `log_format` (necessary since `YAML.safe_load` produces strings). Each value is converted with `to_s.to_sym` and checked against `Busybee::Configure`'s Symbol vocabulary; anything else raises `ArgumentError`. Both strings and symbols are accepted.
+**Value validation:** Each value, top level and per worker, `shutdown_wait_timeout` included, goes through the validator its `Busybee.*` setter uses (`validate_yaml_value!`), which converts it (`"32"` → 32) or raises that setter's `ArgumentError`, prefixed with the worker's name in a `workers:` entry. An empty value stays `nil`. By kind:
+
+- **Durations** pass `surface: :yaml`, so a units-slip warning suggests `30000`, not `30.seconds`.
+- **`buffer`** reads through `Configure.boolean_from`, as `config.x.busybee`'s toggles do.
+- **`worker_mode`** reads through `RuntimeConfig.coerce_symbol!` (`"polling"` → `:polling`), as the `-m` flag does.
+
+**A `buffer_throttle` beside `buffer: false`** raises, as the streaming DSL does (`refuse_unbuffered_throttles!`): at the top level, and for a worker's own `buffer_throttle` under its own `buffer` or else the top level's. A top-level `buffer_throttle` beside one worker's `buffer: false` is accepted, a default for the workers that buffer.
+
+**What the CLI adds:**
+
+- It applies the already-read `shutdown_wait_timeout` without running its setter again (`_apply_from_cli(…, validated: true)`), so it warns once.
+- It logs what goes wrong in an entry that names the config file or the flag, then raises it, for exit 1: any `StandardError` or `ScriptError` from loading the file (a missing file, a YAML syntax error, and Ruby in the ERB that raises or doesn't parse included), and any refusal from the `-m` and `--log-format` flags (`logging_refusal`).
+
+**String-to-symbol coercion:** The constructor accepts strings for `worker_mode` and `log_format` (`YAML.safe_load` and the command line both produce strings). Each value is converted with `to_s.to_sym` and checked against `Busybee::Configure`'s Symbol vocabulary; anything else raises `ArgumentError`. Both strings and symbols are accepted.
 
 ### Integration Points
 
@@ -1041,7 +1138,7 @@ All Client operation modules, Job, and Testing helpers route through this module
 
 `Busybee::Hooks` is the instrumentation system: lifecycle hooks enabling middleware (transactions, retry logic) and observation (metrics, tracing, error reporting). Hooks fire around three nouns, each with its own carrier: **jobs** (`Busybee::Job`), **workers** (`Busybee::Worker::Status`), and **calls** (`Busybee::Client::Call`). Job hooks are the richest (wrapping + observing); worker hooks are observation-only; call hooks observe as well, except `before_call`, which propagates and can therefore stop a call from reaching the wire. Each carrier exposes `context_tags` (low-cardinality metric labels) and `logging_context` (high-cardinality log fields), the uniform projection a hook reads to emit metrics or structured logs.
 
-### Job as the hook target
+### Job as the Hook Target
 
 Job hooks receive the `Busybee::Job` itself:
 
@@ -1058,28 +1155,33 @@ Job is the authoritative lifecycle object; there is no separate "event" mirror. 
 - **`Job::BusinessId`**: the business ID the job arrived with and one staged through `Job#process_instance_business_id=`, which `complete!` sends; it mirrors Zeebe's own rejections at staging time, since the completion that would hit them comes later. Job owns the reader and the setter.
 - **`Job::Activation`**: receive-time context: `source`, `buffered`, `worker`, `worker_class`, `worker_status`, `fail_job_backoff`. Populated by the Runner and Worker as the job is dispatched; `fail_job_backoff`, like `worker_status`, is no label and stays out of `context_tags` and `logging_context`.
 - **`Job::Resolution`**, the outcome: `status` (starts `:ready`), `result`, and the error trio (`error`, `error_message`, `error_code`), plus predicates (`ready?`, `completed?`, `failed?`, `errored?`, `resolved?`). Advanced exactly once, by the Job lifecycle methods (`complete!` / `fail!` / `throw_bpmn_error!`).
-- **`Job::Timestamps`**: monotonic + UTC stamp pairs and the duration projections derived from them (see below).
+- **`Job::Timestamps`**: monotonic + UTC stamp pairs and the duration projections derived from them (see [Job Lifecycle Timestamps](#job-lifecycle-timestamps)).
 - **`Job::Context`**: an opaque key/value bag for cross-hook scratch (the tracing-span use case above).
 
-Hooks don't write framework state on the Job: there are no public setters for status or result, and the framework records outcomes through an underscore seam (`_record_result` / `_record_error`, the idiom `Client::Call` uses). Hooks **may resolve the job**, and that is the supported way to short-circuit it. The safety property isn't "the job must not be resolved"; it's "perform must not run against a resolved job, and automatic resolution must not fire on top of a manual one." Both are `ready?` questions, so both are answered by `ready?`: `run_hooked_perform` gates `validate_inputs!`, `run_perform_hooks` gates `before_perform` and the `around_perform` chain, and the chain's core, `record_perform`, gates `timed_perform`, each asking at the moment it arrives, and `complete_automatically`/`handle_perform_exception` gate on `ready?` as well. Within `before_perform`, `Hooks.run` asks again before each hook (`STANDS_DOWN`), so one that resolves the job skips every `before_perform` hook registered after it. `after_perform` is gated only on `perform_started_at` (and a thread not being killed), so it fires however the attempt ended; `resolved? && !perform_started_at` is `log_short_circuit`'s test.
-
-Gating per line item rather than once on entry is what makes the invariant temporal: a `before_perform` that resolves the job means the later `before_perform` hooks and the whole `around_perform` chain are skipped, because by then there is nothing to gate or wrap. The invariant it buys is **no perform-like hook fires on a job settled before perform was attempted**, which is the naming law (`*_perform` = usercode lifecycle, `*_job_*` = system lifecycle) made mechanical. The system-lifecycle hooks are ungated and bracket every activated job.
-
-Two consequences follow. `Chain.build_propagating` force-runs its continuation exactly as `build_safe` does, so the chain always descends and skipping a yield is never a cancellation: there is one way to short-circuit, and it is to resolve. And `Job#complete!` warns when the result axis was already claimed by perform's return value, since set-once precedence otherwise drops caller-supplied variables silently.
-
-The chain also descends at most once per link invocation, in both builders. A link's continuation records its first descent's value or error, of any class, in a per-invocation `Chain::Descent`; a repeat logs a warning and returns that value or re-raises that same error object, so nothing below the link runs twice and the safe chain's identity check still treats the error as one from below. A repeat made from another thread while the first descent is still running returns nil.
-
-**Seen from where it is entered, the propagating chain raises what its core raised.** Each `build_propagating` link reads its `Descent`'s error once its hook is done. A hook that returned (normally, or after a forced continuation) has the error raised again, so rescuing `perform.call` never swallows it, and every outer link sees the same object. A hook raising its own error over it goes to `settle_behind`, and the link then raises the error from below in its place, outside the hook's rescue so the hook's error never becomes its `cause`. `settle_behind` decides by busybee's three tiers, in this chain and the safe one alike:
-- **An ordinary error** is logged as a swallowed hook error, unless it matches `shutdown_on` (`classify_hook_error`, read from `$!` inside the hook's rescue), when its `Shutdown` wrap is treated as the next case.
-- **A `Shutdown`** is held in the chain run's `Chain::Held`, the first one only (any later one is logged), and raised by the chain's outer lambda as it exits, unless a fire alarm is leaving instead. One raised over a `Shutdown` that came up from below is logged.
-- **A fire alarm** (neither a `StandardError` nor a `Shutdown`) is raised as itself, and every outer link passes it on; whatever an outer hook raises over it is logged.
-
-A hook's own error with nothing below it (raised before the descent, or after a good one) passes as raised. `Chain` knows no carrier, so keeping perform's error as the job's outcome is `Worker.run_around_perform`'s: its core block remembers the error it raised, and when the chain exits on a different exception (a held `Shutdown`, or a hook's fire alarm), it records that error on the job first. `perform_and_resolve` then hands `handle_perform_exception` the job's recorded error as the outcome to fail the job with, and the exception that left the chain as the one to escalate.
+Hooks don't write framework state on the Job: there are no public setters for status or result, and the framework records outcomes through an underscore seam (`_record_result` / `_record_error`, the idiom `Client::Call` uses).
 
 Two cardinality-aware projections aggregate state across the POROs for instrumentation:
 
 - `job.context_tags`: low-cardinality, safe for metric labels (the per-carrier key sets are the table in [hooks.md](hooks.md#metrics-and-logs-the-two-projections), pinned by `spec/busybee/hooks/context_tags_table_spec.rb`)
 - `job.logging_context`: high-cardinality superset, for structured log fields; never the `result` (workflow-instance data), and an error as `error_class` + `error_message`, like `Client::Call`
+
+#### Short-Circuiting a Job
+
+Hooks **may resolve the job**, and that is the supported way to short-circuit it. The safety property isn't "the job must not be resolved"; it's "perform must not run against a resolved job, and automatic resolution must not fire on top of a manual one." Both are `ready?` questions, so each step asks `ready?` at the moment it arrives:
+
+| Asked by | Gates |
+|----------|-------|
+| `run_hooked_perform` | `validate_inputs!` |
+| `run_perform_hooks` | `before_perform`, then the `around_perform` chain |
+| `Hooks.run`, before each `before_perform` hook (`STANDS_DOWN`) | every `before_perform` hook registered after one that resolves the job |
+| `record_perform`, the chain's core | `timed_perform` |
+| `complete_automatically` / `handle_perform_exception` | automatic completion / failure |
+
+`after_perform` is gated only on `perform_started_at` (and a thread not being killed), so it fires however the attempt ended. `resolved? && !perform_started_at` is `log_short_circuit`'s test.
+
+Gating per line item rather than once on entry is what makes the invariant temporal: once a `before_perform` resolves the job, the later `before_perform` hooks and the whole `around_perform` chain are skipped, because by then there is nothing to gate or wrap. The invariant it buys is **no perform-like hook fires on a job settled before perform was attempted**, which is the naming law (`*_perform` = usercode lifecycle, `*_job_*` = system lifecycle) made mechanical. The system-lifecycle hooks are ungated and bracket every activated job.
+
+Resolving is the only short-circuit: skipping a yield cancels nothing (see [Around Chains](#around-chains)). And `Job#complete!` warns when the result axis was already claimed by perform's return value, since set-once precedence otherwise drops caller-supplied variables silently.
 
 ### Job Lifecycle Timestamps
 
@@ -1098,7 +1200,9 @@ Per-moment readers are forwarded on Job (`job.activated_at`, `job.executed_at`, 
 
 ### Hook Registration
 
-The hook names encode which of the Job carrier's two lifecycles a hook belongs to: **`perform` in the name means the usercode lifecycle** (`before_perform` / `around_perform` / `after_perform`, tightly scoped to the worker's `perform` method), while **`job` in the name means the job's system lifecycle** (`on_job_activated` / `on_job_executed` / `on_job_not_executed` / `around_job_execution`, the distributed-system view: activation, buffering, validation, the response back to the engine). This mirrors the `perform_*` vs `execution_*` timestamp families. One firing quirk to know: `after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement rather than an addition to it: exactly one of the two closes every activated job's bracket, except under `kill!` and once an error has raised the fire alarm, both of which drop the jobs not yet started and the closing hook of any job in flight (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#lifecycle-edge-cases)).
+The hook names encode which of the Job carrier's two lifecycles a hook belongs to: **`perform` in the name means the usercode lifecycle** (`before_perform` / `around_perform` / `after_perform`, tightly scoped to the worker's `perform` method), while **`job` in the name means the job's system lifecycle** (`on_job_activated` / `on_job_executed` / `on_job_not_executed` / `around_job_execution`, the distributed-system view: activation, buffering, validation, the response back to the engine). This mirrors the `perform_*` vs `execution_*` timestamp families.
+
+`after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement: exactly one of the two closes every activated job's bracket, except under `kill!` and once an error has raised the fire alarm, both of which drop the jobs not yet started and the closing hook of any job in flight (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#lifecycle-edge-cases)).
 
 Hooks are registered via `Busybee.configure`, which delegates to `Busybee::Hooks` (one registration method per `HOOK_TYPES` entry):
 
@@ -1147,23 +1251,107 @@ Because filters resolve by sending the key name to the target, every filter key 
 
 ### Hook Invocation
 
-- **`Busybee::Hooks.run(type, target, safe: false)`**: runs all matching hooks for a type, in registration order. `safe: false` (default) lets errors propagate (the perform triple's `before_perform` and `after_perform`, and `before_call`); `safe: true` logs and continues to the next hook (the observing hooks: the `on_*` family and `after_call`). For a moment in `STANDS_DOWN` (`before_perform`, read through `ready?`), a hook that settles a target still open when the run began stops the run, and `run` returns how many matching hooks it skipped (0 otherwise); a target already settled on entry fires every hook, which is what `fire_busybee_hooks` gets for a job built resolved.
-- **`Busybee::Hooks.would_fire?(type, target)`**: whether any hook of a moment the target never reached matches it, reading the keys that moment pins in `Filters::MOMENTS` as met. For the short-circuit line's "and one or more perform hooks" clause, `Worker.run_perform_hooks` asks it of `before_perform` (when the job arrived resolved) and `around_perform` (when the chain is skipped whole), and `log_short_circuit` asks it of `after_perform`.
-- **`Busybee::Hooks.run_chain(type, target, safe:, &core)`**: builds a nested lambda chain from matching around hooks (via `Busybee::Hooks::Chain`) and wraps the core block. First-registered hook is outermost. It knows nothing about any carrier's outcome and returns `nil`: a core whose result matters records it on its carrier, as `Worker.record_perform` does with `job._record_result` and `Client::Call#attempt`'s with `_record_result` / `_record_error`. So middleware can't "forget" the result: it's read back from the carrier, never from the chain's return value. Every link returns the value of the continuation below it, so each hook's `perform.call` returns the core's value whatever the hooks between return; both job cores return `job.result` as it stands before automatic completion (the vars a `complete!` sent from perform or a hook, otherwise perform's Hash return; nil when neither left a Hash, though automatic completion then records `{}`), or, with `complete_job_on_success` off, perform's own return once it ran (`record_perform` hands it back unrecorded, and `run_perform_hooks` catches it from inside the chain for `perform_job` to return), and `around_job_execution`'s core returns nil after any error `perform_job` handles; a `Shutdown` (a `shutdown_on` match among them) and an error outside `StandardError` raise through it instead. The call core returns the attempt's response (nil when it errored). With zero matching hooks a safe chain is its classifying core alone (below); a propagating chain is the bare core.
-- **`Busybee::Worker::Shutdown.triggered_by?(error, worker_class)`**: what "matches `shutdown_on`" means everywhere, for `perform_job` (steps 4–6 above) and `classify_hook_error` alike. An error matches when it, or any error down its `cause` chain, is an instance of a class in the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (a nil or configuration-less worker class leaves only the gem-wide list). Each error is visited once, so a cycle ends, and the walk stops at a class busybee handles on its own (`Shutdown::HANDLED_BY_BUSYBEE`, which `Configure.shutdown_on_refusal` also reads, so the setters refuse the same list): a `Shutdown`, since an error raised while one unwinds (a hook's, during a stop) carries it as `cause` and is not its trigger; and a `Busybee::GRPC::Error`, so a listed raw gRPC status matches the adopter's own gRPC calls, never busybee's.
-- **`Busybee::Hooks.classify_hook_error(target, safe:)`**: the single error policy, so it can't drift between invocation sites: `Busybee::Worker::Shutdown` always propagates; an error matching the target's `shutdown_on` classes (worker config + gem-level) is wrapped in `Shutdown` and propagated; anything else propagates when `safe: false` and is logged-and-swallowed when `safe: true`. **It must be called from inside a `rescue`**: it reads the in-flight exception from `$!`, which is what lets its bare `raise`s re-raise the original and the `Shutdown` wrap pick that up as `cause`.
-- **`Busybee::Hooks.protect_allowing_shutdowns(target, safe:, &block)`**, the catch half: runs the block and routes whatever it raises through `classify_hook_error`. Used by `run` and by `Chain`'s classifying core. Propagating chains (`around_perform`) bypass it: their errors classify later, at `perform_and_resolve`'s rescue, so autofail runs before the Shutdown wrap (the E3 ordering in the flows doc). The one exception is a hook's own error raised over the core's, which `settle_behind` classifies at once, holding the wrap until the chain exits.
-- **`Chain`'s classifying core**: `build_safe` seeds its fold with the core wrapped in the policy at `safe: false`, so the classification boundary exists even when no hook is registered. Without it, an error matching `shutdown_on` that escaped `perform_job` would escalate to a graceful shutdown only when some unrelated hook happened to be listening, and otherwise report the worker as crashed (`:crash` rather than `:unhealthy`).
-- **`Busybee::Hooks::Metering.metered_by(meter)`** (`hooks/metering.rb`): for its block, on this thread (a fiber-local), every callback `run` or `Chain` calls runs inside `meter.counting` (`as_user_code`), and busybee's own work nested in one runs inside `meter.not_counting` (`as_busybee_code`): an around hook's descent through its continuation, and every `Logging` write. So the meter times hook code alone, nested hooks once; a `metered_by` nested in a counted hook starts uncounted, so it never undoes a count its meter didn't take. Where metering itself raises in `Logging` (a trap can't take the clock's lock), the line is written unmetered. Filter matching and error classification sit outside it. The runner meters a handback with its `TeardownClock` (see Teardown Deadline); everywhere else no meter is set and both are a plain `yield`. It requires nothing, so `Logging` loads it without the hooks.
-- **A safe link classifies only its own error.** Every descent through a link is marked on the way up, and an error carrying that mark is re-raised untouched rather than swallowed. `safe:` describes *hook*-error policy, not what becomes of an error raised by the work; swallowing one would report it as `Ignoring error raised by a hook` with a source location pointing into the worker. Anything from below other than a `StandardError` (a `Shutdown`, or a fire alarm) leaves the link even when the hook rescued it, so `around_job_execution` or `around_call` middleware can't keep the worker from stopping or the process from exiting. A hook's own error raised over one goes to `settle_behind`, as in the propagating chain: logged, a `Shutdown` or a `shutdown_on` match included, unless it is a fire alarm over a `Shutdown`, which raises as itself. An ordinary error from below that a hook swallows stays swallowed.
+Worker and Runner call `Hooks` directly at each job lifecycle moment (e.g. `Hooks.run(:on_job_executed, job, safe: true)`). See the [flows doc](internal/job_execution_flows.md) for which hook fires where, and which run safe.
 
-Worker and Runner call these directly at each job lifecycle moment (e.g. `Hooks.run(:on_job_executed, job, safe: true)`); see the flows doc below for which hook fires where, and which run safe.
+| Entry point | What it does |
+|-------------|--------------|
+| `Hooks.run(type, target, safe: false)` | Runs all matching hooks of a type, in registration order ([Flat Runs](#flat-runs)) |
+| `Hooks.would_fire?(type, target)` | Whether any hook of a moment the target never reached matches it ([Flat Runs](#flat-runs)) |
+| `Hooks.run_chain(type, target, safe:, &core)` | Nests the matching around hooks around the core block ([Around Chains](#around-chains)) |
+| `Hooks.classify_hook_error(target, safe:)` | Decides what a hook's error does ([Error Policy](#error-policy)) |
+| `Hooks::Metering.metered_by(meter)` | Times hook code alone ([Metering](#metering)) |
 
-### Job execution flows
+#### Flat Runs
 
-For receive-to-runner-return walkthroughs of the typical and edge-case lifecycle paths, including where each hook fires, see [`internal/job_execution_flows.md`](internal/job_execution_flows.md).
+**`run`** takes one of two policies:
 
-### Worker and call hooks
+- **`safe: false`** (the default) lets errors propagate: the perform triple's `before_perform` and `after_perform`, and `before_call`.
+- **`safe: true`** logs and continues to the next hook: the observing hooks, which are the `on_*` family and `after_call`.
+
+For a moment in `STANDS_DOWN` (`before_perform`, read through `ready?`), a hook that settles a target still open when the run began stops the run, and `run` returns how many matching hooks it skipped (0 otherwise). A target already settled on entry fires every hook, which is what `fire_busybee_hooks` gets for a job built resolved.
+
+**`would_fire?`** reads the keys that moment pins in `Filters::MOMENTS` as met. It backs the short-circuit line's "and one or more perform hooks" clause: `Worker.run_perform_hooks` asks it of `before_perform` (when the job arrived resolved) and `around_perform` (when the chain is skipped whole), and `log_short_circuit` asks it of `after_perform`.
+
+#### Around Chains
+
+`run_chain` builds a nested lambda chain from the matching around hooks (via `Busybee::Hooks::Chain`) and wraps the core block. The first-registered hook is outermost. There are two forms: **propagating** (`Chain.build_propagating`, for `around_perform`) and **safe** (`Chain.build_safe`, for `around_job_execution` and `around_call`). With zero matching hooks a safe chain is its classifying core alone (see [Error Policy](#error-policy)); a propagating chain is the bare core.
+
+**Results live on the carrier.** The chain knows nothing about any carrier's outcome and `run_chain` returns `nil`. A core whose result matters records it on its carrier, as `Worker.record_perform` does with `job._record_result` and `Client::Call#attempt`'s with `_record_result` / `_record_error`. So middleware can't "forget" the result: it's read back from the carrier, never from the chain's return value.
+
+**What `perform.call` returns.** Every link returns the value of the continuation below it, so each hook's `perform.call` returns the core's value whatever the hooks between return:
+
+| Core | Value |
+|------|-------|
+| Both job cores | `job.result` as it stands before automatic completion: the vars a `complete!` sent from perform or a hook, otherwise perform's Hash return. `nil` when neither left a Hash, though automatic completion then records `{}` |
+| Both job cores, with `complete_job_on_success` off | perform's own return, once it ran. `record_perform` hands it back unrecorded, and `run_perform_hooks` catches it from inside the chain for `perform_job` to return |
+| `around_job_execution`'s, after an error | `nil` after any error `perform_job` handles. A `Shutdown` (a `shutdown_on` match among them) and an error outside `StandardError` raise through it instead |
+| The call core | The attempt's response, `nil` when it errored |
+
+**The chain always descends, once.** Both forms hold to it:
+
+- **At least once.** A hook that returns without yielding has its continuation forced, so skipping a yield is never a cancellation: the one way to short-circuit is to resolve the job. In a propagating chain, a hook that raises before it yields does stop the descent; in a safe chain, a swallowed one doesn't.
+- **At most once** per link invocation. A link's continuation records its first descent's value or error, of any class, in a per-invocation `Chain::Descent`. A repeat logs a warning and returns that value or re-raises that same error object, so nothing below the link runs twice, and the safe chain's identity check still treats the error as one from below. A repeat made from another thread while the first descent is still running returns nil.
+
+#### Errors Through a Chain
+
+**Propagating: seen from where it is entered, the chain raises what its core raised.** Each link reads its `Descent`'s error once its hook is done:
+
+- **The hook returned** (normally, or after a forced continuation): the error is raised again. So rescuing `perform.call` never swallows it, and every outer link sees the same object.
+- **The hook raised its own error over it:** that error goes to `settle_behind`, and the link then raises the error from below in its place, outside the hook's rescue so the hook's error never becomes its `cause`.
+- **Nothing came from below** (the hook raised before the descent, or after a good one): its own error passes as raised.
+
+**Safe: a link classifies only its own error.** `safe:` describes *hook*-error policy, not what becomes of an error raised by the work; swallowing one would report it as `Ignoring error raised by a hook` with a source location pointing into the worker. So each link tells an error from below by identity, against its `Descent`:
+
+- **An error from below that the hook lets out** is re-raised untouched.
+- **A `StandardError` from below that the hook swallows** stays swallowed.
+- **A `Shutdown` or a fire alarm from below** leaves the link even when the hook rescued it, so `around_job_execution` or `around_call` middleware can't keep the worker from stopping or the process from exiting. A hook's own error raised over one goes to `settle_behind`.
+
+**`settle_behind`** decides what a hook's own error does when raised over an error from below, by busybee's three tiers. A *fire alarm* here is an error that is neither a `StandardError` nor a `Shutdown`:
+
+| From below | The hook's ordinary error | Its `Shutdown`, or `shutdown_on` match | Its fire alarm |
+|------------|---------------------------|----------------------------------------|----------------|
+| An ordinary error (propagating chain only) | logged | held | raised as itself |
+| A `Shutdown` | logged | logged | raised as itself |
+| A fire alarm | logged | logged | logged |
+
+- **Logged** means as a swallowed hook error.
+- **Held** means kept in the chain run's `Chain::Held`, the first one only (any later one is logged), and raised by the chain's outer lambda as it exits, unless a fire alarm is leaving instead. A `shutdown_on` match is found by `classify_hook_error`, read from `$!` inside the hook's rescue, and it is the `Shutdown` wrap that is held.
+- **Raised as itself,** a fire alarm is passed on by every outer link.
+
+**Keeping perform's error as the job's outcome** is `Worker.run_around_perform`'s part, since `Chain` knows no carrier. Its core block remembers the error it raised. When the chain exits on a different exception (a held `Shutdown`, or a hook's fire alarm), it records that error on the job first. `perform_and_resolve` then hands `handle_perform_exception` the job's recorded error as the outcome to fail the job with, and the exception that left the chain as the one to escalate.
+
+#### Error Policy
+
+**`classify_hook_error(target, safe:)`** is the single error policy, so it can't drift between invocation sites:
+
+- `Busybee::Worker::Shutdown` always propagates.
+- An error matching the target's `shutdown_on` classes (worker config and gem-level) is wrapped in `Shutdown` and propagated.
+- Anything else propagates when `safe: false` and is logged and swallowed when `safe: true`.
+
+**It must be called from inside a `rescue`**: it reads the in-flight exception from `$!`, which is what lets its bare `raise`s re-raise the original and the `Shutdown` wrap pick that up as `cause`.
+
+**`protect_allowing_shutdowns(target, safe:, &block)`** is the catch half: it runs the block and routes any `StandardError` it raises through `classify_hook_error` (a `Shutdown`, or a fire alarm, passes untouched). `run` uses it. Propagating chains bypass it: their errors classify later, at `perform_and_resolve`'s rescue, so autofail runs before the Shutdown wrap (the E3 ordering in the flows doc). The one exception is a hook's own error raised over the core's, which `settle_behind` classifies at once, holding the wrap until the chain exits.
+
+**`Chain`'s classifying core.** `build_safe` seeds its fold with the core wrapped in the same policy at `safe: false`, so the classification boundary exists even when no hook is registered. Without it, an error matching `shutdown_on` that escaped `perform_job` would escalate to a graceful shutdown only when some unrelated hook happened to be listening, and otherwise report the worker as crashed (`:crash` rather than `:unhealthy`).
+
+**`Worker::Shutdown.triggered_by?(error, worker_class)`** is what "matches `shutdown_on`" means everywhere, for [`perform_job`](#perform_job-lifecycle) (steps 4 to 6) and `classify_hook_error` alike. An error matches when it, or any error down its `cause` chain, is an instance of a class in the worker's `shutdown_on` or `Busybee.shutdown_on_errors` (a nil or configuration-less worker class leaves only the gem-wide list). Each error is visited once, so a cycle ends. The walk stops at a class busybee handles on its own (`Shutdown::HANDLED_BY_BUSYBEE`, which `Configure.shutdown_on_refusal` also reads, so the setters refuse the same list):
+
+- **a `Shutdown`,** since an error raised while one unwinds (a hook's, during a stop) carries it as `cause` and is not its trigger;
+- **a `Busybee::GRPC::Error`,** so a listed raw gRPC status matches the adopter's own gRPC calls, never busybee's.
+
+#### Metering
+
+`Hooks::Metering.metered_by(meter)` (`hooks/metering.rb`) times hook code alone, for its block, on this thread (a fiber-local):
+
+- **Counted:** every callback `run` or `Chain` calls runs inside `meter.counting` (`as_user_code`).
+- **Not counted:** busybee's own work nested in one runs inside `meter.not_counting` (`as_busybee_code`): an around hook's descent through its continuation, and every `Logging` write.
+- **Outside it:** filter matching and error classification.
+
+So nested hooks are timed once, and a `metered_by` nested in a counted hook starts uncounted, so it never undoes a count its meter didn't take. Where metering itself raises in `Logging` (a trap can't take the clock's lock), the line is written unmetered.
+
+The runner meters a handback with its `TeardownClock` (see [Teardown Deadline](#teardown-deadline)); everywhere else no meter is set and both are a plain `yield`. It requires nothing, so `Logging` loads it without the hooks.
+
+### Worker and Call Hooks
 
 Worker- and call-level hooks are observing rather than wrapping, each with its own carrier, with one gate among them, noted below:
 
@@ -1174,7 +1362,7 @@ Worker- and call-level hooks are observing rather than wrapping, each with its o
 
 **Retries stay busybee-owned.** gRPC's service-config retry policy (`grpc.enable_retries` + a retry-policy JSON) is not used in place of `with_retry`: retries performed inside the gRPC core are invisible to the `Call` carrier, so `attempts` would undercount, `backoff_ms` would lie, and the call seam would lose its per-attempt view ("how many attempts, and why"). Every retry busybee performs runs through `Call#attempt`, wrapped by `around_call`, counted on the carrier. If retry needs grow, extend the visible layer (e.g. a retry-count knob on `with_retry`, today hardcoded to a single retry when `grpc_retry_enabled`) rather than delegating to the invisible one.
 
-### The request's writable window
+### The Request's Writable Window
 
 `Call#request` is the protobuf message the stub is handed, and hooks may write to it. The invariant is that **the freeze belongs to the wire, not to the call**: each attempt begins with a writable request and seals it the instant the send returns, success or failure. Both halves live in `Call#attempt`: `reopen_request` ahead of the `around_call` chain, `@request.freeze` in an `ensure` on the chain's core, so a non-recoverable error still seals what was sent.
 
@@ -1184,16 +1372,16 @@ That places the whole writable window ahead of each send and none of it after, w
 
 **`Client#run_hooked` reads `call.request` at each send** rather than closing over its argument. Under a per-attempt copy the local would pin the first attempt's message and discard every hook that ran after it.
 
-The freeze is enforcement, not protection: from `before_call` a `FrozenError` would propagate, but the hooks that can meet a sealed request are the observing ones, so in practice it is logged and swallowed under the ordinary hook-error policy. grpc-ruby serializes a frozen message without complaint, and no busybee request type carries a map field, the one shape whose freeze semantics would need proving apart from repeated and nested fields.
+From `before_call` a `FrozenError` would propagate, but the hooks that can meet a sealed request are the observing ones, so in practice it is logged and swallowed under the ordinary hook-error policy. grpc-ruby serializes a frozen message without complaint, and no busybee request type carries a map field, the one shape whose freeze semantics would need proving apart from repeated and nested fields.
 
-### Call correlation context
+### Call Correlation Context
 
 A `Client::Call` correlates itself to the executing Job and the runner's `Worker::Status` by capturing them from thread-locals at construction (exposed as `call.job` / `call.worker_status`). They are seeded per single-carrier window by class methods on `Call`, `Call.with_job(job)` / `Call.with_worker_status(ws)`, read via `Call.current_job` / `Call.current_worker_status`, each restored to its prior value on block exit. **Fall-through safety** lives in the reader: when a job is present, `current_worker_status` returns `job.worker_status` (a separately-seeded status can't override it), so a Call's two carriers can never disagree. The correlation lives on `Call`, not `Hooks`: only `Call#initialize` reads it.
 
 The carriers seed with different **window widths**:
 
 - **`job`: narrow (the perform-only crutch).** `Worker.perform_job` wraps its whole body in `Call.with_job(job)`, so `before/around/after_perform`, `perform`, and autofail/autocomplete (everything that "runs as part of perform") correlate to the job. It is *not* seeded for the runner-level `around_job_execution` middleware, which sit *outside* `perform_job` and already hold the Job as their carrier.
-- **`worker_status`: wide (every job-in-scope window).** Nothing but `job.worker_status` reaches the runner's snapshot, so each per-job window seeds it through `Runner#with_fresh_worker_status(job)`: stamp a fresh point-in-time `Worker::Status` onto the job, then `Call.with_worker_status(job.worker_status)`: one object in both places. It runs at activation, at execution (wrapping the `around_job_execution` chain and `perform`), again around `on_job_executed` (a fresh re-stamp, so completion-time gauges are reported rather than the possibly long-ago start), and twice on the handback path: once around the wire call, once around `on_job_not_executed` carrying any handback error on the worker's own axis. A job-less **fetch scope** (`Call.with_worker_status(worker_status)` around polling `with_each_job`, stream open, hybrid drain) attributes the `ActivateJobs`/stream-open Call to the worker before any job exists. Each worker moment's firing (`Runner#fire_worker_hooks`, all four `on_worker_*`) seeds the very status its hooks receive, on whichever thread fires it.
+- **`worker_status`: wide (every job-in-scope window).** Nothing but `job.worker_status` reaches the runner's snapshot, so each per-job window seeds it through `Runner#with_fresh_worker_status(job)`: stamp a fresh point-in-time `Worker::Status` onto the job, then `Call.with_worker_status(job.worker_status)`: one object in both places. It runs at activation, at execution (wrapping the `around_job_execution` chain and `perform`), again around `on_job_executed` (a fresh re-stamp, so completion-time gauges are reported rather than the possibly long-ago start), and twice on the handback path: once around the wire call, once around `on_job_not_executed` carrying any handback error on the worker's own axis. A job-less **fetch scope** (`Call.with_worker_status(worker_status)` around polling `with_each_job`, stream open, Hybrid's polls) attributes the `ActivateJobs`/stream-open Call to the worker before any job exists. Each worker moment's firing (`Runner#fire_worker_hooks`, all four `on_worker_*`) seeds the very status its hooks receive, on whichever thread fires it.
 
 A Call folds a **curated** correlation subset, not the carriers' full `context_tags`/`logging_context` (those stay right for logging the Job and Worker *directly*). It takes worker identity (`worker_class`, `job_type`, `worker_mode`; `worker_name` logging-only, since it can be per-run-unique) and job identity (`job_type`, `bpmn_process_id`, `element_id`, `source`; `job_key` / `process_instance_key` / `process_instance_business_id` logging-only (the last only when the job has one)), the worker's `job_type` winning where both are present, and excludes lifecycle telemetry: job timestamps, worker gauges, and `retries` (which reads like the call's `attempts` but means the engine's retry budget). The composition lives in `Call#{worker,job}_correlation_{tags,logging}`.
 
@@ -1203,20 +1391,55 @@ A Call folds a **curated** correlation subset, not the carriers' full `context_t
 
 ### Architecture
 
-- `testing.rb`: Entry point. When RSpec is defined, loads the helpers, includes `Helpers` into examples tagged `:busybee`, and installs the `around`s behind the `without_busybee_hooks:` and `busybee_foreign_jobs:` metadata, which apply to every example whether it opted in or not.
+- `testing.rb`: Entry point. When RSpec is defined, loads the helpers, includes `Helpers` into examples tagged `:busybee`, and installs the `around`s behind the `without_busybee_hooks:` and `busybee_foreign_jobs:` metadata, which apply to every example whether it opted in or not. It also clears the process-wide [fire alarm](#fire-alarm) before every example.
 - `testing/helpers.rb`: Integration test helpers (`deploy_process`, `with_process_instance`, `activate_job`, etc.) that talk to Zeebe via gRPC. `Helpers` also includes the other helper modules and `Matchers`, so it is the one module an example needs. `with_process_instance` keeps its key in a local for its own cancel, and pushes it on the example's enclosure stack (`busybee_process_instances`, outermost first), whose top is `process_instance_key`.
-- `testing/foreign_jobs.rb`: `Testing::ForeignJobs`, built per activation from the enclosure stack and the mode: refusing (the default), any job whose `processInstanceKey` isn't the top's; accepting, only the enclosing blocks' jobs. `Helpers.activate_own_jobs` (in `helpers/support.rb`) activates until enough of its own jobs are in hand (one for `activate_job` and `max_jobs:`, N for `expected:`) or the wait runs out, asking each poll only for what's still missing and keeping its own by key, since a lock lapsing mid-wait re-offers a job. It hands each foreign one back through `fail_job` with its own retries (at least one, since the engine raises an incident for a handback carrying none) and a backoff of `FOREIGN_JOB_BACKOFF_MS` times the distinct jobs refused so far in that activation, capped at `FOREIGN_JOB_MAX_BACKOFF_MS`. With no backoff, a refused older job would win every activation and starve the example's own; with a flat one, the oldest few come back before the rest of a long queue has been seen. The mode is module state on `Busybee::Testing`, set and restored by `with_foreign_jobs`, behind both the metadata and `accepting_foreign_jobs`.
+- `testing/foreign_jobs.rb`: `Testing::ForeignJobs`, which activated jobs a workflow test hands back (see [Foreign Jobs](#foreign-jobs)).
 - `testing/error.rb`: `Testing::Error`, a `StandardError` outside the `Busybee::Error` family, and its subclasses. `NoJobsAvailable`, with `NoJobAvailable` as an alias, is raised by `activate_job` and `activate_jobs(expected:)`, and rescued by `have_available_jobs`, which lets any other error through. `ProcessStillRunning` and `NoCurrentProcessInstance` are raised by `assert_process_completed!`.
-- `testing/helpers/builders.rb`: The carrier builders (`build_test_job`, `build_test_raw_job`, `build_test_worker_status`, `build_test_call`, `build_test_client`). Nothing here is doubled: a real `ActivatedJob` proto, a real `Status`, a real `Call` driven through its underscore seam, so a hook under test reads the real projections. Job fixtures are built under `HookRegistry.with_only` (every hook suppressed), since resolving one runs a real call and would otherwise fire the hooks the spec is about to observe. A job fixture given a `worker_class:` takes that class's `job_type` when no `type:` is passed (as `build_test_worker_status` derives its `job_type`), and its resolved `fail_job_backoff` (`RuntimeConfig.new.resolve_for`, as `Testing::Runner` resolves it), the value `Runner#activate_job` would hand it. A `status: :failed` fixture with no `error:` fails with a `RuntimeError` raised in the builder, so it carries a backtrace like one out of `perform`.
+- `testing/helpers/builders.rb`: The carrier builders (`build_test_job`, `build_test_raw_job`, `build_test_worker_status`, `build_test_call`, `build_test_client`), and the test worker's (`build_test_worker`, `start_test_worker`). See [Carrier Builders](#carrier-builders).
 - `testing/client.rb`: `Testing::Client`, a real `Busybee::Client` subclass that overrides the private `stub`. Everything above the wire is genuine: a doubled client sits *above* `run_hooked`, the seam call hooks hang off, so with one in place no call hook can fire. Programming keeps grpc-ruby's contract (`client.on(:rpc) { … }`), matching the internal `FaultInjectionGateway` so both sides teach one vocabulary. Unprogrammed, every RPC in `Hooks::Filters::RPCS` answers from `DEFAULT_RESPONSES` with an empty response (a spec pins the two lists together), except `stream_activated_jobs`, a known gap: `open_job_stream` asks for `return_op: true` and `JobStream` executes and cancels the operation it gets back, which no default message can stand in for.
 - `testing/runner.rb`: `Testing::Runner`, the test worker behind `build_test_worker` / `start_test_worker`. A `Runner` subclass run synchronously in the spec's thread: `start` fires T0 through the shared `start!`, `activate(jobs)` runs Polling's per-job intake minus the fetch (`activate_job`, then `execute_job` or the hand-back once stopping), and `stop!` fires T1 and then the shared `Runner#teardown`. Everything past intake is base-class code. It reports no `worker_mode` (overriding `Runner#worker_mode`) and activates with `source: nil`, since no transport stands behind it; `run!` raises.
 - `testing/helpers/execution.rb`: `execute_worker`, over a worker class (start, activate, stop, so all four hook levels fire) or a held test worker (activate only).
 - `testing/hook_registry.rb`: `Testing::HookRegistry`, the only code that reaches `Hooks`' private registry: `isolated` snapshots and restores it, `with_only` swaps in a registry holding only the named types and records what it suppressed. Not a helper itself; the helpers below are built on it.
 - `testing/helpers/hook_scoping.rb`: `without_busybee_hooks` and `isolate_busybee_hooks`; a registry swap through `Testing::HookRegistry` keyed by the word in the hook's name. `testing.rb` installs an `around` that applies it from `without_busybee_hooks:` metadata, through the module-level `HookScoping.without`, since that example may not include the helpers. `HookRegistry` also records what is currently suppressed, as `HookRegistry.suppressed?(type)`.
-- `testing/helpers/hook_firing.rb`: `fire_busybee_hooks`, one moment fired against a built carrier through `Hooks.run` / `Hooks.run_chain` with `safe: false`, inside the correlation scopes the runner would set for that moment (the job's worker status; for the perform triple, the job too; for a worker moment, the status fired). Because the `before_perform` re-check lives in `Hooks.run`, a hook that resolves the job skips the later ones here too. On a job, an around moment's continuation stands in for perform, so a Hash it returns is recorded as the job's result, and `perform.call` returns that result as production's does; for a `complete_job_on_success false` worker (the job's `worker_class`, else its attached worker; none known reads as on), nothing is recorded and `perform.call` returns the continuation's own value, or the job's result when a hook had resolved the job before the continuation's turn, as production's does when perform never runs. A test worker converts to its `status`. It raises on a carrier of the wrong noun, and when `HookRegistry.suppressed?` says the moment was emptied rather than never registered.
+- `testing/helpers/hook_firing.rb`: `fire_busybee_hooks`, one moment fired against a built carrier (see [Firing One Moment](#firing-one-moment)).
 - `testing/helpers/support.rb`: Private module-level helpers shared by integration test methods.
 - `testing/timings.rb`: The durations the harness defaults to, and the only place they are written down. Separate from `Busybee::Defaults`, which an adopter sizes for production in an initializer the test environment usually loads too. Named after the helpers that read them (`ACTIVATE_JOB_TIMEOUT_MS`, not `DEFAULT_POLLING_REQUEST_TIMEOUT_MS`).
 - `testing/matchers/`: Custom RSpec matchers for both integration and unit testing, defined on `Busybee::Testing::Matchers` with `RSpec::Matchers::DSL` rather than on `RSpec::Matchers`, so they reach only the examples that include `Helpers`.
+
+#### Foreign Jobs
+
+`ForeignJobs` is built per activation from the enclosure stack and the mode. Inside a `with_process_instance` block, it refuses:
+
+- **By default (`:refuse`),** any job whose `processInstanceKey` isn't the top's.
+- **Accepting (`:accept`),** only the enclosing blocks' jobs.
+
+The mode is module state on `Busybee::Testing`, set and restored by `with_foreign_jobs`, behind both the metadata and `accepting_foreign_jobs`.
+
+`Helpers.activate_own_jobs` (in `helpers/support.rb`) activates until enough of its own jobs are in hand (one for `activate_job` and `max_jobs:`, N for `expected:`), a poll comes back empty, or the wait runs out. It asks each poll only for what's still missing and keeps its own by key, since a lock lapsing mid-wait re-offers a job.
+
+It hands each foreign one back through `fail_job` with:
+
+- **its own retries,** at least one, since the engine raises an incident for a handback carrying none;
+- **a backoff** of `FOREIGN_JOB_BACKOFF_MS` times the distinct jobs refused so far in that activation, capped at `FOREIGN_JOB_MAX_BACKOFF_MS`. With no backoff, a refused older job would win every activation and starve the example's own; with a flat one, the oldest few come back before the rest of a long queue has been seen.
+
+#### Carrier Builders
+
+Nothing the builders return is doubled: a real `ActivatedJob` proto, a real `Status`, a real `Call` driven through its underscore seam, so a hook under test reads the real projections. For `build_test_job`:
+
+- **No hooks fire while it builds.** Job fixtures are built under `HookRegistry.with_only` (every hook suppressed), since resolving one runs a real call and would otherwise fire the hooks the spec is about to observe.
+- **Given a `worker_class:`,** it takes that class's `job_type` when no `type:` is passed (as `build_test_worker_status` derives its `job_type`), and its resolved `fail_job_backoff` (`RuntimeConfig.new.resolve_for`, as `Testing::Runner` resolves it), the value `Runner#activate_job` would hand it.
+- **With `status: :failed` and no `error:`,** it fails with a `RuntimeError` raised in the builder, so it carries a backtrace like one out of `perform`.
+
+#### Firing One Moment
+
+`fire_busybee_hooks` goes through `Hooks.run` / `Hooks.run_chain` with `safe: false`, inside the scopes the runner would set for that moment: the host-app boundary (for job and worker moments), and the correlation context (the job's worker status; for the perform triple, the job too; for a worker moment, the status fired). A test worker converts to its `status`. Because the `before_perform` re-check lives in `Hooks.run`, a hook that resolves the job skips the later ones here too.
+
+On a job, an around moment's continuation stands in for perform, and what it returns goes where production's would:
+
+- **Normally,** a Hash it returns is recorded as the job's result, and `perform.call` returns that result.
+- **For a `complete_job_on_success false` worker** (the job's `worker_class`, else its attached worker; none known reads as on), nothing is recorded and `perform.call` returns the continuation's own value, or the job's result when a hook had resolved the job before the continuation's turn, as when perform never runs.
+
+It raises on a carrier of the wrong noun, and when `HookRegistry.suppressed?` says the moment was emptied rather than never registered.
 
 ### Worker Unit Testing
 
