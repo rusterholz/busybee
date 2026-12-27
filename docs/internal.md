@@ -472,19 +472,19 @@ Between reading a job and buffering it, the pump holds it as `@pump_job`, under 
 
 `Runner#take_job` is `true` everywhere else.
 
-A job the pump has read but not yet recorded when the join gives up escapes all three ([flows doc](internal/job_execution_flows.md#lifecycle-edge-cases)). No later job follows: the teardown has closed the stream before the drain, and a canceled call yields no further message, even one already sent (grpc-ruby's `remote_read` comes back empty and the read loop ends on `CANCELLED`).
+A job the pump has read but not yet recorded when the join gives up escapes all three ([flows doc](internal/job_execution_flows.md#one-closer-per-activated-job)). No later job follows: the teardown has closed the stream before the drain, and a canceled call yields no further message, even one already sent (grpc-ruby's `remote_read` comes back empty and the read loop ends on `CANCELLED`).
 
 The drain hands the pump's job back from the run's thread, metered like any handback. So its `on_job_not_executed` can overlap the pump's still-running `on_job_activated`. It can start before that hook only if the pump stalled for the whole deadline in busybee's own work ahead of it: a hung log write, which the handback's own log line then waits behind.
 
 #### Hybrid's Polls
 
-A poll goes out only when one is due and the buffer is empty, whichever comes second, so the stream always comes first. `process_buffered_jobs(wait_until:)` waits on the buffer's one pop with a timeout measured to a fixed deadline, working each job that arrives. It returns once the deadline has passed with nothing buffered, or at the `:stop` every intake close pushes.
+A poll goes out only when one is due and the buffer is empty, whichever comes second, so the stream always comes first. `process_buffered_jobs(wait_until:)` waits on the buffer's one pop with a timeout measured to a fixed deadline, working each job that arrives. It returns once the deadline has passed with nothing buffered, or at the `:stop` every intake close pushes. Within a polled batch, each job is followed by any stream jobs buffered meanwhile.
 
 What each poll's answer does to the next:
 
 | Answer | Next poll |
 |--------|-----------|
-| Jobs | Due at once, and the `Backoff` resets. The start-up drain is a run of these. Each polled job is followed by any stream jobs buffered meanwhile |
+| Jobs | Due at once, and the `Backoff` resets. The start-up drain is a run of these |
 | Empty | Due after a `Backoff` capped at `max_poll_backoff` |
 | Refused | Due at once: the backpressure wait has passed. The `Backoff` stays where it was |
 
@@ -518,7 +518,7 @@ Call hooks get none of their own: they run in whatever boundary makes the call.
 
 - **A `Worker::Shutdown`** leaves the wrapper as a return and is re-raised just outside, the same object, so `wrap` never reports it to `Rails.error`.
 - **Everything else** escapes through `wrap`, which reports `StandardError`s on 7.0/7.1 and every `Exception` from 7.2.
-- **An error the host's own code raises there** (an executor callback, as the boundary opens or closes) escapes the same way, like a bug in busybee's own code: it ends `run!` as `:crash`, and a job whose boundary failed to open fires no closer ([flows doc](internal/job_execution_flows.md#lifecycle-edge-cases)).
+- **An error the host's own code raises there** (an executor callback, as the boundary opens or closes) escapes the same way, like a bug in busybee's own code: it ends `run!` as `:crash`, and a job whose boundary failed to open fires no closer ([flows doc](internal/job_execution_flows.md#one-closer-per-activated-job)).
 
 ### Shutdown Sequence
 
@@ -564,7 +564,12 @@ flowchart TD
 **What a kill leaves behind.** The log lines above are the only record of the jobs it discards. On the real path, `cli.rb`'s second signal (past its `@signalled` flag):
 
 - **T1 doesn't re-fire.** The first signal's graceful stop has almost always won `stop!`'s reason already, so `:kill` is a stop reason alerts effectively never see.
-- **T2 and T3 may be skipped or cut off.** The CLI's `exit!(1)` follows as soon as `kill!` returns, or once its bounded wait is up, and skips every `at_exit` and `ensure`. A `perform` still in progress holds both off for as long as it runs. With none in progress, the run's thread may already be in its teardown, and `kill!` releases one still waiting on another thread's T1. That teardown skips the drain and goes on to T2 and T3, racing the exit, which may cut them off.
+- **T2 and T3 may be skipped or cut off.** The CLI's `exit!(1)` follows as soon as `kill!` returns, or once its bounded wait is up, and skips every `at_exit` and `ensure`. What a teardown does until then depends on where the run's thread is:
+  - **In a `perform`, in a single runner:** both are held off for as long as it runs.
+  - **In a `perform`, under `Multi`:** the pool kill ends the `perform`, and the killed thread goes through its teardown.
+  - **Already out of `perform`:** it may be in its teardown, and `kill!` releases one still waiting on another thread's T1.
+
+  Under the alarm that teardown skips the drain and goes on to T2 and T3, racing the exit, which may cut them off.
 
 ### Run Lifecycle & Worker Hooks
 
@@ -634,7 +639,9 @@ Two readers ask about it:
 
 #### Exit Error or Post-Stop Error
 
-An error that ends a loop claims the stop through `Stopping#claim_stop(reason, error, exit_immediately: false)`, the one rule for every runner and thread. What becomes of the error depends on whether the claim wins:
+A `Worker::Shutdown`, a gRPC error a fetch loop rescues, and whatever ends the pump claim the stop through `Stopping#claim_stop(reason, error, exit_immediately: false)`, by one rule on every runner and thread. Any other error propagates out of `run!` even when a stop is under way, and the teardown takes a reason from it only if nothing has claimed one (see [Other Errors](#other-errors)).
+
+What becomes of a claiming error depends on whether its claim wins:
 
 - **The claim wins the stop reason:** the error caused the stop. It goes in the **exit slot**, raised at loop exit by `raise_exit_error`. So it reaches the teardown as the run's own exit error, under its own reason, and is classified like any other.
 - **A stop was already under way:** the error is a **post-stop error**. A graceful stop in flight wins, so the error is never raised, the winning reason stands, and T3 reports it as `status.error`. An error that is already the exit error (an activation escalation re-raised to its caller's rescue) isn't recorded again.
@@ -735,7 +742,7 @@ Outside a handback, the clock runs. Within each handback, once past its wait for
 
 **Across threads.** Concurrent pauses (the pump's handback beside the drain's) count once, and the clock runs while any thread counts.
 
-**Reading through a pause.** `remaining(through_pauses: true)` reads the clock as if the pause had not happened, for a reader that has stopped honoring it: the [watchdog](#the-watchdog), under the fire alarm.
+**Reading through a pause.** `remaining(through_pauses: true)` reads the clock as if the pause in progress had not happened (finished ones have already moved the deadline out), for a reader that has stopped honoring it: the [watchdog](#the-watchdog), under the fire alarm.
 
 ### Errors During Teardown
 
@@ -758,7 +765,7 @@ Once teardown has begun the worker cannot be made more stopped, so escalation bu
 
 - **A recoverable failure** is recorded and logged, and the teardown carries on.
 - **Once the process must exit immediately,** the drain is skipped outright: under `NoMemoryError` its own calls are the ones about to fail again, and those jobs come back on activation timeout anyway.
-- **An error that pulls the fire alarm** inside it raises the alarm and propagates, abandoning the rest of the teardown. A handback raises the alarm for its own such error, then propagates it, wherever the handback runs (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#lifecycle-edge-cases)).
+- **An error that pulls the fire alarm** inside it raises the alarm and propagates, abandoning the rest of the teardown. A handback raises the alarm for its own such error, then propagates it, wherever the handback runs (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#the-shutdown-path)).
 
 ### Fire Alarm
 
@@ -890,9 +897,9 @@ When a child raises, Multi logs the error before cascading. A `Concurrent::Atomi
 
 #### `stop!` in Two Passes
 
-1. **Claim every child's stop.** `stop_intake!` on every child claims the stop under the run lock. An accepted run is left owed its announcement (`@announcement_owed`), and its intake is closed, firing nothing; one not yet accepted is refused.
-2. **Shut the pool:** `thread_pool.shutdown`.
-3. **Announce each child's stop.** `finish_stop!` on each child in turn, on this thread, announces what the first pass claimed (T1), or stops it as `stop!` does.
+1. **The first pass claims every child's stop.** `stop_intake!` on every child claims the stop under the run lock. An accepted run is left owed its announcement (`@announcement_owed`), and its intake is closed, firing nothing; one not yet accepted is refused.
+2. **Between the passes, the pool is shut:** `thread_pool.shutdown`.
+3. **The second pass announces each child's stop.** `finish_stop!` on each child in turn, on this thread, announces what the first pass claimed (T1), or stops it as `stop!` does.
 
 So no child takes a job while a T1 that `finish_stop!` fires runs; one a child fires itself can start just before a later child's close (see [below](#the-gap-before-a-siblings-close)).
 
@@ -914,7 +921,7 @@ A child's own stop closes the rest's intake at once:
 
 1. **The claim calls back.** Each child is registered with `when_stop_claimed`. Whichever thread wins a child's reason (`stop!`, `claim_stop`, or the teardown's own claim) calls back right after its claim, and `close_intake_beside` runs `close_intake!` on every other child: a flag plus `cease_intake`, with no reason and no hooks.
 2. **A closed child's loops leave** as if stopping (`intake_closed?`), and its stream's end claims nothing (`claim_clean_close`).
-3. **It waits for its reason.** A handback or its teardown first waits (`await_stop_claim`, on `@stop_claimed`) for the reason the cascade brings through `stop_intake!` or `kill!`. The teardown of a run that ended on an exception doesn't wait: the exception gives it a reason of its own. So a closed sibling's reason is still the cascade's, a later fire's included, its T1 is still owed to `finish_stop!`, and its clock starts only once the reason arrives.
+3. **It waits for its reason.** A handback or its teardown first waits (`await_stop_claim`, on `@stop_claimed`) for the reason the cascade brings through `stop_intake!` or `kill!`. So a closed sibling's reason is still the cascade's, a later fire's included, its T1 is still owed to `finish_stop!`, and its clock starts only once the reason arrives. The one exception is a run that ended on an exception: its teardown doesn't wait, and takes its reason from the exception unless the cascade's has already arrived.
 4. **A handback then needs that T1, as T2 does** (`await_stop_before_handback`). It fires it itself if still owed, or waits, until the deadline, for one running on another thread. So `on_job_not_executed` never precedes `on_worker_stop_requested`.
 5. **On the run's own thread, the handback also starts the clock,** if nothing has, and names itself as where the stop is (`"handing back jobs"`), leaving the teardown to name its own moments.
 
@@ -1043,7 +1050,7 @@ Either way it allows a 0.5 s grace more, which lets the run's own bounded waits 
 - **Why the first stage can fire at all:** a `Multi` child stuck in its own teardown never returns to cascade, so its siblings would otherwise never begin theirs. A sibling still in `perform` dies with the process, firing no `after_perform`.
 - **A runner whose run has finished doesn't count** in that stage, even with its T1 still running on a signal's thread, so that T1 never cuts a sibling's `perform` short.
 - **A clock can start before the teardown** ([What Starts the Clock](#what-starts-the-clock)), at a stop announced on the run's own thread (`@run_thread`, recorded by `accept_run`) or that thread's first handback. No `perform` is in progress there, and T1 or an `on_job_not_executed` may be what hangs.
-- **Pauses count as pauses:** a clock standing still for a handback doesn't run out. Under the fire alarm the watchdog reads it as if it had never paused.
+- **Pauses count as pauses:** a clock standing still for a handback doesn't run out. Under the fire alarm the watchdog reads through a pause still in progress; time already given back for finished handbacks stays given back.
 
 #### Who Gets to End the Process
 
@@ -1202,7 +1209,7 @@ Per-moment readers are forwarded on Job (`job.activated_at`, `job.executed_at`, 
 
 The hook names encode which of the Job carrier's two lifecycles a hook belongs to: **`perform` in the name means the usercode lifecycle** (`before_perform` / `around_perform` / `after_perform`, tightly scoped to the worker's `perform` method), while **`job` in the name means the job's system lifecycle** (`on_job_activated` / `on_job_executed` / `on_job_not_executed` / `around_job_execution`, the distributed-system view: activation, buffering, validation, the response back to the engine). This mirrors the `perform_*` vs `execution_*` timestamp families.
 
-`after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement: exactly one of the two closes every activated job's bracket, except under `kill!` and once an error has raised the fire alarm, both of which drop the jobs not yet started and the closing hook of any job in flight (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#lifecycle-edge-cases)).
+`after_perform` fires at perform-envelope exit whenever perform was attempted (`perform_started_at` is set), however the attempt ended, short of a kill of its thread. A job a hook short-circuited, or that failed input validation, never reaches it, so a hook that must fire on every exit path is `on_job_executed`. `on_job_not_executed` is that hook's complement: exactly one of the two closes every activated job's bracket, except under `kill!` and once an error has raised the fire alarm, both of which drop the jobs not yet started and the closing hook of any job in flight (see the Shutdown path in [job_execution_flows.md](internal/job_execution_flows.md#the-shutdown-path)).
 
 Hooks are registered via `Busybee.configure`, which delegates to `Busybee::Hooks` (one registration method per `HOOK_TYPES` entry):
 
@@ -1304,6 +1311,7 @@ For a moment in `STANDS_DOWN` (`before_perform`, read through `ready?`), a hook 
 
 - **An error from below that the hook lets out** is re-raised untouched.
 - **A `StandardError` from below that the hook swallows** stays swallowed.
+- **A `StandardError` from below that the hook raises its own error over** stays swallowed too, and the hook's error is classified as if nothing had come from below: an ordinary one is logged; a `Shutdown` or a `shutdown_on` match leaves the link at once, not held; a fire alarm is raised as itself.
 - **A `Shutdown` or a fire alarm from below** leaves the link even when the hook rescued it, so `around_job_execution` or `around_call` middleware can't keep the worker from stopping or the process from exiting. A hook's own error raised over one goes to `settle_behind`.
 
 **`settle_behind`** decides what a hook's own error does when raised over an error from below, by busybee's three tiers. A *fire alarm* here is an error that is neither a `StandardError` nor a `Shutdown`:
@@ -1349,7 +1357,7 @@ For a moment in `STANDS_DOWN` (`before_perform`, read through `ready?`), a hook 
 
 So nested hooks are timed once, and a `metered_by` nested in a counted hook starts uncounted, so it never undoes a count its meter didn't take. Where metering itself raises in `Logging` (a trap can't take the clock's lock), the line is written unmetered.
 
-The runner meters a handback with its `TeardownClock` (see [Teardown Deadline](#teardown-deadline)); everywhere else no meter is set and both are a plain `yield`. It requires nothing, so `Logging` loads it without the hooks.
+The runner meters a handback with its `TeardownClock` (see [Teardown Deadline](#teardown-deadline)); everywhere else no meter is set, and `as_user_code` and `as_busybee_code` are each a plain `yield`. The module requires nothing, so `Logging` loads it without the hooks.
 
 ### Worker and Call Hooks
 
