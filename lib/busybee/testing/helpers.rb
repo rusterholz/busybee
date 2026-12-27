@@ -157,7 +157,7 @@ module Busybee
       # to verify the service is running and healthy.
       #
       # @param wait [Numeric] seconds to allow for the connection check. Seconds,
-      #   because it is spelled `wait:` — the gem's one seconds-grained parameter
+      #   because it is spelled `wait:`, the gem's one seconds-grained parameter
       #   name, reserved for local waits in a test process. Every other duration
       #   input, including the ones on these helpers, is milliseconds.
       # @return [Boolean] true if Zeebe is available, false otherwise

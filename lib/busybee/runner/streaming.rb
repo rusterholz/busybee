@@ -52,9 +52,9 @@ module Busybee
 
       private
 
-      # A kill discards these jobs and runs no job hooks to say so. No worker hook
-      # fires either on the real path: stop!'s set-once reason was won by the
-      # graceful stop, and the CLI's exit! follows. So this is the only record work
+      # A kill discards these jobs and runs no job hooks to say so. On the real
+      # path on_worker_stop_requested has almost always fired already, and the later
+      # worker hooks may be skipped or cut off. So this is the only sure record work
       # was dropped, and it must precede the clear that drops it.
       def report_discarded_jobs
         discarded = @buffered_job_count.value

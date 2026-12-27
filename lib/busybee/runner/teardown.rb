@@ -129,8 +129,9 @@ module Busybee
       # A Shutdown from a T1/T2/T3 hook stays here, as does a recoverable error
       # safe: true lets past, each recorded for T3: a worker already tearing down
       # cannot shut down harder. Anything else is recorded for T3 too, raises the
-      # fire alarm if it pulls it, and propagates, taking the rest of the
-      # teardown with it. Not T0, whose escalation aborts the start: fire_worker_started.
+      # fire alarm if it pulls it, and propagates, ending the teardown if raised
+      # inside it; a T1 announced earlier leaves it to run. Not T0, whose
+      # escalation aborts the start: fire_worker_started.
       def contain_teardown_hooks(type)
         yield
       rescue Busybee::Worker::Shutdown => e

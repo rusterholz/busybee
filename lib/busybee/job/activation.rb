@@ -12,8 +12,8 @@ module Busybee
     # Populated in two phases: `Runner#activate_job` sets `source`, `buffered`,
     # `worker_class` and `fail_job_backoff` at receive time; `Worker.perform_job` sets `worker`
     # once the instance is constructed. Both call sites route
-    # through `Job#set_context`, which dispatches to `Activation#harvest!`
-    # — extracting any Activation-owned keys from the kwargs hash in place
+    # through `Job#set_context`, which dispatches to `Activation#harvest!`,
+    # extracting any Activation-owned keys from the kwargs hash in place
     # and applying them.
     class Activation
       KEYS = %i[worker worker_class source buffered worker_status fail_job_backoff].freeze
@@ -32,7 +32,7 @@ module Busybee
         @worker_class || @worker&.class
       end
 
-      # Whether this job came through a runner buffer — the irreducible per-job
+      # Whether this job came through a runner buffer: the irreducible per-job
       # bit ("was THIS job buffered?"). Buffer depth lives on Worker::Status.
       def buffered? = !!@buffered
 

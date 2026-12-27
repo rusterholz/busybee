@@ -14,7 +14,7 @@ module Busybee
     # no fire-once guard. The protobuf is set once at construction and the
     # readers are immutable views. Override layers for retries (via
     # update_retries) and deadline (via update_timeout) live on Job, not
-    # here — Payload only knows the protobuf truth.
+    # here: Payload only knows the protobuf truth.
     class Payload
       def initialize(raw_job)
         @raw_job = raw_job

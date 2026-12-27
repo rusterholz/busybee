@@ -8,8 +8,8 @@ module Busybee
       #
       # The executing Job and the runner's Worker::Status are seeded on the thread
       # so a Call built mid-operation attributes itself (see Call#initialize).
-      # Windows are single-carrier — a job window (worker's perform_job) or a
-      # worker window (the runner's fetch/lifecycle windows) — so each carrier has
+      # Windows are single-carrier, a job window (worker's perform_job) or a
+      # worker window (the runner's fetch/lifecycle windows), so each carrier has
       # its own seeder/reader. Each is restored to its prior value on block exit.
       module Correlation
         # Thread-local keys for the correlation carriers.

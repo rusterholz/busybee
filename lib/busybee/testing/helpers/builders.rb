@@ -12,7 +12,7 @@ require "busybee/worker/timestamps"
 module Busybee
   module Testing
     module Helpers
-      # Builders for the carriers a spec needs as fixtures — the Job,
+      # Builders for the carriers a spec needs as fixtures: the Job,
       # Worker::Status and Call that hooks receive, plus the Client they resolve
       # through. They build what production builds, because a hook reads its
       # carrier's projections: a hand-rolled double freezes the spec's belief
@@ -23,15 +23,15 @@ module Busybee
       #   status = build_test_worker_status(worker_class: MyWorker, total_job_count: 7)
       #   MyMonitor.record(status)
       module Builders
-        # A Worker::Status as the runner snapshots it. Note what it refuses that a
-        # double allowed: job_type is *derived* from worker_class, so the two can't
-        # disagree; error_message comes from a real exception; and worker_name is the
-        # gem config's as the status is built: set that first to choose one.
+        # A Worker::Status as the runner snapshots it: job_type is *derived* from
+        # worker_class, so the two can't disagree; error_message comes from a real
+        # exception; and worker_name is the gem config's as the status is built, so
+        # set that first to choose one.
         #
         # @param worker_class [Class<Busybee::Worker>] the worker this run is of
         # @param worker_mode [Symbol] :polling, :streaming or :hybrid
         # @param moments [Array<Symbol>] lifecycle moments to stamp, in order
-        # @param attrs [Hash] counters, gauges, reason:, error: — see Worker::Status
+        # @param attrs [Hash] counters, gauges, reason:, error: (see Worker::Status)
         # @return [Busybee::Worker::Status]
         def build_test_worker_status(worker_class:, worker_mode: :polling, moments: [:started_at], **attrs)
           timestamps = Busybee::Worker::Timestamps.new
@@ -61,10 +61,10 @@ module Busybee
         # @return [Busybee::Testing::Runner]
         def start_test_worker(...) = build_test_worker(...).start
 
-        # A Job as the runner hands one to a hook: a real ActivatedJob proto —
-        # which validates its own field types, so a key the wire could not carry
-        # fails here rather than in a spec's imagination — wrapped and given its
-        # activation context by the same route Runner#activate_job uses.
+        # A Job as the runner hands one to a hook: a real ActivatedJob proto,
+        # wrapped and given its activation context by the same route
+        # Runner#activate_job uses. The proto validates its own field types, so a key
+        # the wire could not carry fails here.
         #
         # @param type [String, nil] job type; defaults to worker_class's, else "test"
         # @param variables [Hash] process variables
@@ -83,7 +83,7 @@ module Busybee
         # @param buffered [Boolean] whether this job came through a runner buffer
         # @param activated [Boolean] stamp activated_at, as activation does
         # @param status [Symbol, nil] :complete, :failed or :error to hand back a
-        #   job that already resolved — reached by driving the real resolution
+        #   job that already resolved, reached by driving the real resolution
         # @param error [Exception, nil] what a :failed or :error job resolved with;
         #   a failed one otherwise carries a raised RuntimeError, "test failure"
         # @return [Busybee::Job]
@@ -111,7 +111,7 @@ module Busybee
           job
         end
 
-        # The bare proto, for the places that need one before a Job exists — a
+        # The bare proto, for the places that need one before a Job exists: a
         # stub's ActivateJobsResponse, say, which cannot carry a wrapped Job.
         #
         # @return [Busybee::GRPC::ActivatedJob]
@@ -137,13 +137,13 @@ module Busybee
         end
 
         # A Call as a call hook meets it, driven through the same underscore seam
-        # the client drives — so logging_context and context_tags *compute*. Those
+        # the client drives, so logging_context and context_tags *compute*. Those
         # two projections are the contract, and a spec that authors them by hand
         # can never fail when the contract moves.
         #
         # @param rpc [Symbol] the underscored RPC name
         # @param request [Object, nil] the request proto this call carries
-        # @param job [Busybee::Job, nil] correlates the call — note a job's own
+        # @param job [Busybee::Job, nil] correlates the call; a job's own
         #   worker_status wins over any passed separately, as in production
         # @param worker_status [Busybee::Worker::Status, nil] correlates a job-less
         #   fetch call
@@ -171,7 +171,7 @@ module Busybee
 
         private
 
-        # The chain re-raises past itself — the client's own rescue catches that;
+        # The chain re-raises past itself, for the client's own rescue to catch;
         # swallow here so the builder hands back a settled carrier.
         def attempt_test_call(call, status:, result:, error:, network:)
           call.attempt do
@@ -197,7 +197,7 @@ module Busybee
         end
 
         # The real lifecycle method, not the axis: so the job carries what a
-        # resolved one carries — timestamps, the outbound RPC, the retries decrement.
+        # resolved one carries: timestamps, the outbound RPC, the retries decrement.
         def resolve_test_job(job, status, error)
           case status
           when :complete then job.complete!
